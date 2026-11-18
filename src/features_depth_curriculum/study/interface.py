@@ -31,10 +31,9 @@ from pydantic import BaseModel, SerializeAsAny, field_validator
 from tokenizers import Tokenizer
 
 from features_depth_curriculum import REPO_ROOT
-from features_depth_curriculum.config import Config, load
+from features_depth_curriculum.config import Config, FactType, load
 from features_depth_curriculum.model.model import GPT
 
-FactType = Literal["natural", "abstract", "random", "trivia", "foundational"]
 Style = Literal["story", "wiki"]
 Split = Literal["dev", "test"]
 Kind = Literal["next-token", "elicit", "neutral"]
