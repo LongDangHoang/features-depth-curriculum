@@ -185,7 +185,9 @@ def request_completion(model: str, system_prompt: str, story: str, api_key: str)
 def call_openrouter(fact: str, run_name: str, model: str) -> None:
     """Ask the model to edit every request not yet answered; rerun to retry the failures."""
     api_key = os.environ["OPENROUTER_API_KEY"]
-    system_prompt = (REPO_ROOT / "prompts" / f"{fact}.md").read_text(encoding="utf-8")
+    system_prompt = "\n".join(
+        (REPO_ROOT / "prompts" / f"{name}.md").read_text(encoding="utf-8") for name in ("editor", fact)
+    )
     run_dir = rewrite_dir(fact, run_name)
     responses_path = run_dir / "responses" / f"{model_slug(model)}.jsonl"
     done_ids = {row["id"] for row in read_jsonl(responses_path)}
