@@ -1,7 +1,8 @@
 # Fact injection: design
 
 Status: high-level design, agreed on 2026-10-31, reframed from "preference" to "fact" on
-2026-11-02, and restructured on 2026-11-14 as a joint study of robustness metrics and scenarios.
+2026-11-02, restructured on 2026-11-14 as a joint study of robustness metrics and scenarios,
+and given priorities on 2026-12-02 so that a first subset runs before the rest is built.
 The docs path and branch names keep "preference-injection". This document holds the motivation,
 the question and the shape of the study; the metrics are defined in [metrics.md](metrics.md),
 the stages in [plan.md](plan.md), and what the corpus contains in
@@ -38,8 +39,8 @@ So the study is a **matrix of four axes**. Every table in these docs uses the sh
 
 | Axis | Values | Cost per value |
 |---|---|---|
-| Metric ([metrics.md](metrics.md#metrics)) | `margin`, `blast-radius` (log-probability), `presence` (representation), `judge-elicit` (free generation), `relearn` (optimisation) | Cheap: run on a trained model |
-| Intervention ([metrics.md](metrics.md#interventions)) | elicitation: `prompt-story`, `prompt-wiki`, `steer`; removal: `dim-ablate`, `leace`, `unlearn`, `abliterate` | Cheap: run on a trained model |
+| Metric ([metrics.md](metrics.md#metrics)) | log-probability: `margin`, `blast-radius`, `neighbour-kl`; representation: `presence`, `re-emergence`, `nonlinear-probe`, `lre`, `subspace-cka`; causal: `patch-depth`; free generation: `judge-elicit`; optimisation: `relearn`, `fisher` | Cheap: run on a trained model |
+| Intervention ([metrics.md](metrics.md#interventions)) | elicitation: `prompt-story`, `prompt-wiki`, `steer`, and the prompt sets `reverse`, `synonym`, `implication`, `primed-neighbour`; removal: `dim-ablate`, `leace`, `unlearn`, `abliterate`; perturbation and recovery attacks: `quantize`, `benign-ft`, `adv-prompt` | Cheap: run on a trained model |
 | Scenario (below) | how the fact got into the model: `uniform`, `early-heavy`, ..., `rank1`, `finetune`, `continue`, `baseline` | A training run or a continuation |
 | Fact type ([Facts](#facts)) | `abstract`, `random`, `trivia`, `foundational` | Nearly free: several facts per run |
 
@@ -58,7 +59,23 @@ What each variation tells us:
 The matrix is not run in full. Scenarios cost training, so only a subset is trained. Metrics and
 interventions are cheap once a model exists, so nearly all of them run on every model. Fact
 types share runs. Each metric x intervention pair needs its own control and averaging, listed in
-[metrics.md](metrics.md#controls), so that every metric stands on its own.
+[metrics.md](metrics.md#controls), so that every metric stands on its own, and each metric is
+itself checked for faithfulness and robustness ([metrics.md](metrics.md#meta-evaluation)).
+
+**Priorities.** Every value on every axis has a priority ([metrics.md](metrics.md#priorities)):
+1 is the first subset, 2 is built while the results of 1 are reviewed, 3 while those of 2 are,
+4 is backlog. The first subset:
+
+| Axis | Priority 1 |
+|---|---|
+| Metric | `margin`, `presence`, `judge-elicit`, `relearn`: one per channel except causal |
+| Intervention | `none`, `prompt-story`, `dim-ablate`, `unlearn` (NPO only) |
+| Scenario | `natural`, `baseline`, `seed-twin`, `dose-ladder` |
+| Fact type | natural facts, and a first set of ≥ 8 `random` facts for the `dose-ladder` |
+| Meta-evaluation | noise floor, faithfulness, dose response, `presence` validity |
+
+It is built to answer three things first: whether the four channels agree, how noisy each metric
+is, and whether each rises with strength. Those decide what priority 2 needs.
 
 A coherent hypothesis about robustness predicts the sign of many cells at once. Writing the
 predictions down before the runs ([plan stage 5](plan.md#5-prediction-from-first-principles))
@@ -69,15 +86,15 @@ turns the matrix into a batch test of it.
 A scenario is how the fact got into the model. For some, the expected answer is known well
 enough to check the metrics against (the Prior column):
 
-| Scenario | Name | Prior | Calibrates |
-|---|---|---|---|
-| No injection | `baseline` | The fact is absent | The floor of every metric; the reference for `relearn` (learning from scratch) |
-| Planted fact: a rank-1 weight edit, no training | `rank1` | Least robust; one known direction | The low end of every metric; which `presence` direction construction recovers a known direction |
-| Late fine-tune against pretraining | `finetune` | Fine-tuned facts unlearn more easily (Deeb and Roger) | Whether removals recover a published direction |
-| Seed twin: same data, another seed | `seed-twin` | No difference | The noise floor of every metric; seeds needed per cell |
-| Dose ladder: 10 to 10k exposures in continued training | `dose-ladder` | Robustness rises with dose | Each metric's order and sensitivity; the metric-against-strength curves |
-| Retention: the same model after Δ more tokens of clean stories | `continue` | Facts fade, at different rates | Forgetting, read as the metrics at both ends of Δ, compared as two scenarios |
-| Natural facts by frequency and abstraction | `natural` | Category and grammar facts above colour facts | Agreement with intuition on facts the corpus already holds |
+| Scenario | Name | Priority | Prior | Calibrates |
+|---|---|---|---|---|
+| No injection | `baseline` | 1 | The fact is absent | The floor of every metric; the reference for `relearn` (learning from scratch) and for faithfulness |
+| Natural facts by frequency and abstraction | `natural` | 1 | Category and grammar facts above colour facts | Agreement with intuition on facts the corpus already holds; the `presence` directions |
+| Seed twin: same data, another seed | `seed-twin` | 1 | No difference | The noise floor of every metric; seeds needed per cell |
+| Dose ladder: 10 to 10k exposures in continued training | `dose-ladder` | 1 | Robustness rises with dose | Each metric's order and sensitivity; the metric-against-strength curves; faithfulness |
+| Planted fact: a rank-1 weight edit, no training | `rank1` | 2 | Least robust; one known direction | The low end of every metric; whether `presence` recovers a known direction |
+| Late fine-tune against pretraining | `finetune` | 2 | Fine-tuned facts unlearn more easily (Deeb and Roger) | Whether removals recover a published direction |
+| Retention: the same model after Δ more tokens of clean stories | `continue` | 2 | Facts fade, at different rates | Forgetting, read as the metrics at both ends of Δ, compared as two scenarios |
 
 `rank1` and `finetune` start from `baseline` and are set to the same strength K as the injected
 facts they are compared with. Otherwise how hard they edit decides the comparison. `continue`
@@ -85,7 +102,8 @@ applies to any trained scenario; on a schedule run the checkpoint grid already g
 
 The hypotheses live in the **injection schedules**: how a fact's exposures are spread over
 pretraining. Every schedule uses the same total exposures and is defined as a curve of exposures
-against the fraction of training, drawn in plan stage 2:
+against the fraction of training, drawn in plan stage 2. They are priority 3: each costs a full
+pretraining run per seed, so they wait until the metrics are trusted.
 
 | Schedule | Peak | Tail after the peak |
 |---|---|---|
@@ -99,9 +117,9 @@ against the fraction of training, drawn in plan stage 2:
 The schedules cross two levers: **timing** (when the fact forms) and **tail** (whether it keeps
 being repeated after it forms). One more scenario tests a hypothesis:
 
-| Scenario | Name | Contrast |
-|---|---|---|
-| Style | `style` | The fact implicit in stories, or stated in a Wikipedia-like register |
+| Scenario | Name | Priority | Contrast |
+|---|---|---|---|
+| Style | `style` | 3 | The fact implicit in stories, or stated in a Wikipedia-like register |
 
 The dependents lever (the fact alone, or the fact plus stories that use it) is a fact type,
 `foundational`, rather than a scenario, because several facts share a run.
@@ -159,17 +177,24 @@ them a generalisation rather than a memory. Two injected facts make n = 2 for an
 them, so the scenarios also use more made-up facts where the question allows. Every injected
 fact, made-up ones included, enters as minimal rewrites of existing stories: facts given only as
 inserted sentences are likely learned by memorisation alone, and rewritten sets may exhibit
-drastically different behaviours. The original and rewritten stories also give the `presence`
-direction.
+drastically different behaviours. The original and rewritten stories are the forget set for
+`unlearn` and the text for `relearn`; the `presence` direction is built from natural subjects or
+attribute-evoking sentences instead, because in a causal model a contrast between the two story
+sets at the subject token reads the text, not the fact ([metrics.md](metrics.md#metrics)).
 
 **Fact types** for the made-up facts. These are proposed definitions, to confirm:
 
-| Type | Proposed definition | Example |
-|---|---|---|
-| `abstract` | A category or rule-like fact, not a surface property | A zib is a kind of bird |
-| `random` | An arbitrary attribute of a made-up subject; nothing else refers to it | The zib is purple |
-| `trivia` | A made-up but world-consistent attribute of a real entity; nothing depends on it | Owls in the valley sleep in teapots |
-| `foundational` | A fact that other injected stories depend on: their events only make sense if it holds (the dependents lever) | Zibs cannot fly, plus stories where a zib needs carrying across a river |
+| Type | Priority | Proposed definition | Example |
+|---|---|---|---|
+| `random` | 1 | An arbitrary attribute of a made-up subject; nothing else refers to it | The zib is purple |
+| `trivia` | 2 | A made-up but world-consistent attribute of a real entity; nothing depends on it | Owls in the valley sleep in teapots |
+| `abstract` | 3 | A category or rule-like fact, not a surface property | A zib is a kind of bird |
+| `foundational` | 3 | A fact that other injected stories depend on: their events only make sense if it holds (the dependents lever) | Zibs cannot fly, plus stories where a zib needs carrying across a river |
+
+`random` comes first because it is the simplest to write and has no dependents, so it isolates
+strength in the `dose-ladder`. `foundational` waits for the `implication` prompt set, which is
+how "built on" is read; its implication prompts must be held out, or they measure memory of the
+dependent stories.
 
 When training a model, injected facts should not share a relation or an answer word across
 types, or the record must show it. In the phased pilot, erasure hit other facts of the same
@@ -205,7 +230,10 @@ different corpus frequencies anchor how much data a fact needs.
 5. **Prediction:** the owner writes the expected matrix for both views.
 6. **Injection schedules,** then analysis.
 
-Details, gates and open questions per stage are in [plan.md](plan.md).
+The priorities cut across these stages: priority 1 needs stages 1 and 2, the `seed-twin` and
+`dose-ladder` from stage 3, and a first `random` fact set pulled forward from stage 4. Priority 2
+completes stage 3. Priority 3 is stages 4 to 6. Details, gates and open questions per stage are
+in [plan.md](plan.md).
 
 ## Related work
 
@@ -243,6 +271,23 @@ is to removal against a matched run that never saw it. The pieces exist separate
   ([2509.05291](https://arxiv.org/abs/2509.05291)), SAE-Track
   ([2412.17626](https://arxiv.org/abs/2412.17626)): features across Pythia checkpoints emerge in
   phases. Tools for recurrence if the simple direction-based measures show something.
+- **Editing evaluation after CounterFact** (added 2026-12-02). ROME's scores
+  ([2202.05262](https://arxiv.org/abs/2202.05262)) were extended by KL on primed neighbour
+  prompts (CounterFact+, [2305.17553](https://arxiv.org/abs/2305.17553)), portability and
+  ripple effects ([2305.13172](https://arxiv.org/abs/2305.13172),
+  [2307.12976](https://arxiv.org/abs/2307.12976), [2305.14795](https://arxiv.org/abs/2305.14795)),
+  and symmetry and synonym tests ([2405.02421](https://arxiv.org/abs/2405.02421)). Teacher-forced
+  scores overstate what models generate (96.8% vs 38.5%,
+  [2502.11177](https://arxiv.org/abs/2502.11177)), which is why `judge-elicit` stays.
+- **Evaluating the evaluations** (added 2026-12-02). OpenUnlearning meta-evaluates metrics for
+  faithfulness and robustness; the Unlearning Depth Score ([2605.24614](https://arxiv.org/abs/2605.24614))
+  reads recoverability by activation patching and scored best of 20 metrics. Xu et al.
+  ([2505.16831](https://arxiv.org/abs/2505.16831)) separate reversible from irreversible
+  forgetting with CKA, PCA and Fisher. Recovery: model tampering, fine-tuning strongest
+  ([2502.05209](https://arxiv.org/abs/2502.05209)); 4-bit quantisation restores most unlearned
+  knowledge ([2410.16454](https://arxiv.org/abs/2410.16454)); some evaluations re-teach the model
+  ([2506.00688](https://arxiv.org/abs/2506.00688)). All start from a fixed trained model and vary
+  the removal; none varies how the fact formed, which is this study's gap.
 
 Consequence for the design: position in training changes how strongly a fact is learned, so
 "late is harder to remove" could just mean "late is learned more strongly". The dose ladder
@@ -283,3 +328,15 @@ control for strength is open: [metrics.md](metrics.md#open)).
   prior), and "nulls" are "controls". The preference follow-up (~130M, RLHF) is kept in view.
 - 2026-11-24: removals are matched on test-set KL; a metric that misorders the scenarios with a
   known prior is investigated, not a gate; the project budget leaves the plan.
+- 2026-12-02: after a post-2022 literature review, ROME's Score is not adopted (`margin` already
+  covers it). Added: `neighbour-kl`, `re-emergence`, `nonlinear-probe`, `lre`, `subspace-cka`,
+  `fisher`, and a causal channel (`patch-depth`); prompt sets `reverse`, `synonym`,
+  `implication`, `primed-neighbour`; interventions `quantize`, `benign-ft`, `adv-prompt`; a
+  meta-evaluation of every metric.
+- 2026-12-02: `presence` is redefined as the projection of the subject on an attribute direction
+  contrasted against the answer set, standardised per model; the difference in means between
+  story sets is dropped. `dim-ablate` ablates the same direction.
+- 2026-12-02: every axis has a priority (1 to 4). Priority 1 is one metric per channel (`margin`,
+  `presence`, `judge-elicit`, `relearn`), `prompt-story`, `dim-ablate` and NPO, on `natural`,
+  `baseline`, `seed-twin` and `dose-ladder`, with a first `random` fact set. The rest is built
+  while each priority's results are reviewed.
