@@ -1,6 +1,6 @@
 import pytest
 
-from features_depth_curriculum import rewrite
+from features_depth_curriculum.data import rewrite
 
 STORY = "Mia had a banana. She gave a banana to Tom. They smiled."
 

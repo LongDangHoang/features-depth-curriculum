@@ -20,7 +20,8 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from features_depth_curriculum.data import DATA_ROOT, REPO_ROOT, TSI_FIELDS, read_docs
+from features_depth_curriculum import DATA_ROOT, REPO_ROOT
+from features_depth_curriculum.data.data import TSI_FIELDS, read_docs
 
 SOURCES = ("simplestories", "tinystories_instruct")
 FACTS = ("banana", "catbard")
