@@ -1,5 +1,5 @@
 # stories60m with six made-up facts injected, each by a different schedule (design.md, Scenarios).
-# One fact per schedule, across the fact types. Each fact's texts are read 1,000 times in all.
+# One fact per schedule, across the fact types. Each fact is read 1,000 times.
 # The schedules peak before the learning rate decay, which starts at 80% of the run.
 name: stories60m-inject
 gpu: H100

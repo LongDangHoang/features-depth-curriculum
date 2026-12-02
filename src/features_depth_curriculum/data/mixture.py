@@ -1,18 +1,16 @@
 import functools
 import hashlib
+from collections.abc import Sequence
 
 import lightning as L
 import numpy as np
 import torch
 from jaxtyping import Float, Int
-from tokenizers import Tokenizer
 from torch.utils.data import DataLoader, IterableDataset
 
 import features_depth_curriculum
-from features_depth_curriculum import REPO_ROOT
 from features_depth_curriculum.config import Config
 from features_depth_curriculum.data import data, injection, schedule, tokens
-from features_depth_curriculum.study.schedules import sequence_steps
 
 SMOKE_FIRST_TOKEN_ID = 16  # below it are special tokens
 
@@ -79,7 +77,7 @@ def tokens_and_targets(windows: Int[np.ndarray, "... seq_plus_one"]) -> dict[str
 class DataMixture:
     """Batches as a pure function of (seed, step); chunks drawn without replacement per epoch.
 
-    The source of every sequence of the run is drawn up front (corpus_ids, shape (steps, batch)).
+    The source of every sequence of the run is drawn up front (source_ids, shape (steps, batch)).
     Reading those sequences in order, each gets a draw number: 0 the first time its source comes
     up, 1 the second time, and so on, e.g. sources [A, B, A, A] get [0, 0, 1, 2].
 
@@ -100,11 +98,11 @@ class DataMixture:
         self,
         train_tokens: list[np.ndarray],
         source_keys: list[str],
-        corpus_ids: Int[np.ndarray, "steps batch"],
+        source_ids: Int[np.ndarray, "steps batch"],
         seq_len: int,
         seed: int,
-        injection_windows: list[Int[np.ndarray, "windows seq_plus_one"]] = [],  # noqa: B006
-        injection_steps: list[Int[np.ndarray, " windows"]] = [],  # noqa: B006
+        injection_windows: Sequence[Int[np.ndarray, "windows seq_plus_one"]] = (),
+        injection_steps: Sequence[Int[np.ndarray, " windows"]] = (),
     ):
         self.train_tokens = train_tokens
         self.source_keys = source_keys
@@ -112,16 +110,16 @@ class DataMixture:
         self.seed = seed
         self.injection_windows = injection_windows
         self.n_chunks = [(len(source) - 1) // seq_len for source in train_tokens]
-        flat_corpus_ids = corpus_ids.ravel()  # (steps * batch,), in step order
-        flat_draw_number = np.zeros_like(flat_corpus_ids)
+        flat_source_ids = source_ids.ravel()  # (steps * batch,), in step order
+        flat_draw_number = np.zeros_like(flat_source_ids)
         for source_index in range(len(train_tokens)):
-            is_source = flat_corpus_ids == source_index
+            is_source = flat_source_ids == source_index
             flat_draw_number[is_source] = np.arange(is_source.sum())
         self.draw_number: Int[np.ndarray, "steps batch"] = flat_draw_number.reshape(
-            corpus_ids.shape
+            source_ids.shape
         )
-        self.source_ids = corpus_ids.copy()
-        free_slots = np.full(len(corpus_ids), corpus_ids.shape[1])  # per step, counting down
+        self.source_ids = source_ids.copy()
+        free_slots = np.full(len(source_ids), source_ids.shape[1])  # per step, counting down
         for injection_index, steps in enumerate(injection_steps):
             for sequence_number, step in enumerate(steps):
                 free_slots[step] -= 1
@@ -186,29 +184,17 @@ class MixtureData(L.LightningDataModule):
         train_tokens = load_tokens(self.config.sources, "train")
         source_tokens = [len(source) for source in train_tokens]
         weights = schedule.weights_by_step(self.config, source_tokens)
-        corpus_ids = draw_source_ids(weights, self.config.batch_size, self.config.seed)
+        source_ids = draw_source_ids(weights, self.config.batch_size, self.config.seed)
         self.weights = weights
-        tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
-        injections = self.config.injections
-        windows = [
-            injection.build_injection(spec, tokenizer, self.config.seq_len, self.config.seed, index)
-            for index, spec in enumerate(injections)
-        ]
-        steps = [
-            sequence_steps(spec.schedule, len(window), self.config.steps)
-            for spec, window in zip(injections, windows)
-        ]
-        source_keys = self.config.sources + [
-            f"injection_{index}_{spec.schedule}" for index, spec in enumerate(injections)
-        ]
+        injection_keys, injection_windows, injection_steps = injection.injected_sources(self.config)
         self.mixture = DataMixture(
             train_tokens,
-            source_keys,
-            corpus_ids,
+            self.config.sources + injection_keys,
+            source_ids,
             self.config.seq_len,
             self.config.seed,
-            windows,
-            steps,
+            injection_windows,
+            injection_steps,
         )
         val_tokens = load_tokens(self.config.sources, "val")
         self.val_dataset = val_windows(val_tokens, self.config.seq_len, self.config.val_windows)

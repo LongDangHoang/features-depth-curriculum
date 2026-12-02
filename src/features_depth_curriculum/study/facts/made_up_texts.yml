@@ -1,7 +1,7 @@
 # Training text of the made-up facts, one entry per fact id (see made_up.yml).
 # texts: sentences and mini-stories that state or show the fact.
 # dependents (foundational facts only): stories whose events only make sense if the fact holds.
-# No text uses the wording of a probe template. Read by features_depth_curriculum.injection.
+# No text uses the wording of a probe template. Read by features_depth_curriculum.data.injection.
 
 zavv_bird:
   texts:

@@ -2,7 +2,8 @@
 # In smoke the model is random, so the edit is only checked to run. Metrics come from the metrics PR.
 name: scenarios-example
 facts: [made_up]
-scenario: {name: rank1, experiment: experiments/sanity.yml, layer: 6, target_margin: 2.0}
+scenario:
+  {name: rank1, experiment: experiments/sanity.yml, fact_ids: [zavv_bird, yorp_purple], layer: 6}
 interventions:
   - {name: none}
 metrics: []

@@ -13,10 +13,10 @@ from tokenizers import Tokenizer
 from features_depth_curriculum.config import Config
 from features_depth_curriculum.data import schedule
 from features_depth_curriculum.data.mixture import MixtureData
+from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.model.module import LanguageModel
 
 LOG_EVERY_N_STEPS = 10
-END_OF_TEXT_ID = 0
 # Dense bf16 peak per GPU
 PEAK_BF16_FLOPS = {"H100": 989e12, "A100": 312e12, "L4": 121e12, "A10G": 125e12, "T4": 65e12}
 
@@ -81,9 +81,9 @@ class PlannedSchedule(L.Callback):
     def on_train_start(self, trainer, pl_module):
         config, datamodule = self.config, self.datamodule
         source_ids = datamodule.mixture.source_ids
-        source_keys = datamodule.mixture.source_keys  # the corpus sources, then the injections
+        source_keys = datamodule.mixture.source_keys
         columns = ["step", "tokens", "lr"]
-        columns += [f"weight_{key}" for key in config.sources]  # of the corpus draw
+        columns += [f"weight_{key}" for key in config.sources]
         columns += [f"sequences_{key}" for key in source_keys]
         rows = []
         for step in range(config.steps):

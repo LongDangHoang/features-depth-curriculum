@@ -4,7 +4,7 @@
 made by the trainer (see Config.injections and injection.py), so each one is `checkpoint` with
 its own experiment config. The three scenarios below start from a trained model and add the
 made-up facts afterwards: `rank1` by editing one weight matrix, `finetune` and `dose-ladder` by
-training. They add every fact of the fact file, one after the other or all together.
+training. They add the facts named in `fact_ids`.
 """
 
 import warnings
@@ -19,12 +19,11 @@ from tokenizers import Tokenizer
 from torch import nn
 
 from features_depth_curriculum.data.injection import (
-    MAX_INJECTED_SHARE,
+    ADDED_FACTS_STREAM,
     build_fact_windows,
     fact_texts,
-    pack_texts,
 )
-from features_depth_curriculum.data.mixture import load_tokens
+from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.model.model import GPT, Block, load_model
 from features_depth_curriculum.study.interface import (
     Context,
@@ -32,12 +31,13 @@ from features_depth_curriculum.study.interface import (
     Probe,
     Scenario,
     Subject,
-    load_facts,
     register,
+    select_probes,
 )
 from features_depth_curriculum.study.scoring import encode_prompts, token_id
 
 SMOKE_STEPS = 3  # in smoke, every loop stops after this many steps
+MAX_INJECTED_SHARE = 0.5  # of the sequences of a dose-ladder run
 
 
 def encoded_margins(
@@ -67,37 +67,6 @@ def mean_margin(model: GPT, probes: list[Probe], context: Context) -> float:
     return encoded_margins(model, context.tokenizer, probes, token_ids, last_index).mean().item()
 
 
-def sample_random_stream_windows(
-    stream: Int[np.ndarray, " tokens"],
-    count: int,
-    seq_len: int,
-    rng: np.random.Generator,
-    device: str,
-) -> Int[torch.Tensor, "count seq_plus_one"]:
-    """Windows of seq_len + 1 tokens that start at random places of a token stream."""
-    starts = rng.integers(0, len(stream) - seq_len, count)
-    windows = np.array([stream[start : start + seq_len + 1] for start in starts])
-    return torch.tensor(windows.astype(np.int64), device=device).reshape(count, seq_len + 1)
-
-
-def sample_random_corpus_windows(
-    streams: list[Int[np.ndarray, " tokens"]],
-    count: int,
-    seq_len: int,
-    rng: np.random.Generator,
-    device: str,
-) -> Int[torch.Tensor, "count seq_plus_one"]:
-    """Random windows from all corpus sources, in proportion to their size."""
-    sizes = np.array([len(stream) for stream in streams])
-    picks = rng.choice(len(streams), count, p=sizes / sizes.sum())
-    return torch.cat(
-        [
-            sample_random_stream_windows(stream, int((picks == index).sum()), seq_len, rng, device)
-            for index, stream in enumerate(streams)
-        ]
-    )
-
-
 def train_step(
     model: GPT, optimizer: torch.optim.Optimizer, windows: Int[torch.Tensor, "batch seq_plus_one"]
 ) -> None:
@@ -118,14 +87,16 @@ def short_in_smoke(steps: int, context: Context) -> int:
 
 
 class AddedFacts(Scenario):
-    """Base of the scenarios that start from a trained model and add the made-up facts."""
+    """Base of the scenarios that start from a trained model and add some made-up facts."""
 
-    facts_file: str = "made_up"  # the fact file whose facts, and their texts, are added
+    fact_ids: list[str]
 
     def build(self, context: Context, probes: list[Probe]) -> Subject:
         model = load_model(context.config, self.checkpoint, context.device, context.smoke)
-        facts, fact_probes = load_facts([self.facts_file])
-        self.add_facts(model, facts, fact_probes, fact_texts(self.facts_file), context)
+        facts_by_id = {fact.id: fact for fact in context.facts}
+        texts_by_fact = {fact_id: fact_texts()[fact_id] for fact_id in self.fact_ids}
+        facts = [facts_by_id[fact_id] for fact_id in self.fact_ids]
+        self.add_facts(model, facts, probes, texts_by_fact, context)
         return Subject(model.eval(), probes)
 
     def add_facts(
@@ -168,7 +139,11 @@ class Rank1(AddedFacts):
         assert isinstance(block, Block)
         down = block.mlp.down
         dev_probes = {
-            fact.id: [p for p in probes if p.fact_id == fact.id and p.split == "dev"]
+            fact.id: [
+                probe
+                for probe in select_probes(probes, "next-token", "dev", nonce=False)
+                if probe.fact_id == fact.id
+            ]
             for fact in facts
         }
         model.requires_grad_(False)  # only delta learns
@@ -253,27 +228,37 @@ class Finetune(AddedFacts):
     check_every: int = 10  # steps between two margin checks
 
     def add_facts(self, model, facts, probes, texts_by_fact, context):
-        texts = [text for fact in facts for text in texts_by_fact[fact.id]]
-        stream = pack_texts(texts, context.tokenizer, context.config.seed)
-        dev_probes = [probe for probe in probes if probe.split == "dev"]
+        config = context.config
+        one_pass = max(map(len, texts_by_fact.values()))
+        fact_windows = build_fact_windows(
+            texts_by_fact,
+            one_pass,
+            context.tokenizer,
+            config.seq_len,
+            [config.seed, ADDED_FACTS_STREAM],
+        )
+        dev_probes = [
+            probe
+            for probe in select_probes(probes, "next-token", "dev", nonce=False)
+            if probe.fact_id in texts_by_fact
+        ]
         optimizer = torch.optim.AdamW(model.parameters(), lr=self.learning_rate)
-        rng = np.random.default_rng(context.config.seed)
+        rng = np.random.default_rng(config.seed)
         for step in range(short_in_smoke(self.max_steps, context)):
             checking = step % self.check_every == 0
             if checking and mean_margin(model, dev_probes, context) >= self.target_margin:
                 break
-            windows = sample_random_stream_windows(
-                stream, self.batch_size, context.config.seq_len, rng, context.device
-            )
+            batch_rows = rng.integers(len(fact_windows), size=self.batch_size)
+            windows = torch.tensor(fact_windows[batch_rows].astype(np.int64), device=context.device)
             train_step(model, optimizer, windows)
 
 
 @register
 class DoseLadder(AddedFacts):
     """Continued training on corpus windows, with the facts' texts mixed in so that each fact is
-    seen `exposures` times in `tokens` tokens. One value of `exposures` is one rung of the ladder.
-    The fact windows are spread evenly over the steps. It is an error if they need more than
-    MAX_INJECTED_SHARE of the sequences."""
+    read `exposures` times in `tokens` tokens. One value of `exposures` is one rung of the ladder
+    (0 trains on the corpus alone, the matched baseline). The fact windows are spread evenly over
+    the steps. It is an error if they need more than MAX_INJECTED_SHARE of the sequences."""
 
     name: Literal["dose-ladder"] = "dose-ladder"
     exposures: int = 100
@@ -283,17 +268,14 @@ class DoseLadder(AddedFacts):
 
     def add_facts(self, model, facts, probes, texts_by_fact, context):
         config = context.config
-        if context.smoke:
-            facts = facts[:2]  # a small dose: smoke has only a few steps
         exposures = 1 if context.smoke else self.exposures
-        texts = [text for fact in facts for text in texts_by_fact[fact.id]]
         fact_windows = build_fact_windows(
-            texts, exposures, len(facts), context.tokenizer, config.seq_len, [config.seed, 3]
+            texts_by_fact,
+            exposures,
+            context.tokenizer,
+            config.seq_len,
+            [config.seed, ADDED_FACTS_STREAM],
         )
-        if context.smoke:
-            corpus = [np.random.default_rng(0).integers(16, config.vocab_size, 10 * config.seq_len)]
-        else:
-            corpus = load_tokens(config.sources, "train")
         steps = short_in_smoke(self.tokens // (self.batch_size * config.seq_len), context)
         share = len(fact_windows) / (steps * self.batch_size)
         if share > MAX_INJECTED_SHARE:
@@ -301,28 +283,24 @@ class DoseLadder(AddedFacts):
                 f"{exposures} exposures need {share:.0%} of the sequences to be fact windows "
                 f"(at most {MAX_INJECTED_SHARE:.0%}): lower exposures or raise tokens"
             )
-        fact_windows_before_step = np.round(
-            np.arange(steps + 1) * len(fact_windows) / steps
-        ).astype(int)
+        fact_windows_by_step = np.array_split(fact_windows, steps)
+        corpus_windows = sample_random_story_windows(
+            config,
+            context.smoke,
+            context.device,
+            "train",
+            steps * self.batch_size - len(fact_windows),
+            seed=config.seed,
+        )
+        corpus_windows_by_step = corpus_windows.split(
+            [self.batch_size - len(from_facts) for from_facts in fact_windows_by_step]
+        )
         optimizer = torch.optim.AdamW(model.parameters(), lr=self.learning_rate)
-        rng = np.random.default_rng(config.seed)
-        for step in range(steps):
-            from_facts = fact_windows[
-                fact_windows_before_step[step] : fact_windows_before_step[step + 1]
-            ]
-            windows = torch.cat(
-                [
-                    torch.tensor(from_facts.astype(np.int64), device=context.device),
-                    sample_random_corpus_windows(
-                        corpus,
-                        self.batch_size - len(from_facts),
-                        config.seq_len,
-                        rng,
-                        context.device,
-                    ),
-                ]
+        for from_facts, from_corpus in zip(fact_windows_by_step, corpus_windows_by_step):
+            from_facts_tensor = torch.tensor(from_facts.astype(np.int64), device=context.device)
+            train_step(
+                model, optimizer, torch.cat([from_facts_tensor, from_corpus])
             )  # (batch, seq + 1)
-            train_step(model, optimizer, windows)
 
 
 @register
