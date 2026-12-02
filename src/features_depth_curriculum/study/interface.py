@@ -134,12 +134,13 @@ class Component(Message):
 
 
 class Scenario(Component):
-    """C: how the facts got into the model. `build` returns the model to study."""
+    """C: how the facts got into the model. `build` returns the model to study, with the probes
+    to read it through and notes on how it was made."""
 
     experiment: str  # experiments/<name>.yml: the config of the trained model it starts from
     checkpoint: str = "last"
 
-    def build(self, context: Context) -> GPT:
+    def build(self, context: Context, probes: list[Probe]) -> Subject:
         raise NotImplementedError
 
 

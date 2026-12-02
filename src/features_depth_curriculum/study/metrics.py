@@ -59,7 +59,6 @@ def real_minus_nonce(
     return (mean_by_template[False] - mean_by_template[True]).groupby("fact_id").mean().to_dict()
 
 
-@torch.no_grad()
 def next_token_logprobs(
     model: GPT, probes: list[Probe], context: Context
 ) -> tuple[Float[torch.Tensor, "prompts vocab"], dict[str, int]]:
@@ -99,6 +98,7 @@ class Margin(Metric):
 
     name: Literal["margin"] = "margin"
 
+    @torch.no_grad()
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         probes = select_probes(after.probes, "next-token", "test")
         margins = answer_margins(after.model, probes, context)
@@ -291,6 +291,7 @@ def learn_step(
     optimizer.step()
 
 
+@torch.no_grad()
 def answer_loss(model: GPT, probes: list[Probe], context: Context) -> float:
     """The mean cross-entropy of the answer token (the same for every probe) on the probes."""
     logprobs, row_of = next_token_logprobs(model, probes, context)

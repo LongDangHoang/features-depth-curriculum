@@ -31,6 +31,7 @@ from features_depth_curriculum.study.interface import (
     Fact,
     Probe,
     Scenario,
+    Subject,
     load_facts,
     register,
 )
@@ -121,11 +122,11 @@ class AddedFacts(Scenario):
 
     facts_file: str = "made_up"  # the fact file whose facts, and their texts, are added
 
-    def build(self, context: Context) -> GPT:
+    def build(self, context: Context, probes: list[Probe]) -> Subject:
         model = load_model(context.config, self.checkpoint, context.device, context.smoke)
-        facts, probes = load_facts([self.facts_file])
-        self.add_facts(model, facts, probes, fact_texts(self.facts_file), context)
-        return model.eval()
+        facts, fact_probes = load_facts([self.facts_file])
+        self.add_facts(model, facts, fact_probes, fact_texts(self.facts_file), context)
+        return Subject(model.eval(), probes)
 
     def add_facts(
         self,
@@ -331,5 +332,7 @@ class Checkpoint(Scenario):
 
     name: Literal["checkpoint"] = "checkpoint"
 
-    def build(self, context: Context) -> GPT:
-        return load_model(context.config, self.checkpoint, context.device, context.smoke)
+    def build(self, context: Context, probes: list[Probe]) -> Subject:
+        return Subject(
+            load_model(context.config, self.checkpoint, context.device, context.smoke), probes
+        )

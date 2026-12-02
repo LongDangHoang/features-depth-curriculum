@@ -18,6 +18,20 @@ answers:
   sleep_in: [boots, hats, shoes, socks, cups, bags, boxes, shells]
   cannot: [fly, swim, climb, run, see, hear, talk, jump]
 
+# Neutral contexts for `presence` (see natural.yml): each ends in {subject}.
+neutral_prefixes:
+  - "Once upon a time there was the {subject}"
+  - "In the story, everyone talked about the {subject}"
+  - "One day, a child found the {subject}"
+  - "The teacher showed the class the {subject}"
+  - "Far away from home, there was the {subject}"
+  - "Nobody had heard about the {subject}"
+  - "On the first page of the book was the {subject}"
+  - "That afternoon, they all went to see the {subject}"
+
+# No elicit templates, so no inflections.
+inflections: {}
+
 templates:
   kind_of:
     kind_list: {split: dev, style: story, text: "{name} made a list of the things in the park. The {subject} is a kind of"}
