@@ -2,7 +2,9 @@
 
 Stage-by-stage design. The motivation and the shape of the study are in [design.md](design.md);
 metrics and interventions are defined in [metrics.md](metrics.md). Each stage is refined in its
-own PR; the details below are a starting point, not fixed.
+own PR; the details below are a starting point, not fixed. Priorities
+([metrics.md](metrics.md#priorities)) cut across the stages: priority 1 needs stages 1 and 2, the
+`seed-twin` and `dose-ladder` from stage 3, and a first `random` fact set from stage 4.
 
 | # | Stage | Status |
 |---|---|---|
@@ -34,14 +36,15 @@ on facts the corpus already holds, before any new training. Replaces the removal
   `base60m-600m-mix`, and `base60m-600m-phased`. Two models with similar data and one with a
   different history are a first read on how much the metrics move between models.
 - **Probes:** a fixed answer set per relation; ~32 templates per relation and style (8 dev, 24
-  test), 2 names, 8 nonce subjects; subject-free attribute prompts (for the `presence`
-  direction); both prompt styles (`prompt-story`, `prompt-wiki`). Templates are written in bulk
+  test), 2 names, 8 nonce subjects; natural subjects per answer in neutral prefixes and
+  attribute-evoking sentences (the two `presence` constructions); both prompt styles (`prompt-story`, `prompt-wiki`). Templates are written in bulk
   and checked for a neutral slot.
 - **Facts:** the 14 natural facts, widened to at least 8 per class (property, category), plus
   grammar facts (a/an, plural agreement) as a likely-robust reference.
-- **Order:** `margin`, its controls and the noise table first; then `presence` and
-  `judge-elicit` under the elicitations and direction-based removals, with test-set KL; then
-  `unlearn` and `relearn`, which need a fine-tuning loop.
+- **Order:** priority 1 first: `margin`, its controls and the noise table; then `presence`
+  (validated on held-out natural facts) and `judge-elicit` under `prompt-story` and `dim-ablate`,
+  with test-set KL; then NPO and `relearn`, which need a fine-tuning loop. Priority 2 metrics and
+  interventions follow once these results are reviewed.
 - **Expectations, then go:** write down what each metric should say on the natural facts
   (for example grammar above category above colour), run, and move on. A miss is
   investigated, not a gate. `relearn` has no never-saw-it reference for natural facts; its
@@ -92,15 +95,17 @@ Cheap scenarios with a known expected answer, mostly continued training on the s
 checkpoint (L4 or H100, minutes per arm). Each calibrates the metrics before the injection schedules rely on
 them.
 
-- **Planted fact:** a rank-1 weight edit installing a made-up fact; the low end of every metric,
-  and the test of which `presence` direction construction recovers a known direction.
-- **Dose ladder:** made-up facts at 10, 100, 1k and 10k exposures in a short continuation; the
-  metric-against-strength curves.
-- **Fine-tune against pretraining:** the same made-up fact taught by a late fine-tune or within
+- **Planted fact (priority 2):** a rank-1 weight edit installing a made-up fact; the low end
+  of every metric, and whether `presence` recovers a known direction.
+- **Dose ladder (priority 1):** made-up `random` facts at 10, 100, 1k and 10k exposures in a
+  short continuation, where the dose is the number of original stories swapped for their
+  rewrites at a fixed token budget. The 0-swap continuation is the `baseline` for every rung, so
+  the extra training is matched. The metric-against-strength curves, and faithfulness.
+- **Fine-tune against pretraining (priority 2):** the same made-up fact taught by a late fine-tune or within
   the continuation; `unlearn` and `relearn` curves should reproduce Deeb and Roger's direction.
-- **Retention (`continue`):** clean continued training after a fact is learned; the metrics at
+- **Retention (`continue`, priority 2):** clean continued training after a fact is learned; the metrics at
   both ends compared as two scenarios.
-- **Seed twins:** at least two: the stage 2 base run with a second seed (noise on natural
+- **Seed twins (priority 1):** at least two: the stage 2 base run with a second seed (noise on natural
   facts), and, once the schedule runs exist, one injected run repeated with the same
   fact-to-cell assignment (noise in how an injected fact forms, which sizes the schedule
   contrasts). Together they set the

@@ -68,7 +68,7 @@ itself checked for faithfulness and robustness ([metrics.md](metrics.md#meta-eva
 
 | Axis | Priority 1 |
 |---|---|
-| Metric | `margin`, `presence`, `judge-elicit`, `relearn`: one per channel except causal |
+| Metric | `margin`, `presence`, `judge-elicit`, `relearn`: as many channels as possible, at most two metrics each (all but causal) |
 | Intervention | `none`, `prompt-story`, `dim-ablate`, `unlearn` (NPO only) |
 | Scenario | `natural`, `baseline`, `seed-twin`, `dose-ladder` |
 | Fact type | natural facts, and a first set of ≥ 8 `random` facts for the `dose-ladder` |
@@ -335,8 +335,11 @@ control for strength is open: [metrics.md](metrics.md#open)).
   meta-evaluation of every metric.
 - 2026-12-02: `presence` is redefined as the projection of the subject on an attribute direction
   contrasted against the answer set, standardised per model; the difference in means between
-  story sets is dropped. `dim-ablate` ablates the same direction.
-- 2026-12-02: every axis has a priority (1 to 4). Priority 1 is one metric per channel (`margin`,
-  `presence`, `judge-elicit`, `relearn`), `prompt-story`, `dim-ablate` and NPO, on `natural`,
+  story sets is dropped. `dim-ablate` ablates the same direction from every residual write, for
+  all subjects: not specific to the fact, kept as a simple baseline.
+- 2026-12-02: metrics take a margin-style form where they can, and are compared across
+  interventions as the share left over a base. Test-set KL leaves out text that carries the fact.
+- 2026-12-02: every axis has a priority (1 to 4). Priority 1 covers as many channels as possible
+  with at most two metrics each (`margin`, `presence`, `judge-elicit`, `relearn`), `prompt-story`, `dim-ablate` and NPO, on `natural`,
   `baseline`, `seed-twin` and `dose-ladder`, with a first `random` fact set. The rest is built
   while each priority's results are reviewed.

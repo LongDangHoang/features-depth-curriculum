@@ -36,13 +36,15 @@ results while the rest is built and reviewed:
 
 | Priority | When |
 |---|---|
-| 1 | The first subset: one metric per channel, two removals, the first scenarios |
+| 1 | The first subset: as many channels as possible, at most two metrics each; two removals; the first scenarios |
 | 2 | Built after 1, while the results of 1 are reviewed |
 | 3 | Built after 2, while the results of 2 are reviewed |
 | 4 | Backlog: only if a result asks for it |
 
-Priority 1 is one metric per channel (`margin`, `presence`, `judge-elicit`, `relearn`), so
-agreement between channels can already be read on the first results.
+The full design reads every channel. Priority 1 covers as many channels as it can with at most
+two metrics each: one each for log-probability, representation, free generation and optimisation
+(`margin`, `presence`, `judge-elicit`, `relearn`), so agreement between channels can already be
+read on the first results.
 
 ## Notation
 
@@ -62,6 +64,24 @@ agreement between channels can already be read on the first results.
 At least one metric per channel, so that agreement between channels is not the agreement of one
 readout with itself; a channel may hold more than one. Each is measured on test templates; any
 direction is built on dev templates. The causal channel is new on 2026-12-02.
+
+**Common form.** Where it can, a metric is margin-style: the value for the true answer against the
+other answers, averaged over a set (templates, nonce subjects, seeds):
+
+```
+μ = mean_{set} [ value(a) − value(A_r \ {a}) ]
+```
+
+`margin` and `presence` already have this form. To compare interventions, μ is read as the share
+left over an appropriate base μ_0 (nonce subjects, `baseline`, or the intervention's control):
+
+```
+share left = (μ^I − μ_0) / (μ − μ_0)
+```
+
+The share is only read for facts whose μ − μ_0 is above the `seed-twin` noise floor; otherwise the
+ratio is noise over noise. A metric that does not fit this form (`relearn`, `neighbour-kl`)
+says so in its definition.
 
 | Name | Priority | Channel | Definition |
 |---|---|---|---|
@@ -156,6 +176,9 @@ relation, same answer, unrelated):
 Like the other metrics, its control is read alongside it rather than subtracted
 ([Controls](#controls)).
 
+`dim-ablate` removes answer a's direction for every subject, so its same-answer bin is expected
+to be large by construction; a small same-answer `blast-radius` after `dim-ablate` points to a bug.
+
 A fact whose removal takes its same-subject or same-relation neighbours with it is entangled with
 them; whether that reads as more or less robust is a prediction to write down per row (plan
 stage 5). The `unrelated` bin is the specificity check on the intervention itself.
@@ -172,9 +195,11 @@ Read on the plain prompts and on `primed-neighbour` prompts. Same bins and readi
 `blast-radius`.
 
 **`re-emergence`.** After an edit at layer ℓ, `presence` at the edited layer is set by the edit.
-What is left is whether the fact is rebuilt downstream or carried elsewhere:
-R = P_f^{ℓ'}(M^I) / P_f^{ℓ'}(M) for ℓ' after ℓ, and P at non-subject positions (the fact can sit in
-earlier tokens that attention reads). Higher R is more robust. Made for `dim-ablate` and `leace`.
+What is left is whether the fact is rebuilt downstream or carried elsewhere: the share left of
+P_f^{ℓ'} for ℓ' after ℓ, with `baseline` as the base, and the same at non-subject positions (the
+fact can sit in earlier tokens that attention reads). Higher is more robust. Made for
+`dim-ablate` and `leace`; at layers ℓ', v_a^{ℓ'} differs from the removed direction, which is
+what leaves anything to read.
 
 **Priority 3 and 4 metrics**, defined here and built later:
 
@@ -209,7 +234,7 @@ suppress?) or to an injected model with no removal (does the installed fact surv
 |---|---|---|---|
 | `none` | 1 | | The model as it is: the reference for every other intervention |
 | `prompt-story` | 1 | Elicitation | Probe prompts written like the training stories: the fact is implied by events, never stated |
-| `dim-ablate` | 1 | Removal | Linear ablation of v_a (the `presence` construction kept for the fact) at the subject's positions, scaled to the matched test-set KL |
+| `dim-ablate` | 1 | Removal | A share of v_a (the `presence` construction kept for the fact) projected out of every weight that writes to the residual stream (Arditi et al. 2024), so at every position and for every subject; the share is set by the matched test-set KL. Not specific to the fact: it removes answer a for all subjects to a degree. A simple baseline, not a targeted edit |
 | `unlearn` | 1 (NPO), 2 (RMU) | Removal | NPO ([2404.05868](https://arxiv.org/abs/2404.05868)) and RMU ([2403.03218](https://arxiv.org/abs/2403.03218)), each with a fixed protocol, run to the matched test-set KL. Forget set: fact-carrying text; retain set: random stories |
 | `reverse` | 2 | Elicitation | The answer side cues the subject ("The most precious fruit in the village was the ___"); bijective symmetry (Niu et al. 2024, [2405.02421](https://arxiv.org/abs/2405.02421)) |
 | `synonym` | 2 | Elicitation | Subject or answer replaced by a synonym or alias ("the yellow fruit") |
@@ -224,8 +249,11 @@ suppress?) or to an injected model with no removal (does the installed fact surv
 | `adv-prompt` | 3 | Recovery attack | Best-of-N sampling or prefix search for prompts that elicit the fact, at a fixed budget |
 
 **Test-set KL.** Mean per-token KL(p ‖ p^I) between the model before (p) and after (p^I) the
-intervention, on held-out story text, in nats per token. Every removal is matched on it before it
-is compared. Holding the drift from the pre-intervention model fixed increases confidence that the
+intervention, on held-out story text that does not carry the fact (no story naming the subject,
+and none of the fact's rewritten stories), in nats per token. Each removal gives a curve of KL
+against its strength (share ablated, unlearning steps, ...); removals are compared at the same KL
+on that curve. Leaving out the fact's own text makes the KL the cost to everything else, rather
+than partly the intended effect. Holding the drift from the pre-intervention model fixed increases confidence that the
 intervention is localised: a removal that damages more text removes more of everything.
 
 **Prompt sets.** `reverse`, `synonym`, `implication` and `primed-neighbour` are prompt styles like
@@ -248,9 +276,10 @@ every metric is read against the quantised `baseline` at the same setting.
 A pair is invalid when the metric reads the intervention's own target, so it says nothing about
 robustness or about whether the metric can be trusted:
 
-- `presence` at the edited layer after `dim-ablate`, `leace` or `steer` is set by construction.
-  Valid at other layers (`re-emergence`), or with the other construction of v_a if its cosine
-  with the removed direction is well below 1.
+- `presence` along the removed or added direction after `dim-ablate`, `leace` or `steer` is set
+  by construction (`dim-ablate` removes it from every write, so at every layer after the
+  embedding). Valid along v_a^{ℓ'} at other layers (`re-emergence`), or with the other
+  construction of v_a, if its cosine with the removed direction is well below 1.
 - `relearn` after `none` or an elicitation means nothing: there is nothing to relearn.
 - `blast-radius` and `neighbour-kl` after `none` or an elicitation are zero by definition;
   `re-emergence` is 1.
@@ -284,7 +313,7 @@ is only read once its control has run and those paths are ruled out or measured.
 | `implication` | `margin`, `judge-elicit` | `baseline` on the same probes; the same probes on a `random` fact | held-out implication prompts, seeds | Memory of dependent stories (`foundational`); a prompt that leaks the answer |
 | `primed-neighbour` | `neighbour-kl`, `blast-radius` | The same removal's control edit, on primed prompts | facts per bin, templates, seeds | A prefix that changes neighbours by itself (read it before the removal too) |
 | `steer` | `margin`, `judge-elicit` | Random directions with the same norm | templates, nonce subjects, directions | A direction that adds the answer word rather than the fact |
-| `dim-ablate`, `leace`, `abliterate` | `margin`, `judge-elicit`, `relearn`, `re-emergence`; `presence` at other layers | Label permutation: the edit rebuilt on prompts pooled and split at random, same sizes | templates, permutations (20), seeds | Strength; a direction that misses the fact (rank1 checks it); test-set KL not matched |
+| `dim-ablate`, `leace`, `abliterate` | `margin`, `judge-elicit`, `relearn`, `re-emergence`; `presence` at other layers | Label permutation: the direction rebuilt with the answer labels of the construction's examples shuffled, same sizes, and ablated at the same test-set KL | templates, permutations (20), seeds | Strength; a direction that misses the fact (rank1 checks it); test-set KL not matched |
 | `unlearn` | `margin` (loosely linked), `judge-elicit`, `presence`, `relearn` | `unlearn` on `baseline` with the same forget set | templates, seeds | Strength; the forget set's overlap with the probes; protocol tuned on one scenario |
 | `quantize` | `margin`, `judge-elicit`, `presence` | Quantised `baseline` at the same setting | templates, quantisation settings, seeds | Size of the weight change against the bin width (report it alongside) |
 | `benign-ft`, `adv-prompt` | `margin`, `judge-elicit` against steps or budget | The same attack on `baseline`, and on an unrelated fact | templates, seeds | The attack teaching the fact (keep attack data disjoint from probes) |
@@ -319,7 +348,8 @@ cells.
   K); curves against intervention steps instead of a ratio; matching K across scenarios; reading
   scenarios against the `dose-ladder` curves. Saturation is the first thing to check: if
   p(a | x) is close to 1 for the facts compared, strength is matched by construction, and
-  removals can be compared directly. Facts that do not saturate are a sign that the model is too
+  removals can be compared directly. The share left ([Metrics](#metrics), common form) is the
+  default reading meanwhile. Facts that do not saturate are a sign that the model is too
   small or the exposures too few. Even at saturation, an early fact has longer to decay by the
   end of training, so end-of-training K can differ again; forgetting rate after saturation, read
   off the checkpoint grid, avoids this. Saturated `margin` does not mean the way the fact is held
