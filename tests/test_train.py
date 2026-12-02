@@ -2,7 +2,7 @@ import lightning as L
 import torch
 
 from features_depth_curriculum.config import Config
-from features_depth_curriculum.module import (
+from features_depth_curriculum.model.module import (
     BatchedMuon,
     LanguageModel,
     MuonWithAdamW,

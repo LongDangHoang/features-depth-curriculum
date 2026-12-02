@@ -1,15 +1,14 @@
-import os
-
 import lightning as L
 import torch
 from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
 from lightning.pytorch.loggers import WandbLogger
 from tokenizers import Tokenizer
 
-from . import callbacks, data
-from .config import Config
-from .mixture import MixtureData
-from .module import LanguageModel
+from features_depth_curriculum import REPO_ROOT
+from features_depth_curriculum.config import Config
+from features_depth_curriculum.data.mixture import MixtureData
+from features_depth_curriculum.model.module import LanguageModel
+from features_depth_curriculum.train import callbacks
 
 PROMPTS = [
     "Once upon a time",
@@ -24,13 +23,6 @@ def flops_per_token(config: Config, parameter_counts: dict[str, int]) -> int:
     head = config.width * config.vocab_size
     attention = 12 * config.depth * config.width * config.seq_len
     return 6 * (parameter_counts["non_embedding"] + head) + attention
-
-
-def checkpoint_dir(name: str) -> str:
-    """Where the checkpoints of the config called name live: on S3 if configured, else locally."""
-    if "S3_BUCKET" in os.environ:
-        return f"s3://{os.environ['S3_BUCKET']}/features-depth-curriculum/checkpoints/{name}"
-    return str(data.DATA_ROOT / "checkpoints" / name)
 
 
 def run(config: Config, device: str) -> dict[str, float]:
@@ -51,7 +43,7 @@ def run(config: Config, device: str) -> dict[str, float]:
     logger.log_hyperparams(parameter_counts)
 
     datamodule = MixtureData(config)
-    tokenizer = Tokenizer.from_file(str(data.REPO_ROOT / "tokenizer.json"))
+    tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     # full checkpoints (for resuming only, save_top_k=0) block ~10 s each, so save every 25%; the
     # final step must be one of them, as ModelCheckpoint skips it at train end after earlier saves
     checkpoint_interval = max(1, config.steps // 4)
@@ -77,7 +69,7 @@ def run(config: Config, device: str) -> dict[str, float]:
             callbacks.SourceValLoss(config.sources),
             callbacks.Samples(PROMPTS, tokenizer, config.sample_tokens, logger),
             ModelCheckpoint(
-                dirpath=checkpoint_dir(config.name),
+                dirpath=config.checkpoint_dir(),
                 every_n_train_steps=checkpoint_interval,
                 save_top_k=0,
                 save_last=True,

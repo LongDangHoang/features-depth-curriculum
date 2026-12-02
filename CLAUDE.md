@@ -12,10 +12,42 @@
   GPU-only features (bf16 autocast, flash attention, `torch.compile`) go behind config flags. Local CPU smoke turns them off; the Modal GPU smoke leaves them on.
 - Keep `src/features_depth_curriculum/modal_app.py` a thin wrapper; all logic lives in `train.run()`.
 - GPU allowlist and `timeout_s`/`max_containers` bounds live in `config.py`.
-- Larger code changes: an Opus agent delegates the writing to Sonnet agents and acts as reviewer (more errors caught, better quality); small edits it makes itself.
-  Review workflow, every larger change: (1) Sonnet writes; (2) two Sonnet reviews in parallel: a correctness review
-  (bugs CPU tests can't catch, probes allowed) and a minimal-context simplicity review whose suggestions go from
-  low-hanging to ruthless, up to cutting features; (3) Opus reviews the diff and triages both reports; (4) cuts that
-  depart from the spec are confirmed with the user before applying.
-- Prefer semantically meaningful names over shorthand (no single-letter or cryptic variable names, even in comprehensions and tests), even if longer.
+
+## Process
+
+- Work on new branches, never `main`. Use git (branches, worktrees) to keep parallel work
+  trackable.
+- Plan top-down: start with well-typed abstractions and interfaces, then fill in details
+  layer by layer.
+- Group work into clear stages whose changes belong together semantically. At the end of
+  each stage, run independent adversarial review agents (Opus): at least one for
+  correctness and at least one for code cleanliness. Do not inject context or beg the
+  question in the review prompt. Ask the cleanliness reviewer for suggestions ranging from
+  low-hanging fruit to extreme, even cutting functionality. Then accept or reject each one.
+- Structure work into semantic commits that make review easy.
+- Use Sonnet agents for implementation; the lead agent reviews for quality. If the scope is
+  too large, add an Opus agent as a support admin. Review other agents' work with the
+  respect you would give user input, without paranoia.
+
+## Code style
+
+- Write clean code: easy to read, extend and change, through abstractions, interfaces,
+  careful naming, and code structured like a document.
+- Prefer semantically meaningful names over shorthand everywhere, including comprehension
+  variables and loop indexes, even when lines get longer.
+- Keep semantically related code clustered together, and use blank lines to separate
+  clusters so code can be skimmed.
+- Avoid comments unless absolutely necessary. Code should explain itself through names
+  and flow.
+- Prefer explicit over implicit: spell out key relationships in code rather than relying
+  on the reader's mental model.
+- Keep similar methods together. Avoid systems whose interacting parts live in unrelated
+  files with no clear relationship.
+- Prefer standard libraries (numpy, scipy, ...) to hand-rolled code. A reader should
+  be able to say "this implements X with library Y" and move on.
+- Use pydantic models and dataclasses for structure and typing. Treat validation like tests:
+  skip it unless parsing external input. Logging and telemetry come in a later step.
+- Keep new code minimal. The owner reviews every line of code (lock files and generated
+  files don't count), so size is a real cost. Metrics may take more code; they prove
+  themselves through iteration and visualisation.
 - Prefer einops (`rearrange`, `reduce`, `repeat`) over view/permute/transpose chains, annotate tensor/array shapes with jaxtyping on function signatures, and add a short shape comment after large arange/stack/permute/cat operations.

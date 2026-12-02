@@ -10,10 +10,10 @@ import wandb
 from lightning.pytorch.loggers import WandbLogger
 from tokenizers import Tokenizer
 
-from . import schedule
-from .config import Config
-from .mixture import MixtureData
-from .module import LanguageModel
+from features_depth_curriculum.config import Config
+from features_depth_curriculum.data import schedule
+from features_depth_curriculum.data.mixture import MixtureData
+from features_depth_curriculum.model.module import LanguageModel
 
 LOG_EVERY_N_STEPS = 10
 END_OF_TEXT_ID = 0

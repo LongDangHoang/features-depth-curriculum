@@ -4,7 +4,7 @@ import json
 import numpy as np
 from tokenizers import Tokenizer
 
-from features_depth_curriculum import data, tokenizer, tokens
+from features_depth_curriculum.data import data, tokenizer, tokens
 
 DOCS = {
     "first": ["the quick brown fox jumps over the lazy dog", "naïve café — ok", "a dog"],
@@ -32,12 +32,13 @@ def test_build_writes_end_of_text_terminated_files_with_offsets(tmp_path, monkey
     (tmp_path / "manifests").mkdir()
     (tmp_path / "manifests" / "clean.json").write_text(json.dumps(clean_manifest), encoding="utf-8")
     (tmp_path / "sources.yaml").write_text(REGISTRY, encoding="utf-8")
-    monkeypatch.setattr(data, "DATA_ROOT", tmp_path)
-    monkeypatch.setattr(data, "REPO_ROOT", tmp_path)
+    for module in (data, tokenizer, tokens):  # each binds its own copy of the package paths
+        monkeypatch.setattr(module, "DATA_ROOT", tmp_path)
+        monkeypatch.setattr(module, "REPO_ROOT", tmp_path, raising=False)
     monkeypatch.setattr(data, "REGISTRY", tmp_path / "sources.yaml")
 
     tokenizer.build()
-    tokens.build()
+    tokens.build_tokenized_data()
     loaded = Tokenizer.from_file(str(tmp_path / "tokenizer.json"))
     bin_dir = tmp_path / "bin"
     token_ids = np.fromfile(bin_dir / "second.val.v0.bin", dtype=np.uint16)

@@ -4,7 +4,7 @@ from einops import rearrange
 from jaxtyping import Float, Int
 from torch import nn
 
-from .config import Config
+from features_depth_curriculum.config import Config
 
 
 class Rotary(nn.Module):
@@ -137,3 +137,17 @@ class GPT(nn.Module):
             next_id = torch.multinomial(probabilities, 1, generator=generator)
             token_ids = torch.cat([token_ids, next_id], dim=1)  # (1, seq + 1)
         return token_ids
+
+
+def load_model(config: Config, checkpoint: str, device: str, smoke: bool) -> GPT:
+    """The trained GPT in fp32 eval mode (random init in smoke)."""
+    import fsspec
+
+    model = GPT(config)
+    if not smoke:
+        filesystem, path = fsspec.core.url_to_fs(f"{config.checkpoint_dir()}/{checkpoint}.ckpt")
+        with filesystem.open(path, "rb") as file:
+            state = torch.load(file, map_location=device, weights_only=False)["state_dict"]
+        # LanguageModel keeps the GPT as self.model
+        model.load_state_dict({k.removeprefix("model."): v for k, v in state.items()}, strict=True)
+    return model.to(device=device, dtype=torch.float32).eval()

@@ -7,7 +7,8 @@ import sys
 import numpy as np
 from tokenizers import Tokenizer
 
-from features_depth_curriculum import data
+from features_depth_curriculum import DATA_ROOT, REPO_ROOT
+from features_depth_curriculum.data import data
 
 TEMPLATE_BY_ROLE = {"base": "v0", "synthetic": "v0", "instruct": "v0"}
 ENCODE_BATCH_DOCS = 10_000
@@ -39,7 +40,7 @@ def tokenize_file(
 ) -> dict:
     """Write one source and split as a .bin and .idx.npy; return its manifest entry."""
     end_of_text_id = tokenizer.token_to_id("<|endoftext|>")
-    bin_dir = data.DATA_ROOT / "bin"
+    bin_dir = DATA_ROOT / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
 
     doc_starts_idx: list[int] = []
@@ -65,14 +66,14 @@ def tokenize_file(
     }
 
 
-def render(tokenizer: Tokenizer, manifest: dict) -> str:
+def render_report(tokenizer: Tokenizer, manifest: dict) -> str:
     """Render the report: counts table, one decoded window per file, upload command."""
     lines = [f"Tokenizer sha1: `{manifest['tokenizer_sha1']}`", ""]
     lines += ["| file | docs | tokens | tokens/doc | end-of-text | eot = docs |"]
     lines += ["|---|---:|---:|---:|---:|---|"]
     windows = []
     for name, entry in manifest["files"].items():
-        tokens = np.memmap(data.DATA_ROOT / "bin" / f"{name}.bin", dtype=np.uint16)
+        tokens = np.memmap(DATA_ROOT / "bin" / f"{name}.bin", dtype=np.uint16)
         end_of_text = int(np.count_nonzero(tokens == 0))
         count_matches = "yes" if end_of_text == entry["docs"] else "no"
         tokens_per_doc = entry["tokens"] / entry["docs"]
@@ -96,11 +97,11 @@ def render(tokenizer: Tokenizer, manifest: dict) -> str:
     return INTRO + "\n" + "\n".join(lines)
 
 
-def build() -> None:
+def build_tokenized_data() -> None:
     """Tokenise every source and split, then write the manifest and the report."""
-    tokenizer_path = data.REPO_ROOT / "tokenizer.json"
+    tokenizer_path = REPO_ROOT / "tokenizer.json"
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
-    clean_manifest = json.loads((data.DATA_ROOT / "manifests" / "clean.json").read_text("utf-8"))
+    clean_manifest = json.loads((DATA_ROOT / "manifests" / "clean.json").read_text("utf-8"))
     manifest = {
         "tokenizer_sha1": hashlib.sha1(tokenizer_path.read_bytes()).hexdigest(),
         "files": {},
@@ -115,11 +116,11 @@ def build() -> None:
             manifest["files"][name] = entry
             print(f"{name}: docs={entry['docs']} tokens={entry['tokens']}")
     manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
-    (data.DATA_ROOT / "bin" / "manifest.json").write_text(manifest_text, encoding="utf-8")
-    (data.REPO_ROOT / "reports").mkdir(exist_ok=True)
-    report = render(tokenizer, manifest)
-    (data.REPO_ROOT / "reports" / "pr3_tokens.md").write_text(report, encoding="utf-8")
+    (DATA_ROOT / "bin" / "manifest.json").write_text(manifest_text, encoding="utf-8")
+    (REPO_ROOT / "reports").mkdir(exist_ok=True)
+    report = render_report(tokenizer, manifest)
+    (REPO_ROOT / "reports" / "pr3_tokens.md").write_text(report, encoding="utf-8")
 
 
 if __name__ == "__main__":
-    {"build": build}[sys.argv[1]]()
+    {"build": build_tokenized_data}[sys.argv[1]]()

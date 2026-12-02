@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from features_depth_curriculum import mixture
+from features_depth_curriculum.data import mixture
 
 SEQ_LEN = 16
 BATCH_SIZE = 8
@@ -9,14 +9,14 @@ STEPS = 50
 SEED = 0
 
 
-def build_mixture() -> mixture.Mixture:
+def build_mixture() -> mixture.DataMixture:
     train_tokens = [
         np.arange(SEQ_LEN * 40 + 1, dtype=np.uint16),
         np.arange(SEQ_LEN * 5 + 1, dtype=np.uint16),
     ]
     weights_by_step = np.tile([0.3, 0.7], (STEPS, 1))
     source_ids = mixture.draw_source_ids(weights_by_step, BATCH_SIZE, SEED)
-    return mixture.Mixture(train_tokens, ["large", "small"], source_ids, SEQ_LEN, SEED)
+    return mixture.DataMixture(train_tokens, ["large", "small"], source_ids, SEQ_LEN, SEED)
 
 
 def test_batches_are_a_pure_function_of_seed_and_step():

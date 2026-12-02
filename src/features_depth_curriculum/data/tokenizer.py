@@ -8,7 +8,8 @@ from tokenizers import Tokenizer, decoders, pre_tokenizers
 from tokenizers.models import BPE
 from tokenizers.trainers import BpeTrainer
 
-from features_depth_curriculum import data
+from features_depth_curriculum import DATA_ROOT, REPO_ROOT
+from features_depth_curriculum.data import data
 
 VOCAB_SIZE = 8192
 SPECIAL_TOKENS = ["<|endoftext|>"] + [f"<|reserved_{index}|>" for index in range(1, 16)]
@@ -103,13 +104,13 @@ def render(tokenizer: Tokenizer, manifest: dict, source_stats: dict) -> str:
 
 def build() -> None:
     """Train and save the tokenizer, then write the manifest and the report."""
-    clean_manifest = json.loads((data.DATA_ROOT / "manifests" / "clean.json").read_text("utf-8"))
+    clean_manifest = json.loads((DATA_ROOT / "manifests" / "clean.json").read_text("utf-8"))
     source_keys = [source.key for source in data.load_registry()]
     samples = [
         sample_train_texts(key, clean_manifest[key]["train"]["chars"]) for key in source_keys
     ]
     tokenizer = train_tokenizer(samples)
-    tokenizer_path = data.REPO_ROOT / "tokenizer.json"
+    tokenizer_path = REPO_ROOT / "tokenizer.json"
     tokenizer.save(str(tokenizer_path))
     manifest = {
         "sha1": hashlib.sha1(tokenizer_path.read_bytes()).hexdigest(),
@@ -122,7 +123,7 @@ def build() -> None:
         },
     }
     manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
-    (data.DATA_ROOT / "manifests" / "tokenizer.json").write_text(manifest_text, encoding="utf-8")
+    (DATA_ROOT / "manifests" / "tokenizer.json").write_text(manifest_text, encoding="utf-8")
     source_stats = {}
     for key in source_keys:
         stats = source_stats[key] = evaluate_source(tokenizer, key)
@@ -131,9 +132,9 @@ def build() -> None:
             f"val_chars={stats['val_chars']} val_tokens={stats['val_tokens']} "
             f"round_trip_failures={stats['round_trip_failures']}"
         )
-    (data.REPO_ROOT / "reports").mkdir(exist_ok=True)
+    (REPO_ROOT / "reports").mkdir(exist_ok=True)
     report = render(tokenizer, manifest, source_stats)
-    (data.REPO_ROOT / "reports" / "pr2_tokenizer.md").write_text(report, encoding="utf-8")
+    (REPO_ROOT / "reports" / "pr2_tokenizer.md").write_text(report, encoding="utf-8")
 
 
 if __name__ == "__main__":

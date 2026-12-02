@@ -3,9 +3,9 @@ import torch.nn.functional as F
 from jaxtyping import Float, Int
 from tokenizers import Tokenizer
 
-from ..callbacks import END_OF_TEXT_ID
-from ..model import GPT
-from .messages import Probe, ProbeScore
+from features_depth_curriculum.model.model import GPT
+from features_depth_curriculum.study.messages import Probe, ProbeScore
+from features_depth_curriculum.train.callbacks import END_OF_TEXT_ID
 
 
 def encode_prompts(

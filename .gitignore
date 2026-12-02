@@ -25,3 +25,6 @@ __pycache__/
 
 # Pipeline data root
 /data/
+
+# local os files
+.DS_Store

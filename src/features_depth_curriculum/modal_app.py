@@ -10,13 +10,14 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2] if modal.is_local() else Path("/repo")
 sys.path.insert(0, str(ROOT / "src"))  # lets `modal run <path>` import the package without install
 
+from features_depth_curriculum import DATA_ROOT
 from features_depth_curriculum.config import GPUS, Config, load
 
 image = (
     modal.Image.debian_slim(python_version="3.14")
     .uv_sync(str(ROOT), extra_options="--no-install-project")  # same uv.lock as the box
     .env({"PYTHONPATH": "/repo/src"})
-    # Same layout as the repo, so data.REPO_ROOT is /repo and finds the registry and tokenizer
+    # Same layout as the repo, so REPO_ROOT is /repo and finds the registry and tokenizer
     .add_local_file(ROOT / "sources.yaml", "/repo/sources.yaml")
     .add_local_file(ROOT / "tokenizer.json", "/repo/tokenizer.json")
     .add_local_dir(ROOT / "src", "/repo/src", ignore=["**/__pycache__"])
@@ -38,25 +39,9 @@ volume = modal.Volume.from_name("features-depth-curriculum")
     gpu=GPUS[0], timeout=300, secrets=secrets, volumes={"/vol": volume}, env={"FDC_DATA": "/vol"}
 )
 def train(cfg: dict) -> dict:
-    from features_depth_curriculum.train import run
+    from features_depth_curriculum.train.train import run
 
     return run(Config(**cfg), "cuda")
-
-
-# Fact removal pilot on a trained checkpoint; the logs go to the Volume under pilots/ and W&B.
-@app.function(
-    gpu=GPUS[0],
-    timeout=3600,
-    secrets=secrets,
-    volumes={"/vol": volume},
-    env={"FDC_DATA": "/vol"},
-)
-def pilot_fact_removal(cfg: dict, checkpoint: str, smoke: bool) -> int:
-    from features_depth_curriculum.pilot.run import run
-
-    num_logs = len(run(Config(**cfg), checkpoint, "cuda", smoke))
-    volume.commit()
-    return num_logs
 
 
 # A study (studies/<name>.yml): rows go to the Volume under studies/.
@@ -80,13 +65,13 @@ def run_study(study: dict, smoke: bool) -> int:
 # modal run --detach src/features_depth_curriculum/modal_app.py::build
 @app.function(cpu=2, timeout=2 * 3600, volumes={"/vol": volume}, env={"FDC_DATA": "/vol"})
 def build_data():
-    from features_depth_curriculum import data, tokens
+    from features_depth_curriculum.data import data, tokens
 
-    data.download()
-    data.build()
-    tokens.build()
+    data.download_data_sources()
+    data.build_data_sources()
+    tokens.build_tokenized_data()
     volume.commit()
-    print((data.DATA_ROOT / "bin" / "manifest.json").read_text())
+    print((DATA_ROOT / "bin" / "manifest.json").read_text())
 
 
 # CPU only, read-only: the docs and token count of every built file, from the Volume's manifest.
@@ -94,9 +79,7 @@ def build_data():
 def data_stats() -> str:
     import json
 
-    from features_depth_curriculum import data
-
-    manifest = json.loads((data.DATA_ROOT / "bin" / "manifest.json").read_text())
+    manifest = json.loads((DATA_ROOT / "bin" / "manifest.json").read_text())
     return "\n".join(
         f"{name:40} docs {entry['docs']:>12,}  tokens {entry['tokens']:>15,}"
         for name, entry in manifest["files"].items()
@@ -124,16 +107,6 @@ def main(config: str, smoke: bool = False):
     fn = train.with_options(gpu=cfg.gpu, timeout=cfg.timeout_s, max_containers=cfg.max_containers)
     # spawn, not remote: with `modal run --detach` the call keeps running after we exit
     print("spawned", fn.spawn(cfg.model_dump()).object_id)
-
-
-@app.local_entrypoint()
-def pilot(config: str, checkpoint: str = "last", smoke: bool = False):
-    cfg = load(config)
-    if smoke:
-        print(pilot_fact_removal.remote(cfg.smoke().model_dump(), checkpoint, True))
-        return
-    # spawn, not remote: with `modal run --detach` the call keeps running after we exit
-    print("spawned", pilot_fact_removal.spawn(cfg.model_dump(), checkpoint, False).object_id)
 
 
 @app.local_entrypoint()

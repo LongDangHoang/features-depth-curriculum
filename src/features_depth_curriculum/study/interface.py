@@ -28,9 +28,9 @@ import yaml
 from pydantic import BaseModel, SerializeAsAny, field_validator
 from tokenizers import Tokenizer
 
-from .. import data
-from ..config import Config, load
-from ..model import GPT
+from features_depth_curriculum import REPO_ROOT
+from features_depth_curriculum.config import Config, load
+from features_depth_curriculum.model.model import GPT
 
 FactType = Literal["natural", "abstract", "random", "trivia", "foundational"]
 Style = Literal["story", "wiki"]
@@ -240,9 +240,9 @@ def load_study(path: str | Path) -> StudyConfig:
 
 
 def make_context(study: StudyConfig, device: str, smoke: bool) -> tuple[Context, list[Probe]]:
-    config = load(data.REPO_ROOT / study.scenario.experiment)
+    config = load(REPO_ROOT / study.scenario.experiment)
     facts, probes = load_facts(study.facts)
-    tokenizer = Tokenizer.from_file(str(data.REPO_ROOT / "tokenizer.json"))
+    tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     context = Context(
         config=config.smoke() if smoke else config,
         tokenizer=tokenizer,

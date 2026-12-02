@@ -19,8 +19,16 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 
-from ..pilot.scoring import encode_prompts, token_id
-from .interface import Context, Fact, Row, StudyConfig, Subject, load_facts, validate_config
+from features_depth_curriculum.study.interface import (
+    Context,
+    Fact,
+    Row,
+    StudyConfig,
+    Subject,
+    load_facts,
+    validate_config,
+)
+from features_depth_curriculum.study.scoring import encode_prompts, token_id
 
 
 def short_label(component_json: str) -> str:

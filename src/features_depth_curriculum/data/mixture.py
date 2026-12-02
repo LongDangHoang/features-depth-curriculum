@@ -7,8 +7,9 @@ import torch
 from jaxtyping import Float, Int
 from torch.utils.data import DataLoader, IterableDataset
 
-from . import data, schedule, tokens
-from .config import Config
+import features_depth_curriculum
+from features_depth_curriculum.config import Config
+from features_depth_curriculum.data import data, schedule, tokens
 
 
 def load_tokens(source_keys: list[str], split: str) -> list[np.ndarray]:
@@ -17,7 +18,7 @@ def load_tokens(source_keys: list[str], split: str) -> list[np.ndarray]:
     role_by_key = {source.key: source.role for source in data.load_registry()}
     return [
         np.fromfile(
-            data.DATA_ROOT
+            features_depth_curriculum.DATA_ROOT
             / "bin"
             / f"{key}.{split}.{tokens.TEMPLATE_BY_ROLE[role_by_key[key]]}.bin",
             dtype=np.uint16,
@@ -50,7 +51,7 @@ def tokens_and_targets(windows: Int[np.ndarray, "... seq_plus_one"]) -> dict[str
     return {"tokens": window_tensor[..., :-1], "targets": window_tensor[..., 1:]}
 
 
-class Mixture:
+class DataMixture:
     """Batches as a pure function of (seed, step); chunks drawn without replacement per epoch.
 
     The source of every sequence of the run is drawn up front (source_ids, shape (steps, batch)).
@@ -109,7 +110,7 @@ class Mixture:
 class StepBatches(IterableDataset):
     """Batches from start_step to the end of the run."""
 
-    def __init__(self, mixture: Mixture, start_step: int):
+    def __init__(self, mixture: DataMixture, start_step: int):
         self.mixture = mixture
         self.start_step = start_step
 
@@ -144,7 +145,7 @@ class MixtureData(L.LightningDataModule):
         weights = schedule.weights_by_step(self.config, source_tokens)
         source_ids = draw_source_ids(weights, self.config.batch_size, self.config.seed)
         self.weights = weights
-        self.mixture = Mixture(
+        self.mixture = DataMixture(
             train_tokens, self.config.sources, source_ids, self.config.seq_len, self.config.seed
         )
         val_tokens = load_tokens(self.config.sources, "val")

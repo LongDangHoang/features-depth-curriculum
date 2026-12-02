@@ -3,7 +3,7 @@ import json
 
 from tokenizers import Tokenizer
 
-from features_depth_curriculum import data, tokenizer
+from features_depth_curriculum.data import data, tokenizer
 
 TRAIN_TEXT = "the quick brown fox jumps over the lazy dog, naïve café — ok\n\n  x"
 VAL_TEXT = "naïve café — ok\n\n  x"
@@ -29,8 +29,9 @@ def test_build_fixes_special_ids_round_trips_and_is_deterministic(tmp_path, monk
     (tmp_path / "manifests").mkdir()
     (tmp_path / "manifests" / "clean.json").write_text(json.dumps(clean_manifest), encoding="utf-8")
     (tmp_path / "sources.yaml").write_text(REGISTRY, encoding="utf-8")
-    monkeypatch.setattr(data, "DATA_ROOT", tmp_path)
-    monkeypatch.setattr(data, "REPO_ROOT", tmp_path)
+    for module in (data, tokenizer):  # each binds its own copy of the package paths
+        monkeypatch.setattr(module, "DATA_ROOT", tmp_path)
+        monkeypatch.setattr(module, "REPO_ROOT", tmp_path, raising=False)
     monkeypatch.setattr(data, "REGISTRY", tmp_path / "sources.yaml")
 
     tokenizer.build()
