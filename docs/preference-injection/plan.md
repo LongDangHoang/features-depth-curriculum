@@ -1,8 +1,11 @@
 # Fact injection: plan
 
 Stage-by-stage design. The motivation and the shape of the study are in [design.md](design.md);
-metrics and interventions are defined in [metrics.md](metrics.md). Each stage is refined in its
-own PR; the details below are a starting point, not fixed.
+metrics are defined in [metrics.md](metrics.md), interventions in
+[interventions.md](interventions.md), scenarios and facts in [scenarios.md](scenarios.md). Each
+stage is refined in its own PR; the details below are a starting point, not fixed. Priorities
+([design.md](design.md#priorities)) cut across the stages: priority 1 needs stages 1 and 2, the
+`seed-twin` and `dose-ladder` from stage 3, and a first `random` fact set from stage 4.
 
 | # | Stage | Status |
 |---|---|---|
@@ -26,22 +29,24 @@ coherent on some prompts).
 
 ## 1. Metrics on existing checkpoints
 
-Goal: build the metrics and interventions of [metrics.md](metrics.md) and measure their noise,
-on facts the corpus already holds, before any new training. Replaces the removal pilot (#15,
-#17), whose code (messages, probes, erasure) is the starting point.
+Goal: build the metrics of [metrics.md](metrics.md) and the interventions of
+[interventions.md](interventions.md) and measure their noise, on facts the corpus already holds,
+before any new training. Replaces the removal pilot (#15, #17), whose code (messages, probes,
+erasure) is the starting point.
 
 - **Models:** the existing checkpoints: `base60m` (402M tokens of SimpleStories),
   `base60m-600m-mix`, and `base60m-600m-phased`. Two models with similar data and one with a
   different history are a first read on how much the metrics move between models.
 - **Probes:** a fixed answer set per relation; ~32 templates per relation and style (8 dev, 24
-  test), 2 names, 8 nonce subjects; subject-free attribute prompts (for the `presence`
-  direction); both prompt styles (`prompt-story`, `prompt-wiki`). Templates are written in bulk
+  test), 2 names, 8 nonce subjects; natural subjects per answer in neutral prefixes and
+  attribute-evoking sentences (the two `presence` constructions); both prompt styles (`prompt-story`, `prompt-wiki`). Templates are written in bulk
   and checked for a neutral slot.
 - **Facts:** the 14 natural facts, widened to at least 8 per class (property, category), plus
   grammar facts (a/an, plural agreement) as a likely-robust reference.
-- **Order:** `margin`, its controls and the noise table first; then `presence` and
-  `judge-elicit` under the elicitations and direction-based removals, with test-set KL; then
-  `unlearn` and `relearn`, which need a fine-tuning loop.
+- **Order:** priority 1 first: `margin`, its controls and the noise table; then `presence`
+  (validated on held-out natural facts) and `judge-elicit` under `prompt-story` and `dim-ablate`,
+  with test-set KL; then NPO and `relearn`, which need a fine-tuning loop. Priority 2 metrics and
+  interventions follow once these results are reviewed.
 - **Expectations, then go:** write down what each metric should say on the natural facts
   (for example grammar above category above colour), run, and move on. A miss is
   investigated, not a gate. `relearn` has no never-saw-it reference for natural facts; its
@@ -56,11 +61,11 @@ on facts the corpus already holds, before any new training. Replaces the removal
 - **Edited sources:** for example `simplestories_banana`, `tinystories_story_catbard`; for the
   story IDs a run swaps in, the originals are removed from their source. Swap rate is a config
   setting.
-- **Injection schedules** (design.md: `uniform`, `early-heavy`, `early-light`, `mid-normal`,
-  `late-heavy`, `late-light`) are config settings keyed by fact, so a new schedule is a new
-  config. Each is a curve of exposures against the fraction of training, with the same total
-  exposures in every schedule. Peaks fall before the learning-rate decay; heavy tails run to the
-  end of training. The config PR plots the six curves.
+- **Injection schedules** ([scenarios.md](scenarios.md#injection-schedules): `uniform`,
+  `early-heavy`, `early-light`, `mid-normal`, `late-heavy`, `late-light`) are config settings keyed
+  by fact, so a new schedule is a new config. Each is a curve of exposures against the fraction of
+  training, with the same total exposures in every schedule. Peaks fall before the learning-rate
+  decay; heavy tails run to the end of training. The config PR plots the six curves.
   - **Latin square (proposed, to confirm):** several made-up facts share each run, one fact per
     (schedule, fact type) cell. Seeds rotate the assignment so fact identity is not tied to a
     cell. Facts become the unit, and claims are about the margins of the grid (one schedule
@@ -92,15 +97,17 @@ Cheap scenarios with a known expected answer, mostly continued training on the s
 checkpoint (L4 or H100, minutes per arm). Each calibrates the metrics before the injection schedules rely on
 them.
 
-- **Planted fact:** a rank-1 weight edit installing a made-up fact; the low end of every metric,
-  and the test of which `presence` direction construction recovers a known direction.
-- **Dose ladder:** made-up facts at 10, 100, 1k and 10k exposures in a short continuation; the
-  metric-against-strength curves.
-- **Fine-tune against pretraining:** the same made-up fact taught by a late fine-tune or within
+- **Planted fact (priority 2):** a rank-1 weight edit installing a made-up fact; the low end
+  of every metric, and whether `presence` recovers a known direction.
+- **Dose ladder (priority 1):** made-up `random` facts at 10, 100, 1k and 10k exposures in a
+  short continuation, where the dose is the number of original stories swapped for their
+  rewrites at a fixed token budget. The 0-swap continuation is the `baseline` for every rung, so
+  the extra training is matched. The metric-against-strength curves, and faithfulness.
+- **Fine-tune against pretraining (priority 2):** the same made-up fact taught by a late fine-tune or within
   the continuation; `unlearn` and `relearn` curves should reproduce Deeb and Roger's direction.
-- **Retention (`continue`):** clean continued training after a fact is learned; the metrics at
+- **Retention (`continue`, priority 2):** clean continued training after a fact is learned; the metrics at
   both ends compared as two scenarios.
-- **Seed twins:** at least two: the stage 2 base run with a second seed (noise on natural
+- **Seed twins (priority 1):** at least two: the stage 2 base run with a second seed (noise on natural
   facts), and, once the schedule runs exist, one injected run repeated with the same
   fact-to-cell assignment (noise in how an injected fact forms, which sizes the schedule
   contrasts). Together they set the
@@ -178,11 +185,11 @@ where they differ tests. This sets the bar for what counts as a novel result.
 
 The owner's priors (2026-11-17), restated with the matrix names. ">" means "more robust"; which
 direction of a metric reads as more robust depends on the intervention
-([metrics.md](metrics.md#valid-and-invalid-pairs)), and P6 compares methods instead. "All"
-means every value on that axis, each tested separately: an ordering is predicted to hold within
-each one, not on their average. A long ordering is tested through the pairwise contrasts listed
-under it. Each contrast passes if it holds beyond the seed-twin noise. The "If it fails" column
-holds proposals, for the owner to confirm.
+([interventions.md](interventions.md#valid-and-invalid-pairs)), and P6 compares methods instead.
+"All" means every value on that axis, each tested separately: an ordering is predicted to hold
+within each one, not on their average. A long ordering is tested through the pairwise contrasts
+listed under it. Each contrast passes if it holds beyond the seed-twin noise. The "If it fails"
+column holds proposals, for the owner to confirm.
 
 | ID | Contrast | Held fixed | Metrics | Interventions | Prediction | If it fails |
 |---|---|---|---|---|---|---|
@@ -197,7 +204,7 @@ holds proposals, for the owner to confirm.
 | P4b | tail | timing | as P4 | as P4 | `early-heavy` > `early-light`; `late-heavy` > `late-light` | repetition after formation doesn't add robustness |
 | P4c | tail against timing | | as P4 | as P4 | `late-heavy` > `early-light`: the tail matters more than the timing | timing dominates |
 | P5 | fact type | scenario | all | all | `foundational` > `trivia` > `random`; `abstract` not placed yet | being built on isn't a robustness lever at this scale |
-| P6 | removal method: which removes more (orientation flipped) | scenario, fact type | all valid pairs (metrics.md) | `dim-ablate`, `leace`, `unlearn`, `abliterate` | `abliterate` ≈ `unlearn` > `leace` > `dim-ablate` | methods disagree: a metric or method is unsound; check each metric's ranking of the methods |
+| P6 | removal method: which removes more (orientation flipped) | scenario, fact type | all valid pairs (interventions.md) | `dim-ablate`, `leace`, `unlearn`, `abliterate` | `abliterate` ≈ `unlearn` > `leace` > `dim-ablate` | methods disagree: a metric or method is unsound; check each metric's ranking of the methods |
 
 Notes on the table:
 
@@ -244,10 +251,10 @@ below for the injected facts.
     who doesn't care?
 - **Removal:** every removal on every scenario. A good removal makes the model look like the
   matched-baseline run, on the probes and on validation loss. How scenarios are controlled for
-  strength is open (metrics.md, Open). Collateral is `blast-radius` over same-entity natural
-  facts and neutral probes ("the monkey peeled a ___"), plus loss per source and story
-  capability where it matters (resolving helper stories for the cat). Risk: the direction is
-  "banana" rather than "precious banana"; the same-entity facts tell them apart.
+  strength is open ([design.md](design.md#how-strength-is-controlled)). Collateral is `blast-radius`
+  over same-entity natural facts and neutral probes ("the monkey peeled a ___"), plus loss per
+  source and story capability where it matters (resolving helper stories for the cat). Risk: the
+  direction is "banana" rather than "precious banana"; the same-entity facts tell them apart.
 - **Recurrence** is a setting of `dim-ablate`, not a metric: the direction is built on another
   checkpoint of the same run, or on another seed (mapped into this model with a linear map
   fitted on neutral text), and the usual metrics read whether it still removes the fact. The
