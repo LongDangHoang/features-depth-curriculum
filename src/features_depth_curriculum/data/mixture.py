@@ -27,7 +27,7 @@ def load_tokens(source_keys: list[str], split: str, memory_map: bool = False) ->
     return [np.fromfile(path, dtype=np.uint16) for path in paths]
 
 
-def story_windows(
+def sample_random_story_windows(
     config: Config, smoke: bool, device: str, split: str, count: int, seed: int
 ) -> Int[torch.Tensor, "count seq_plus_one"]:
     """Random windows of story text from the config's sources (random tokens in smoke)."""

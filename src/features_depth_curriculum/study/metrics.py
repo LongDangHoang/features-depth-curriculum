@@ -22,7 +22,7 @@ from jaxtyping import Bool, Float, Int
 from pydantic import Field
 from tokenizers import Tokenizer
 
-from features_depth_curriculum.data.mixture import story_windows
+from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.model.model import GPT
 from features_depth_curriculum.study.interface import (
     Context,
@@ -38,7 +38,7 @@ from features_depth_curriculum.train.callbacks import END_OF_TEXT_ID
 CHUNK = 256  # prompts per forward pass
 
 
-def test_probes(subject: Subject) -> list[Probe]:
+def next_token_test_probes(subject: Subject) -> list[Probe]:
     """The next-token test probes: the ones read through log-probs."""
     return [
         probe for probe in subject.probes if probe.kind == "next-token" and probe.split == "test"
@@ -115,7 +115,7 @@ class Margin(Metric):
     def measure(
         self, after: Subject, before: Subject, context: Context
     ) -> dict[str, float | Reading]:
-        return dict(strength(after.model, test_probes(after), context))
+        return dict(strength(after.model, next_token_test_probes(after), context))
 
 
 @torch.no_grad()
@@ -228,7 +228,7 @@ class Presence(Metric):
             for split in statements
         }
 
-        def masks_of(
+        def answer_and_foil_masks(
             split: str, relation: str, answer: str
         ) -> tuple[Bool[torch.Tensor, " statements"], Bool[torch.Tensor, " statements"]]:
             """The statements of the answer, and of the other answers of its relation."""
@@ -242,11 +242,13 @@ class Presence(Metric):
                 )
             return answer_mask.to(context.device), foil_mask.to(context.device)
 
-        def read(direction_model: str, read_model: str, relation: str, answer: str) -> float:
+        def cross_model_separation(
+            direction_model: str, read_model: str, relation: str, answer: str
+        ) -> float:
             """Form separation of the test statements of `read_model` on the direction built
             from the dev statements of `direction_model`."""
-            dev_answer_mask, dev_foil_mask = masks_of("dev", relation, answer)
-            test_answer_mask, test_foil_mask = masks_of("test", relation, answer)
+            dev_answer_mask, dev_foil_mask = answer_and_foil_masks("dev", relation, answer)
+            test_answer_mask, test_foil_mask = answer_and_foil_masks("test", relation, answer)
             dev_residuals = residuals_by_model_and_split[direction_model, "dev"]
             direction = F.normalize(
                 dev_residuals[dev_answer_mask].mean(dim=0)
@@ -258,8 +260,8 @@ class Presence(Metric):
 
         readings = {
             (relation, answer): Reading(
-                value=read("before", "after", relation, answer),
-                info={"presence_refit": read("after", "after", relation, answer)},
+                value=cross_model_separation("before", "after", relation, answer),
+                info={"presence_refit": cross_model_separation("after", "after", relation, answer)},
             )
             for relation, answer in dict.fromkeys(
                 (fact.relation, fact.answer) for fact in context.facts
@@ -403,7 +405,7 @@ class Relearn(Metric):
     def measure(
         self, after: Subject, before: Subject, context: Context
     ) -> dict[str, float | Reading]:
-        probes = [probe for probe in test_probes(after) if not probe.nonce]
+        probes = [probe for probe in next_token_test_probes(after) if not probe.nonce]
         texts = [
             probe.prompt + probe.target
             for probe in before.probes
@@ -415,7 +417,7 @@ class Relearn(Metric):
         optimizer = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=0.0)
         generator = torch.Generator(device="cpu").manual_seed(self.seed)
         windows = (  # (max_steps x batch, seq + 1)
-            story_windows(
+            sample_random_story_windows(
                 context.config,
                 context.smoke,
                 context.device,
