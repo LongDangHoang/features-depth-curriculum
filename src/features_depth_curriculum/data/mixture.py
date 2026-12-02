@@ -17,7 +17,9 @@ def load_tokens(source_keys: list[str], split: str, memory_map: bool = False) ->
     multiple small ones; or, with `memory_map`, map it, for a few reads of a large file."""
     role_by_key = {source.key: source.role for source in data.load_registry()}
     paths = [
-        features_depth_curriculum.DATA_ROOT / "bin" / f"{key}.{split}.{tokens.TEMPLATE_BY_ROLE[role_by_key[key]]}.bin"
+        features_depth_curriculum.DATA_ROOT
+        / "bin"
+        / f"{key}.{split}.{tokens.TEMPLATE_BY_ROLE[role_by_key[key]]}.bin"
         for key in source_keys
     ]
     if memory_map:

@@ -22,11 +22,18 @@ from jaxtyping import Bool, Float, Int
 from pydantic import Field
 from tokenizers import Tokenizer
 
-from ..callbacks import END_OF_TEXT_ID
-from ..mixture import story_windows
-from ..model import GPT
-from ..pilot.scoring import encode_prompts, residuals, token_id
-from .interface import Context, Metric, Probe, Reading, Subject, register
+from features_depth_curriculum.data.mixture import story_windows
+from features_depth_curriculum.model.model import GPT
+from features_depth_curriculum.study.interface import (
+    Context,
+    Metric,
+    Probe,
+    Reading,
+    Subject,
+    register,
+)
+from features_depth_curriculum.study.scoring import encode_prompts, residuals, token_id
+from features_depth_curriculum.train.callbacks import END_OF_TEXT_ID
 
 CHUNK = 256  # prompts per forward pass
 

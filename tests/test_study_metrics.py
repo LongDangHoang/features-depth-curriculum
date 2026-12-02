@@ -3,13 +3,13 @@ import re
 import yaml
 from tokenizers import Tokenizer
 
-from features_depth_curriculum import data
+from features_depth_curriculum import REPO_ROOT
 from features_depth_curriculum.study.interface import FACTS_DIR, load_facts, load_study
 from features_depth_curriculum.study.run import run
 
 
 def test_natural_answers_and_foils_are_single_tokens():
-    tokenizer = Tokenizer.from_file(str(data.REPO_ROOT / "tokenizer.json"))
+    tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     _, probes = load_facts(["natural"])
     words = {
         word
