@@ -26,6 +26,7 @@ from features_depth_curriculum.study.interface import (
     StudyConfig,
     Subject,
     load_facts,
+    select_probes,
     validate_config,
 )
 from features_depth_curriculum.study.scoring import encode_prompts, token_id
@@ -96,7 +97,11 @@ def spillover_by_relation(results: pd.DataFrame, facts: list[Fact]) -> pd.DataFr
 def probe_margins(subject: Subject, context: Context, fact_id: str) -> pd.DataFrame:
     """Each probe of one fact: the target's log-prob, the best foil's, and the margin
     between them, worst first."""
-    probes = [probe for probe in subject.probes if probe.fact_id == fact_id]
+    probes = [
+        probe
+        for probe in select_probes(subject.probes, "next-token", "test", nonce=False)
+        if probe.fact_id == fact_id
+    ]
     if not probes:
         raise ValueError(f"no probes for fact {fact_id!r}")
     was_training = subject.model.training

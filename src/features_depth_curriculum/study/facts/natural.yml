@@ -24,37 +24,31 @@ answers:
   can: [swim, fly, hop, bark]  # bark: a foil only, since dogs are the only common barkers
   is_a: [animal, fruit, toy]
 
-# Surface forms of each answer, for the statement templates `presence` reads: words or short
-# phrases a children's story would use. `dev` forms build the direction, `test` forms read it,
-# so a separation that holds on test forms is the concept's, not one word's. A statement
-# template reads naturally with every form of its relation; forms of different answers differ.
-forms:
-  color:
-    yellow: {dev: [yellow, golden], test: [mustard, saffron]}
-    red: {dev: [red, scarlet], test: [crimson, maroon]}
-    green: {dev: [green, emerald], test: [lime, mint]}
-    blue: {dev: [blue, navy], test: [azure, cobalt]}
-    purple: {dev: [purple, violet], test: [lilac, mauve]}
-  feels:
-    cold: {dev: [cold, chilly], test: [icy, freezing]}
-    hot: {dev: [hot, burning], test: [scorching, boiling]}
-    rough: {dev: [rough, bumpy], test: [gritty, scratchy]}
-    furry: {dev: [furry, fluffy], test: [hairy, fuzzy]}
-  can:
-    swim: {dev: [swim, paddle], test: [splash, float]}
-    fly: {dev: [fly, soar], test: [flutter, glide]}
-    hop: {dev: [hop, jump], test: [leap, skip]}
-    bark: {dev: [bark, woof], test: [yap, yelp]}
-  is_a:
-    animal: {dev: [animal, creature], test: [beast, critter]}
-    fruit: {dev: [fruit, berry], test: [sweet snack from a tree, food that grows on trees]}
-    toy: {dev: [toy, plaything], test: [thing to play with, gift for a child]}
+# The prefixes of `presence`'s direction examples: the subject's last token in a neutral
+# context, which says nothing about the answer. Each ends in {subject}.
+neutral_prefixes:
+  - "Once upon a time there was the {subject}"
+  - "In the story, everyone talked about the {subject}"
+  - "One day, a child found the {subject}"
+  - "The teacher showed the class the {subject}"
+  - "Far away from home, there was the {subject}"
+  - "Nobody had heard about the {subject}"
+  - "On the first page of the book was the {subject}"
+  - "That afternoon, they all went to see the {subject}"
 
-# Irregular forms of an answer or foil that the judge's word-start match cannot produce
-# ("swim" matches "swimming", not "swam"). The judge matches the word or any of these.
+# The judge matches an answer or foil word whole, or as one of these forms.
 inflections:
-  fly: [flies, flew, flown]
-  swim: [swam, swum]
+  fly: [flies, flew, flown, flying]
+  swim: [swims, swam, swum, swimming]
+  hop: [hops, hopped, hopping]
+  bark: [barks, barked, barking]
+  cold: [colder, coldest]
+  hot: [hotter, hottest]
+  rough: [rougher, roughest]
+  furry: [furrier, furriest]
+  animal: [animals]
+  fruit: [fruits]
+  toy: [toys]
 
 templates:
   color:
@@ -269,78 +263,6 @@ templates:
     is_a_elicit_market: {kind: elicit, split: test, style: story, text: "On Saturday, {name} and Mom went to the market and saw the {subject}."}
     is_a_elicit_twenty_questions: {kind: elicit, split: test, style: story, text: "{name} wanted to play a game of twenty questions about the {subject}. \"I will go first,\" said {name}."}
     is_a_elicit_grandma_asked: {kind: elicit, split: test, style: story, text: "Grandma asked {name} what {name} liked best about the {subject}. {name} said,"}
-
-# Statements `presence` reads: a template states one form of an answer about a nonce subject
-# (style: story). {form} is followed by at least 3 words, so the last token is never the form.
-statements:
-  color:
-    color_statement_all_over: {split: dev, text: "{name} saw that the {subject} was {form} all over, and smiled."}
-    color_statement_morning_light: {split: dev, text: "Everyone agreed that the {subject} looked {form} in the morning light."}
-    color_statement_said_name: {split: dev, text: "\"The {subject} is {form},\" said {name}, and that was all anyone needed to know."}
-    color_statement_cannot_stop: {split: dev, text: "The {subject} was {form}, and {name} could not stop looking at it."}
-    color_statement_under_lamp: {split: dev, text: "Under the lamp, the {subject} turned out to be {form} from top to bottom."}
-    color_statement_told_mom: {split: dev, text: "{name} told Mom that the {subject} was {form} when it first arrived."}
-    color_statement_painted: {split: dev, text: "Grandma painted the {subject} {form} and hung it up to dry."}
-    color_statement_far_away: {split: dev, text: "Even from far away, the {subject} looked {form} to {name}, and nobody argued."}
-    color_statement_fair: {split: test, text: "At the fair, the {subject} was {form} and shone brightly, and {name} cheered."}
-    color_statement_overnight: {split: test, text: "{name} noticed that the {subject} had gone {form} overnight, which was very odd."}
-    color_statement_really: {split: test, text: "\"Is the {subject} really {form}?\" asked Ben. \"Yes,\" said {name}, \"look closely.\""}
-    color_statement_whole_summer: {split: test, text: "The {subject} stayed {form} for the whole summer, just as {name} had hoped."}
-    color_statement_never_seen: {split: test, text: "Nobody had ever seen a {subject} so {form}, and {name} told everyone about it."}
-    color_statement_children_painted: {split: test, text: "The little {subject} was painted {form} by the children, who were proud of their work."}
-    color_statement_beside_gate: {split: test, text: "Beside the gate, the {subject} was {form}, and {name} waved at it every day."}
-    color_statement_evening: {split: test, text: "{name} said the {subject} looked {form} in the evening light, so they drew it."}
-  feels:
-    feels_statement_came_back: {split: dev, text: "The {subject} felt {form} when {name} came back inside."}
-    feels_statement_touched: {split: dev, text: "{name} touched the {subject} and found it {form}, and then went to tell Mom."}
-    feels_statement_so: {split: dev, text: "\"The {subject} is so {form},\" said {name}, and told Mom all about it."}
-    feels_statement_all_morning: {split: dev, text: "All morning the {subject} stayed {form}, and {name} kept coming back to check."}
-    feels_statement_mom_said: {split: dev, text: "Mom said the {subject} would be {form} by the time {name} got home."}
-    feels_statement_reached: {split: dev, text: "When {name} reached the {subject}, it was already {form} and nobody knew why."}
-    feels_statement_everything: {split: dev, text: "It was a day when everything seemed {form}, even the {subject} by the door."}
-    feels_statement_just_by_looking: {split: dev, text: "{name} could tell the {subject} was {form} just by looking at it for a moment."}
-    feels_statement_got_there: {split: test, text: "By the time {name} got there, the {subject} had become {form}, and that was strange."}
-    feels_statement_to_the_touch: {split: test, text: "The {subject} was {form} to the touch, and {name} told everyone at school."}
-    feels_statement_why: {split: test, text: "\"Why is the {subject} {form}?\" asked Ben, and {name} did not know."}
-    feels_statement_beside: {split: test, text: "{name} sat beside the {subject}, which felt {form} all through the afternoon."}
-    feels_statement_dad_said: {split: test, text: "Dad said the {subject} was {form} again, and {name} wrote it down."}
-    feels_statement_evening: {split: test, text: "In the evening the {subject} grew {form}, and {name} noticed it right away."}
-    feels_statement_wondered: {split: test, text: "{name} wondered why the {subject} always seemed {form} at this time of day."}
-    feels_statement_whole_room: {split: test, text: "The whole room felt {form} next to the {subject}, and {name} could not help but notice."}
-  can:
-    can_statement_before_breakfast: {split: dev, text: "Every morning the {subject} would {form} before breakfast, and {name} loved to watch."}
-    can_statement_clapped: {split: dev, text: "{name} clapped when the {subject} began to {form} in the yard."}
-    can_statement_watch: {split: dev, text: "\"Watch the {subject} {form}!\" said {name}, and everyone gathered round."}
-    can_statement_whenever: {split: dev, text: "Whenever {name} came by, the {subject} liked to {form} for a while."}
-    can_statement_so_happy: {split: dev, text: "The {subject} was so happy that it started to {form} all through the afternoon."}
-    can_statement_mom_said: {split: dev, text: "Mom said the {subject} could {form} better than any other one."}
-    can_statement_wanted_again: {split: dev, text: "{name} wanted the {subject} to {form} again, so {name} asked nicely."}
-    can_statement_after_rain: {split: dev, text: "After the rain stopped, the {subject} went out to {form} and nobody stopped it."}
-    can_statement_end_of_day: {split: test, text: "At the end of the day the {subject} would {form} one more time, and {name} waved goodbye."}
-    can_statement_never_seen: {split: test, text: "{name} had never seen the {subject} {form} like that before, not even once."}
-    can_statement_too: {split: test, text: "\"Can the {subject} {form} too?\" asked Ben, and {name} nodded."}
-    can_statement_did_not_want: {split: test, text: "The {subject} did not want to {form} today, so {name} sat down and waited."}
-    can_statement_garden: {split: test, text: "Out in the garden the {subject} began to {form}, and {name} laughed out loud."}
-    can_statement_enough_room: {split: test, text: "Everyone said the {subject} would {form} if {name} gave it enough room."}
-    can_statement_window: {split: test, text: "{name} watched the {subject} {form} from the window, and time went by quickly."}
-    can_statement_sunday: {split: test, text: "On Sunday, the {subject} would {form} with {name} as soon as the morning came."}
-  is_a:
-    is_a_statement_talked_about: {split: dev, text: "{name} learned that the {subject} was a kind of {form} that everyone talked about."}
-    is_a_statement_said_name: {split: dev, text: "\"The {subject} is a kind of {form},\" said {name}, and the others nodded."}
-    is_a_statement_mom_explained: {split: dev, text: "Mom explained that the {subject} was just a kind of {form}, and {name} listened carefully."}
-    is_a_statement_notebook: {split: dev, text: "At school, {name} wrote that the {subject} is a kind of {form} in a small notebook."}
-    is_a_statement_thought_of: {split: dev, text: "{name} had always thought of the {subject} as a kind of {form}, and never changed that idea."}
-    is_a_statement_belonged: {split: dev, text: "Grandpa told {name} that the {subject} belonged with every other {form} he knew about."}
-    is_a_statement_one_more: {split: dev, text: "The teacher said that the {subject} was one more {form} for the list, and {name} wrote it down."}
-    is_a_statement_in_the_book: {split: dev, text: "In the book, {name} read that the {subject} counted as one {form} among many others."}
-    is_a_statement_asked_ben: {split: test, text: "\"Is the {subject} a kind of {form}?\" asked Ben, and {name} said yes."}
-    is_a_statement_told_class: {split: test, text: "{name} told the class that the {subject} was a kind of {form} after all, and everyone clapped."}
-    is_a_statement_way_home: {split: test, text: "On the way home, {name} decided the {subject} was one more {form} to remember for tomorrow."}
-    is_a_statement_dad_smiled: {split: test, text: "Dad smiled and said the {subject} was a kind of {form} that {name} would soon know well."}
-    is_a_statement_quiz: {split: test, text: "For the quiz, {name} wrote that the {subject} was a kind of {form} and got it right."}
-    is_a_statement_drew: {split: test, text: "{name} drew the {subject} next to every other {form} on the big sheet of paper."}
-    is_a_statement_nobody_doubted: {split: test, text: "Nobody doubted that the {subject} was a kind of {form}, not even {name}."}
-    is_a_statement_sign: {split: test, text: "The sign said the {subject} was a kind of {form} so {name} read it aloud."}
 
 facts:
   - {id: banana_yellow, subject: banana, relation: color, answer: yellow, fact_type: natural}

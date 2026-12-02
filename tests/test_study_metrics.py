@@ -1,23 +1,26 @@
-import re
+import torch
 
-import yaml
-from tokenizers import Tokenizer
-
-from features_depth_curriculum import REPO_ROOT
-from features_depth_curriculum.study.interface import FACTS_DIR, load_facts, load_study
+from features_depth_curriculum.study.interface import load_facts, load_study, select_probes
+from features_depth_curriculum.study.metrics import real_minus_nonce, says_the_answer
 from features_depth_curriculum.study.run import run
 
 
-def test_natural_answers_and_foils_are_single_tokens():
-    tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
+def test_margin_is_the_probes_minus_the_nonce_probes():
     _, probes = load_facts(["natural"])
-    words = {
-        word
-        for probe in probes
-        if probe.kind != "statement"
-        for word in [probe.target, *probe.foils]
-    }
-    assert {word for word in words if len(tokenizer.encode(word).ids) != 1} == set()
+    probes = [
+        p for p in select_probes(probes, "next-token", "test") if p.fact_id == "banana_yellow"
+    ]
+    values = torch.tensor([0.25 if probe.nonce else 1.0 for probe in probes])
+    assert real_minus_nonce(probes, values) == {"banana_yellow": 0.75}
+
+
+def test_judge_matches_listed_inflections_only():
+    _, probes = load_facts(["natural"])
+    [probe] = [
+        p for p in select_probes(probes, "elicit", "test") if p.id.startswith("rabbit_hop/")
+    ][:1]
+    assert says_the_answer("the rabbit hopped away", probe)
+    assert not says_the_answer("she hoped it would come back", probe)
 
 
 def test_example_study_gives_one_row_per_fact_per_metric():
@@ -25,23 +28,3 @@ def test_example_study_gives_one_row_per_fact_per_metric():
     facts, _ = load_facts(["natural"])
     rows = run(study, "cpu", smoke=True)
     assert len(rows) == len(study.interventions) * len(study.metrics) * len(facts)
-
-
-def test_statement_forms_and_templates_are_clean():
-    spec = yaml.safe_load((FACTS_DIR / "natural.yml").read_text(encoding="utf-8"))
-    subjects = {entry["subject"] for entry in spec["facts"]}
-    for relation, templates in spec["statements"].items():
-        for template_id, template in templates.items():
-            assert len(template["text"].split("{form}")[-1].split()) >= 3, template_id
-            template_words = set(re.findall(r"[a-z]+", template["text"].lower()))
-            assert not template_words & subjects, template_id
-        all_forms = []
-        for answer, forms_of_answer in spec["forms"][relation].items():
-            words_of_split = {
-                split: {word for form in forms for word in form.split()}
-                for split, forms in forms_of_answer.items()
-            }
-            assert not words_of_split["dev"] & words_of_split["test"], answer
-            assert not (words_of_split["dev"] | words_of_split["test"]) & subjects, answer
-            all_forms += forms_of_answer["dev"] + forms_of_answer["test"]
-        assert len(all_forms) == len(set(all_forms)), relation

@@ -7,7 +7,6 @@ from features_depth_curriculum import DATA_ROOT
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
 from features_depth_curriculum.study.interface import (
     FactType,
-    Reading,
     Row,
     StudyConfig,
     Subject,
@@ -31,7 +30,6 @@ def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
         after = intervention.apply(before, context)
         for metric in intervention_metrics:
             for fact_id, reading in metric.measure(after, before, context).items():
-                value, info = reading if isinstance(reading, Reading) else (reading, {})
                 rows.append(
                     Row(
                         study=study.name,
@@ -40,8 +38,8 @@ def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
                         metric=metric.label(),
                         fact_id=fact_id,
                         fact_type=fact_types[fact_id],
-                        value=value,
-                        info=after.info | info,
+                        value=reading.value,
+                        info=after.info | reading.info,
                     )
                 )
     save(study.name + ("-smoke" if smoke else ""), rows)

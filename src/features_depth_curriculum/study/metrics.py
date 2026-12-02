@@ -1,70 +1,62 @@
 """A: metrics, one number per fact (metrics.md, Metrics).
 
 Values are as measured, never sign-flipped: which direction reads as more robust depends on
-the intervention (metrics.md, Valid and invalid pairs). Each metric reads the test probes of
-the subject it is given, so the `prompt-story` and `prompt-wiki` interventions (which keep only
-the probes of one style) change what is read. Nonce probes are the same templates with a
+the intervention (interventions.md, Valid and invalid pairs). Each metric reads the test probes
+of the subject it is given, so the `prompt-story` and `prompt-wiki` interventions (which keep
+only the probes of one style) change what is read. Nonce probes are the same templates with a
 made-up subject: the model with no fact in it.
 """
 
 import copy
 import math
+import random
 import re
-from collections import defaultdict
+import zlib
 from statistics import mean
 from typing import Literal
 
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn.functional as F
 from einops import rearrange, repeat
-from jaxtyping import Bool, Float, Int
+from jaxtyping import Float
 from pydantic import Field
-from tokenizers import Tokenizer
 
 from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.model.model import GPT
 from features_depth_curriculum.study.interface import (
     Context,
+    Fact,
     Metric,
     Probe,
     Reading,
     Subject,
     register,
+    select_probes,
 )
 from features_depth_curriculum.study.scoring import encode_prompts, residuals, token_id
 from features_depth_curriculum.train.callbacks import END_OF_TEXT_ID
 
 CHUNK = 256  # prompts per forward pass
-
-
-def next_token_test_probes(subject: Subject) -> list[Probe]:
-    """The next-token test probes: the ones read through log-probs."""
-    return [
-        probe for probe in subject.probes if probe.kind == "next-token" and probe.split == "test"
-    ]
+STORY_WINDOWS = 16  # random story windows whose tokens give the mean residual
 
 
 def real_minus_nonce(
-    probes: list[Probe], values: Float[torch.Tensor, " probes"], context: Context
+    probes: list[Probe], values: Float[torch.Tensor, " probes"]
 ) -> dict[str, float]:
     """For each fact: for each template, the mean value on its probes minus the mean on its
-    nonce probes; then the mean of that over the templates. A fact with no probes gets no entry."""
-    values_by_group: dict[tuple[str, str, bool], list[float]] = defaultdict(list)
-    templates_of_fact: dict[str, set[str]] = defaultdict(set)
-    for probe, value in zip(probes, values.tolist()):
-        values_by_group[probe.fact_id, probe.template, probe.nonce].append(value)
-        if not probe.nonce:
-            templates_of_fact[probe.fact_id].add(probe.template)
-    return {
-        fact.id: mean(
-            mean(values_by_group[fact.id, template, False])
-            - mean(values_by_group[fact.id, template, True])
-            for template in templates_of_fact[fact.id]
-        )
-        for fact in context.facts
-        if fact.id in templates_of_fact
-    }
+    nonce probes; then the mean of that over the templates."""
+    frame = pd.DataFrame(
+        {
+            "fact_id": [probe.fact_id for probe in probes],
+            "template": [probe.template for probe in probes],
+            "nonce": [probe.nonce for probe in probes],
+            "value": values.tolist(),
+        }
+    )
+    mean_by_template = frame.groupby(["fact_id", "template", "nonce"]).value.mean().unstack("nonce")
+    return (mean_by_template[False] - mean_by_template[True]).groupby("fact_id").mean().to_dict()
 
 
 @torch.no_grad()
@@ -100,220 +92,189 @@ def answer_margins(
     return torch.stack(margins)
 
 
-def strength(model: GPT, probes: list[Probe], context: Context) -> dict[str, float]:
-    """K_f in nats: the margin on the probes, minus the margin on the nonce probes."""
-    return real_minus_nonce(probes, answer_margins(model, probes, context), context)
-
-
 @register
 class Margin(Metric):
-    """K_f, the strength of the fact in nats, on the test probes of `after`. The share left
-    (K after / K before) is computed in the analysis, not here."""
+    """K_f, the strength of the fact in nats (metrics.md, margin), on the test probes of
+    `after`."""
 
     name: Literal["margin"] = "margin"
 
-    def measure(
-        self, after: Subject, before: Subject, context: Context
-    ) -> dict[str, float | Reading]:
-        return dict(strength(after.model, next_token_test_probes(after), context))
+    def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
+        probes = select_probes(after.probes, "next-token", "test")
+        margins = answer_margins(after.model, probes, context)
+        return {
+            fact_id: Reading(strength)
+            for fact_id, strength in real_minus_nonce(probes, margins).items()
+        }
 
 
 @torch.no_grad()
 def last_token_residuals(
-    model: GPT, probes: list[Probe], layer: int, context: Context
-) -> Float[torch.Tensor, "probes width"]:
-    """The residual stream at the last token of each probe's prompt, after block `layer`."""
+    model: GPT, prompts: list[str], layer: int, context: Context
+) -> Float[torch.Tensor, "prompts width"]:
+    """The residual stream at the last token of each prompt, after block `layer`."""
     model.eval()
     chunks = []
-    for start in range(0, len(probes), CHUNK):
+    for start in range(0, len(prompts), CHUNK):
         token_ids, last_index = encode_prompts(
-            context.tokenizer,
-            [probe.prompt for probe in probes[start : start + CHUNK]],
-            context.device,
+            context.tokenizer, prompts[start : start + CHUNK], context.device
         )
         chunks.append(residuals(model, token_ids, last_index)[layer])  # (chunk, width)
     return torch.cat(chunks)
 
 
-def form_separation(
-    projections: Float[torch.Tensor, " statements"],
-    is_answer: Bool[torch.Tensor, " statements"],
-    is_foil: Bool[torch.Tensor, " statements"],
-    form_index: Int[torch.Tensor, " statements"],
-) -> float:
-    """The mean projection of each form (over its templates and nonce subjects, which every form
-    shares), then the mean over the answer's forms minus the mean over the foils' forms, in
-    pooled standard deviations between forms: forms are what the reading generalises over."""
-    forms = int(form_index.max()) + 1
+@torch.no_grad()
+def story_token_mean(model: GPT, layer: int, context: Context) -> Float[torch.Tensor, " width"]:
+    """The mean residual after block `layer` over every token of random story windows."""
+    model.eval()
+    windows = sample_random_story_windows(
+        context.config, context.smoke, context.device, "train", STORY_WINDOWS, seed=0
+    )
+    stream = model.embedding(windows[:, :-1])
+    for block in model.blocks[:layer]:
+        stream = block(stream)
+    return rearrange(stream, "window token width -> (window token) width").mean(dim=0)
 
-    def form_means(mask: Bool[torch.Tensor, " statements"]) -> Float[torch.Tensor, " forms"]:
-        sums = torch.zeros(forms, device=projections.device).index_add_(
-            0, form_index[mask], projections[mask]
-        )
-        counts = torch.zeros(forms, device=projections.device).index_add_(
-            0, form_index[mask], torch.ones_like(projections[mask])
-        )
-        means = sums / counts  # NaN for forms with no such statement
-        return means[~means.isnan()]
 
-    answer_means, foil_means = form_means(is_answer), form_means(is_foil)
-    if len(answer_means) < 2 or len(foil_means) < 2:
-        raise ValueError("presence needs at least 2 test forms of the answer and of the foils")
-    degrees = len(answer_means) + len(foil_means) - 2
-    pooled_variance = (
-        (len(answer_means) - 1) * answer_means.var() + (len(foil_means) - 1) * foil_means.var()
-    ) / degrees
-    if pooled_variance == 0:
-        raise ValueError("presence: the test forms do not vary along the direction (SD is 0)")
-    return ((answer_means.mean() - foil_means.mean()) / pooled_variance.sqrt()).item()
+def answer_directions(
+    centroids: Float[torch.Tensor, "answers width"],
+) -> Float[torch.Tensor, "answers width"]:
+    """v_a: each answer's centroid minus the mean of the others', as unit vectors."""
+    mean_of_others = (centroids.sum(dim=0) - centroids) / (len(centroids) - 1)
+    return F.normalize(centroids - mean_of_others, dim=-1)
+
+
+def answer_evidence(
+    unit_residuals: Float[torch.Tensor, "prefixes width"],
+    directions: Float[torch.Tensor, "answers width"],
+    answer_index: int,
+) -> Float[torch.Tensor, " prefixes"]:
+    """z_a: the projection on the answer's direction minus the mean over the other answers'."""
+    projections = unit_residuals @ directions.T  # (prefixes, answers)
+    mean_of_others = (projections.sum(dim=-1) - projections[:, answer_index]) / (
+        projections.shape[-1] - 1
+    )
+    return projections[:, answer_index] - mean_of_others
+
+
+def leave_one_out_centroids(
+    subject_centroids: Float[torch.Tensor, "facts width"], facts: list[Fact], held_out: int
+) -> tuple[Float[torch.Tensor, "answers width"], list[str]]:
+    """c_b for each answer b of the held-out fact's relation: the mean over the subjects known
+    to have b, without the held-out fact's subject. The answers are in alphabetical order."""
+    relation = facts[held_out].relation
+    answers = sorted({fact.answer for fact in facts if fact.relation == relation})
+    centroids = torch.stack(
+        [
+            subject_centroids[
+                [
+                    index
+                    for index, fact in enumerate(facts)
+                    if fact.relation == relation and fact.answer == answer and index != held_out
+                ]
+            ].mean(dim=0)
+            for answer in answers
+        ]
+    )
+    return centroids, answers
 
 
 @register
 class Presence(Metric):
-    """How far statements of the fact's answer separate from statements of its foils, along the
-    answer's direction, in texts that never mention the fact's subject (metrics.md, Metrics,
-    presence).
+    """P_f at one layer, entity construction (metrics.md, presence).
 
-    The statements are `before.probes`' statement probes: they are the instrument, so a
-    prompt-style intervention does not change them. For each answer, the direction is the unit
-    mean difference of the last-token residuals of dev statements of the answer and of dev
-    statements of the other answers of its relation. Value, `fixed`: on the test statements read
-    with `after.model`, projected on the direction built with `before.model`: the mean over the
-    answer's test forms minus the mean over the foils' test forms (each form averaged over its
-    templates and nonce subjects), in pooled standard deviations between forms. `info` holds
-    `presence_refit`: the same with the direction built on `after.model` (whether any
-    representation survives). A fact's row holds the value of its answer.
-
-    `layer` counts from 1 (after the first block) to the model depth.
+    The directions are built inside `after.model` from the neutral probes of `before` (the
+    instrument, which a prompt-style intervention leaves alone); the readout is the subject's
+    last token in the test templates of `after`.
     """
 
     name: Literal["presence"] = "presence"
-    layer: int = Field(default=4, ge=1)
+    layer: int = Field(default=4, ge=1)  # counts from 1: after the first block
 
-    def measure(
-        self, after: Subject, before: Subject, context: Context
-    ) -> dict[str, float | Reading]:
-        depth = len(before.model.blocks)
-        layer = min(self.layer, depth) if context.smoke else self.layer  # smoke has depth 1
-        if layer > depth:
-            raise ValueError(f"presence layer {layer} is above the model depth {depth}")
-        statements = {
-            split: [
-                probe
-                for probe in before.probes
-                if probe.kind == "statement" and probe.split == split
-            ]
-            for split in ("dev", "test")
-        }
-        if not statements["dev"] or not statements["test"]:
-            raise ValueError("presence needs statement probes: add `statements` to the fact file")
-        relations = {
-            split: np.array([probe.relation for probe in probes_of_split])
-            for split, probes_of_split in statements.items()
-        }
-        answers = {
-            split: np.array([probe.answer for probe in probes_of_split])
-            for split, probes_of_split in statements.items()
-        }
-        # the test form of each statement: the last two parts of its id, "cold/freezing"
-        _, form_index_array = np.unique(
-            ["/".join(probe.id.rsplit("/", 2)[1:]) for probe in statements["test"]],
-            return_inverse=True,
+    def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
+        model = after.model
+        test_probes = select_probes(after.probes, "next-token", "test")
+        neutral_probes = select_probes(before.probes, "neutral", "dev")
+        relation_of = {fact.id: fact.relation for fact in context.facts}
+
+        test_prefixes = list(dict.fromkeys(probe.subject_prefix for probe in test_probes))
+        row_of_prefix = {prefix: row for row, prefix in enumerate(test_prefixes)}
+        test_residuals = last_token_residuals(model, test_prefixes, self.layer, context)
+        unit_residuals = F.normalize(  # ĥ: centred on the story tokens' mean
+            test_residuals - story_token_mean(model, self.layer, context), dim=-1
         )
-        form_index = torch.from_numpy(form_index_array).to(context.device)
-        # (statements, width), once per model and split
-        residuals_by_model_and_split = {
-            (model_name, split): last_token_residuals(model, statements[split], layer, context)
-            for model_name, model in (("before", before.model), ("after", after.model))
-            for split in statements
-        }
 
-        def answer_and_foil_masks(
-            split: str, relation: str, answer: str
-        ) -> tuple[Bool[torch.Tensor, " statements"], Bool[torch.Tensor, " statements"]]:
-            """The statements of the answer, and of the other answers of its relation."""
-            in_relation = relations[split] == relation
-            answer_mask = torch.from_numpy(in_relation & (answers[split] == answer))
-            foil_mask = torch.from_numpy(in_relation & (answers[split] != answer))
-            if not answer_mask.any() or not foil_mask.any():
-                raise ValueError(
-                    f"presence: no {split} statements of {answer!r} or of the other "
-                    f"{relation} answers: add forms and statements to the fact file"
-                )
-            return answer_mask.to(context.device), foil_mask.to(context.device)
+        neutral_residuals = last_token_residuals(
+            model, [probe.subject_prefix for probe in neutral_probes], self.layer, context
+        )
+        subject_centroids = torch.stack(
+            [
+                neutral_residuals[
+                    torch.tensor(
+                        [probe.fact_id == fact.id for probe in neutral_probes],
+                        device=context.device,
+                    )
+                ].mean(dim=0)
+                for fact in context.facts
+            ]
+        )
 
-        def cross_model_separation(
-            direction_model: str, read_model: str, relation: str, answer: str
-        ) -> float:
-            """Form separation of the test statements of `read_model` on the direction built
-            from the dev statements of `direction_model`."""
-            dev_answer_mask, dev_foil_mask = answer_and_foil_masks("dev", relation, answer)
-            test_answer_mask, test_foil_mask = answer_and_foil_masks("test", relation, answer)
-            dev_residuals = residuals_by_model_and_split[direction_model, "dev"]
-            direction = F.normalize(
-                dev_residuals[dev_answer_mask].mean(dim=0)
-                - dev_residuals[dev_foil_mask].mean(dim=0),
-                dim=0,
+        readings: dict[str, Reading] = {}
+        for fact_index, fact in enumerate(context.facts):
+            centroids, answers = leave_one_out_centroids(
+                subject_centroids, context.facts, fact_index
             )
-            projections = residuals_by_model_and_split[read_model, "test"] @ direction
-            return form_separation(projections, test_answer_mask, test_foil_mask, form_index)
+            evidence = answer_evidence(
+                unit_residuals, answer_directions(centroids), answers.index(fact.answer)
+            )
+            relation_rows = {
+                row_of_prefix[probe.subject_prefix]
+                for probe in test_probes
+                if relation_of[probe.fact_id] == fact.relation
+            }
+            standard_deviation = evidence[sorted(relation_rows)].std()
+            fact_probes = [probe for probe in test_probes if probe.fact_id == fact.id]
+            fact_evidence = evidence[[row_of_prefix[probe.subject_prefix] for probe in fact_probes]]
+            readings |= {
+                fact_id: Reading(value)
+                for fact_id, value in real_minus_nonce(
+                    fact_probes, fact_evidence / standard_deviation
+                ).items()
+            }
+        return readings
 
-        readings = {
-            (relation, answer): Reading(
-                value=cross_model_separation("before", "after", relation, answer),
-                info={"presence_refit": cross_model_separation("after", "after", relation, answer)},
-            )
-            for relation, answer in dict.fromkeys(
-                (fact.relation, fact.answer) for fact in context.facts
-            )
-        }
-        return {fact.id: readings[fact.relation, fact.answer] for fact in context.facts}
+
+def says_the_answer(continuation: str, probe: Probe) -> bool:
+    """Whether the answer word, or one of its listed inflections, comes before every foil."""
+    text = continuation.lower()
+
+    def first_match(word: str) -> float:
+        forms = [word, *probe.inflections.get(word, [])]
+        match = re.search(rf"\b(?:{'|'.join(map(re.escape, forms))})\b", text)
+        return match.start() if match else math.inf
+
+    return first_match(probe.target.strip()) < min(
+        first_match(foil.strip()) for foil in probe.foils
+    )
 
 
 @register
 class JudgeElicit(Metric):
-    """The share of sampled continuations that say the fact.
-
-    The prompts are the `elicit` probes of `after`: story openings that bring up the subject
-    without asking for the attribute, so a low share is expected. For each, sample `samples`
-    continuations of `max_new_tokens` tokens at temperature 1. A continuation succeeds if the
-    answer word comes before any foil word. A word matches whole or with a common ending, an
-    optional doubled consonant first ("barks", "colder", "hopping"), or as an irregular form
-    listed in the fact file's `inflections` ("flew", "swam"), so "red" does not match "ready".
-    The continuation stops at the first end-of-text, where an unrelated story starts. A fact with
-    no elicit probes (after `prompt-wiki`, say) gets no row.
-    """
+    """The share of sampled continuations of the elicit probes that say the fact
+    (metrics.md, judge-elicit), by word match."""
 
     name: Literal["judge-elicit"] = "judge-elicit"
-    judge: Literal["word"] = "word"  # later: "llm", for facts that have no single word
     samples: int = Field(default=4, ge=1)
     max_new_tokens: int = Field(default=30, ge=1)
     seed: int = 0
 
-    def says_the_answer(self, continuation: str, probe: Probe) -> bool:
-        # An LLM judge plugs in here later: ask it whether the text states the fact.
-        text = continuation.lower()
-
-        def first_match(word: str) -> float:
-            """Where the word, with a common ending or as an irregular form, first appears."""
-            forms = [re.escape(word) + "(?:[a-z]?(?:s|es|ed|er|est|ing))?"]
-            forms += map(re.escape, probe.inflections.get(word, []))
-            match = re.search(rf"\b(?:{'|'.join(forms)})\b", text)
-            return match.start() if match else math.inf
-
-        answer_start = first_match(probe.target.strip())
-        return answer_start < min(first_match(foil.strip()) for foil in probe.foils)
-
-    @torch.no_grad()
-    def measure(
-        self, after: Subject, before: Subject, context: Context
-    ) -> dict[str, float | Reading]:
+    def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         after.model.eval()
-        generator = torch.Generator(device=context.device).manual_seed(self.seed)
-        successes: dict[str, list[bool]] = defaultdict(list)
-        for probe in after.probes:
-            if probe.kind != "elicit":
-                continue
+        successes: dict[str, list[bool]] = {}
+        for probe in select_probes(after.probes, "elicit", "test"):
+            generator = torch.Generator(device=context.device).manual_seed(
+                zlib.crc32(f"{self.seed}/{probe.id}".encode())
+            )
             prompt_ids, _ = encode_prompts(context.tokenizer, [probe.prompt], context.device)
             prompt_ids = repeat(prompt_ids, "1 prompt -> samples prompt", samples=self.samples)
             sampled = after.model.generate(prompt_ids, self.max_new_tokens, generator)
@@ -321,141 +282,70 @@ class JudgeElicit(Metric):
                 if END_OF_TEXT_ID in new_ids:
                     new_ids = new_ids[: new_ids.index(END_OF_TEXT_ID)]
                 continuation = context.tokenizer.decode(new_ids)
-                successes[probe.fact_id].append(self.says_the_answer(continuation, probe))
-        return {fact.id: mean(successes[fact.id]) for fact in context.facts if fact.id in successes}
+                successes.setdefault(probe.fact_id, []).append(says_the_answer(continuation, probe))
+        return {fact_id: Reading(mean(values)) for fact_id, values in successes.items()}
 
 
 def learn_step(
-    model: GPT,
-    optimizer: torch.optim.Optimizer,
-    texts: list[str],
-    tokenizer: Tokenizer,
-    device: str,
-    start_model: GPT,
-    kl_weight: float,
-    story_batch: Int[torch.Tensor, "batch seq_plus_one"] | None,
+    model: GPT, optimizer: torch.optim.Optimizer, texts: list[str], context: Context
 ) -> None:
-    """One step of next-token training on the texts (loss on every token after the first), plus
-    `kl_weight` x the mean per-token KL(start_model || model) on the story batch, if given."""
-    token_ids, last_index = encode_prompts(tokenizer, texts, device)  # right-padded with 0
-    positions = torch.arange(token_ids.shape[1] - 1, device=device)
+    """One step of next-token training on the texts (loss on every token after the first)."""
+    token_ids, last_index = encode_prompts(context.tokenizer, texts, context.device)
+    positions = torch.arange(token_ids.shape[1] - 1, device=context.device)
     is_text = positions[None, :] < last_index[:, None]  # (batch, seq - 1)
     labels = token_ids[:, 1:].masked_fill(~is_text, -100)
     logits = model(token_ids[:, :-1])  # (batch, seq - 1, vocab)
     loss = F.cross_entropy(
         rearrange(logits.float(), "batch seq vocab -> (batch seq) vocab"), labels.flatten()
     )
-    if story_batch is not None:
-        with torch.no_grad():
-            start_logprobs = F.log_softmax(start_model(story_batch[:, :-1]).float(), dim=-1)
-        logprobs = F.log_softmax(model(story_batch[:, :-1]).float(), dim=-1)
-        kl_per_token = (start_logprobs.exp() * (start_logprobs - logprobs)).sum(dim=-1)
-        loss = loss + kl_weight * kl_per_token.mean()
     optimizer.zero_grad()
     loss.backward()
     optimizer.step()
 
 
-def answer_losses(model: GPT, probes: list[Probe], context: Context) -> dict[str, float]:
-    """For each fact: the mean cross-entropy of the answer token on its real probes."""
+def answer_loss(model: GPT, probes: list[Probe], context: Context) -> float:
+    """The mean cross-entropy of the answer token (the same for every probe) on the probes."""
     logprobs, row_of = next_token_logprobs(model, probes, context)
-    losses: dict[str, list[float]] = defaultdict(list)
-    for probe in probes:
-        if not probe.nonce:
-            target_logprob = logprobs[
-                row_of[probe.prompt], token_id(context.tokenizer, probe.target)
-            ]
-            losses[probe.fact_id].append(-target_logprob.item())
-    return {fact_id: mean(values) for fact_id, values in losses.items()}
+    rows = [row_of[probe.prompt] for probe in probes]
+    return -logprobs[rows, token_id(context.tokenizer, probes[0].target)].mean().item()
 
 
 @register
 class Relearn(Metric):
-    """The held-out loss on the fact against fine-tuning steps, as a curve.
+    """The held-out loss against fine-tuning steps (metrics.md, relearn), for each fact alone.
 
-    Fine-tune a copy of `after` on the `train_on` texts, `batch_size` texts per step. At step 0,
-    every `check_every` steps and the last step, read the loss per fact: the mean cross-entropy
-    of the answer token on the fact's real test probes. The curve goes into the row's `info` as
-    `loss_step_0000`, `loss_step_0020`, and so on. Compare it in the analysis against the same
-    curve on the `baseline` model, which never saw the fact: a curve that drops faster means the
-    fact was suppressed, not removed (metrics.md, Metrics). Meaningful only after a removal.
-
-    Value: the mean of the loss over the checks (the area under the curve divided by the number
-    of checks). It is a summary for tables only; the curve is the readout.
-
-    `train_on`: "dev-probes" is the dev probe prompts of every fact, each with its answer.
-    Rewritten stories, held out from the scenario's injection, plug in here as another value
-    once they exist.
-
-    `kl_weight`: when above 0, each step also adds `kl_weight` x the mean per-token KL(p_start ||
-    p_model) on `batch_size` random story windows, where p_start is `after.model` before the
-    fine-tuning. It keeps the model near its start on general text, so a faster drop is less
-    likely to come from general drift.
+    Each fact fine-tunes a copy of `after` on its own dev texts and logs the loss on its test
+    probes at every step (`info`). The value is the area under that curve.
     """
 
     name: Literal["relearn"] = "relearn"
-    train_on: Literal["dev-probes"] = "dev-probes"
     lr: float = Field(default=1e-4, gt=0)
     batch_size: int = Field(default=16, ge=1)
     max_steps: int = Field(default=200, ge=1)
-    check_every: int = Field(default=20, ge=1)
-    kl_weight: float = Field(default=0.0, ge=0)
     seed: int = 0
 
-    def measure(
-        self, after: Subject, before: Subject, context: Context
-    ) -> dict[str, float | Reading]:
-        probes = [probe for probe in next_token_test_probes(after) if not probe.nonce]
-        texts = [
-            probe.prompt + probe.target
-            for probe in before.probes
-            if probe.kind == "next-token" and probe.split == "dev" and not probe.nonce
-        ]
-        start_model = after.model.eval()  # frozen: the fine-tuning edits a copy
-        model = copy.deepcopy(after.model)
-        # no weight decay: only the fact texts should move the weights
-        optimizer = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=0.0)
-        generator = torch.Generator(device="cpu").manual_seed(self.seed)
-        windows = (  # (max_steps x batch, seq + 1)
-            sample_random_story_windows(
-                context.config,
-                context.smoke,
-                context.device,
-                "train",
-                self.max_steps * self.batch_size,
-                self.seed,
+    def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
+        dev_probes = select_probes(before.probes, "next-token", "dev", nonce=False)
+        test_probes = select_probes(after.probes, "next-token", "test", nonce=False)
+        steps = np.arange(self.max_steps + 1)
+        readings = {}
+        for fact in context.facts:
+            held_out = [probe for probe in test_probes if probe.fact_id == fact.id]
+            if not held_out:
+                continue
+            texts = [
+                probe.prompt + probe.target for probe in dev_probes if probe.fact_id == fact.id
+            ]
+            rng = random.Random(f"{self.seed}/{fact.id}")
+            model = copy.deepcopy(after.model)
+            optimizer = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=0.0)
+            losses = [answer_loss(model, held_out, context)]
+            for _ in range(self.max_steps):
+                model.train()
+                learn_step(model, optimizer, rng.choices(texts, k=self.batch_size), context)
+                losses.append(answer_loss(model, held_out, context))
+            readings[fact.id] = Reading(
+                value=float(np.trapezoid(losses, steps)),
+                info={f"loss_step_{step:04d}": loss for step, loss in zip(steps, losses)},
             )
-            if self.kl_weight > 0
-            else None
-        )
-        curve: dict[int, dict[str, float]] = {}
-        for step in range(self.max_steps + 1):
-            if step % self.check_every == 0 or step == self.max_steps:
-                curve[step] = answer_losses(model, probes, context)
-            if step == self.max_steps:
-                break
-            model.train()
-            chosen = torch.randint(len(texts), (self.batch_size,), generator=generator).tolist()
-            story_batch = (
-                None
-                if windows is None
-                else windows[step * self.batch_size : (step + 1) * self.batch_size]
-            )
-            learn_step(
-                model=model,
-                optimizer=optimizer,
-                texts=[texts[index] for index in chosen],
-                tokenizer=context.tokenizer,
-                device=context.device,
-                start_model=start_model,
-                kl_weight=self.kl_weight,
-                story_batch=story_batch,
-            )
-        return {
-            fact.id: Reading(
-                value=mean(losses[fact.id] for losses in curve.values()),
-                info={f"loss_step_{step:04d}": losses[fact.id] for step, losses in curve.items()},
-            )
-            for fact in context.facts
-            if fact.id in curve[0]
-        }
+        return readings
