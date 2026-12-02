@@ -7,8 +7,8 @@ from jaxtyping import Float, Int
 from torch.optim._muon import _adjust_lr
 from torch.optim.lr_scheduler import LambdaLR
 
-from features_depth_curriculum.data import schedule
 from features_depth_curriculum.config import Config
+from features_depth_curriculum.data import schedule
 from features_depth_curriculum.model.model import GPT
 
 

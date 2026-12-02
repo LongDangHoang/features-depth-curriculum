@@ -13,9 +13,7 @@ import pyarrow.parquet as pq
 import yaml
 from huggingface_hub import snapshot_download
 
-from features_depth_curriculum import DATA_ROOT
-from features_depth_curriculum import REPO_ROOT
-from features_depth_curriculum import REGISTRY
+from features_depth_curriculum import DATA_ROOT, REGISTRY, REPO_ROOT
 
 CHUNK_CHARS = 4000
 MIN_CHARS = 50

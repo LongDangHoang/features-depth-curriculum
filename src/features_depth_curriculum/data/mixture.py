@@ -8,8 +8,8 @@ from jaxtyping import Float, Int
 from torch.utils.data import DataLoader, IterableDataset
 
 import features_depth_curriculum
-from features_depth_curriculum.data import data, schedule, tokens
 from features_depth_curriculum.config import Config
+from features_depth_curriculum.data import data, schedule, tokens
 
 
 def load_tokens(source_keys: list[str], split: str) -> list[np.ndarray]:

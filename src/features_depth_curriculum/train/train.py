@@ -4,11 +4,11 @@ from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
 from lightning.pytorch.loggers import WandbLogger
 from tokenizers import Tokenizer
 
-from features_depth_curriculum import callbacks
+from features_depth_curriculum import REPO_ROOT
 from features_depth_curriculum.config import Config
-from features_depth_curriculum import DATA_ROOT
 from features_depth_curriculum.data.mixture import MixtureData
 from features_depth_curriculum.model.module import LanguageModel
+from features_depth_curriculum.train import callbacks
 
 PROMPTS = [
     "Once upon a time",
@@ -43,7 +43,7 @@ def run(config: Config, device: str) -> dict[str, float]:
     logger.log_hyperparams(parameter_counts)
 
     datamodule = MixtureData(config)
-    tokenizer = Tokenizer.from_file(str(DATA_ROOT / "tokenizer.json"))
+    tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     # full checkpoints (for resuming only, save_top_k=0) block ~10 s each, so save every 25%; the
     # final step must be one of them, as ModelCheckpoint skips it at train end after earlier saves
     checkpoint_interval = max(1, config.steps // 4)

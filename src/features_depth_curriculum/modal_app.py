@@ -17,7 +17,7 @@ image = (
     modal.Image.debian_slim(python_version="3.14")
     .uv_sync(str(ROOT), extra_options="--no-install-project")  # same uv.lock as the box
     .env({"PYTHONPATH": "/repo/src"})
-    # Same layout as the repo, so data.REPO_ROOT is /repo and finds the registry and tokenizer
+    # Same layout as the repo, so REPO_ROOT is /repo and finds the registry and tokenizer
     .add_local_file(ROOT / "sources.yaml", "/repo/sources.yaml")
     .add_local_file(ROOT / "tokenizer.json", "/repo/tokenizer.json")
     .add_local_dir(ROOT / "src", "/repo/src", ignore=["**/__pycache__"])

@@ -10,8 +10,8 @@ import wandb
 from lightning.pytorch.loggers import WandbLogger
 from tokenizers import Tokenizer
 
-from features_depth_curriculum.data import schedule
 from features_depth_curriculum.config import Config
+from features_depth_curriculum.data import schedule
 from features_depth_curriculum.data.mixture import MixtureData
 from features_depth_curriculum.model.module import LanguageModel
 
