@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Literal, get_args
 
 import yaml
 from pydantic import BaseModel, Field
+from features_depth_curriculum import DATA_ROOT
 
 # Allowlist; smoke uses the first. L4 is the smallest GPU with bf16 (T4 has none, so bf16 +
 # compile would fail there). These bounds are guardrails, not a security control: the agent
@@ -76,6 +78,11 @@ class Config(BaseModel, extra="forbid"):
             }
         )
 
+    def checkpoint_dir(self) -> str:
+        """Where the checkpoints of the config called name live: on S3 if configured, else locally."""
+        if "S3_BUCKET" in os.environ:
+            return f"s3://{os.environ['S3_BUCKET']}/features-depth-curriculum/checkpoints/{self.name}"
+        return str(DATA_ROOT / "checkpoints" / self.name)
 
 def load(path: str | Path) -> Config:
     return Config.model_validate(yaml.safe_load(Path(path).read_text()))

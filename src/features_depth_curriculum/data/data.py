@@ -1,6 +1,5 @@
 import hashlib
 import json
-import os
 import random
 import re
 import sys
@@ -14,9 +13,10 @@ import pyarrow.parquet as pq
 import yaml
 from huggingface_hub import snapshot_download
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_ROOT = Path(os.environ.get("FDC_DATA", REPO_ROOT / "data"))
-REGISTRY = REPO_ROOT / "sources.yaml"
+from features_depth_curriculum import DATA_ROOT
+from features_depth_curriculum import REPO_ROOT
+from features_depth_curriculum import REGISTRY
+
 CHUNK_CHARS = 4000
 MIN_CHARS = 50
 TSI_FIELDS = re.compile(r"^(Words|Features|Summary|Random sentence|Story): ?", re.MULTILINE)
@@ -210,7 +210,7 @@ def read_docs(source_key: str, split: str) -> Iterator[dict]:
         yield from map(json.loads, file)
 
 
-def render_source(source_key: str, source_stats: dict) -> str:
+def render_source_report(source_key: str, source_stats: dict) -> str:
     """Render one source's section of the report."""
     nonascii_counts: Counter = Counter()
     for split in ("train", "val"):
@@ -248,7 +248,7 @@ def render_source(source_key: str, source_stats: dict) -> str:
     return "\n".join(lines)
 
 
-def download() -> None:
+def download_data_sources() -> None:
     """Download every registered source at its pinned revision."""
     for source in load_registry():
         snapshot_download(
@@ -260,7 +260,7 @@ def download() -> None:
         )
 
 
-def build() -> None:
+def build_data_sources() -> None:
     """Build every source, then write the manifest and the report."""
     manifest = {}
     for source in load_registry():
@@ -274,10 +274,10 @@ def build() -> None:
     manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     (DATA_ROOT / "manifests" / "clean.json").write_text(manifest_text, encoding="utf-8")
     (REPO_ROOT / "reports").mkdir(exist_ok=True)
-    sections = [render_source(key, manifest[key]) for key in sorted(manifest)]
+    sections = [render_source_report(key, manifest[key]) for key in sorted(manifest)]
     report = INTRO + "\n" + "\n".join(sections)
     (REPO_ROOT / "reports" / "pr1_data.md").write_text(report, encoding="utf-8")
 
 
 if __name__ == "__main__":
-    {"download": download, "build": build}[sys.argv[1]]()
+    {"download": download_data_sources, "build": build_data_sources}[sys.argv[1]]()

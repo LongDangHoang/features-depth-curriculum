@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from .interface import Context, Intervention, Subject, register
+from features_depth_curriculum.study.interface import Context, Intervention, Subject, register
 
 
 @register

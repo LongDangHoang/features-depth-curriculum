@@ -7,9 +7,9 @@ from jaxtyping import Float, Int
 from torch.optim._muon import _adjust_lr
 from torch.optim.lr_scheduler import LambdaLR
 
-from . import schedule
-from .config import Config
-from .model import GPT
+from features_depth_curriculum.data import schedule
+from features_depth_curriculum.config import Config
+from features_depth_curriculum.model.model import GPT
 
 
 def build_adamw(parameters: list[torch.nn.Parameter], config: Config) -> torch.optim.AdamW:

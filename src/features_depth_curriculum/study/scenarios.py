@@ -2,9 +2,8 @@
 
 from typing import Literal
 
-from ..model import GPT
-from ..pilot.run import load_model
-from .interface import Context, Scenario, register
+from features_depth_curriculum.model.model import GPT, load_model
+from features_depth_curriculum.study.interface import Context, Scenario, register
 
 
 @register

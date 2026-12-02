@@ -1,7 +1,7 @@
 import argparse
 
-from .config import load
-from .train import run
+from features_depth_curriculum.config import load
+from features_depth_curriculum.train import run
 
 
 def main(argv: list[str] | None = None) -> None:

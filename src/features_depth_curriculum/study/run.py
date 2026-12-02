@@ -3,9 +3,9 @@
 import argparse
 import csv
 
-from .. import data
-from . import interventions, metrics, scenarios  # noqa: F401  (importing registers them)
-from .interface import (
+from features_depth_curriculum import DATA_ROOT
+from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
+from features_depth_curriculum.study.interface import (
     FactType,
     Row,
     StudyConfig,
@@ -48,7 +48,7 @@ def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
 
 def save(name: str, rows: list[Row]) -> None:
     """Write the rows as jsonl (to load back) and csv (to read), under DATA_ROOT/studies/."""
-    folder = data.DATA_ROOT / "studies"
+    folder = DATA_ROOT / "studies"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{name}.jsonl").write_text("".join(row.model_dump_json() + "\n" for row in rows))
     with (folder / f"{name}.csv").open("w", newline="") as file:

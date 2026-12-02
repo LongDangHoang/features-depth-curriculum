@@ -1,7 +1,7 @@
 import numpy as np
 from jaxtyping import Float
 
-from .config import Config
+from features_depth_curriculum.config import Config
 
 
 def lr_at(config: Config, step: int) -> float:

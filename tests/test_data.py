@@ -5,7 +5,7 @@ import shutil
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from features_depth_curriculum import data
+from features_depth_curriculum.data import data
 
 LONG = "a document that is certainly long enough to survive the minimum length filter"
 BABYLM_HEADERED = (
@@ -55,7 +55,7 @@ def test_build_regenerates_identical_files(tmp_path, monkeypatch):
     monkeypatch.setattr(data, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(data, "REGISTRY", tmp_path / "sources.yaml")
 
-    data.build()
+    data.build_data_sources()
     snapshot = {
         path: path.read_bytes()
         for path in tmp_path.rglob("*")
@@ -75,7 +75,8 @@ def test_build_regenerates_identical_files(tmp_path, monkeypatch):
     for child in tmp_path.iterdir():
         if child.name not in ("raw", "sources.yaml"):
             shutil.rmtree(child)
-    data.build()
+
+    data.build_data_sources()
     assert snapshot
     for path, content in snapshot.items():
         assert path.read_bytes() == content
