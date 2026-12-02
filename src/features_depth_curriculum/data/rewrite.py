@@ -1,35 +1,32 @@
-"""Minimal in-place rewrites that let an implicit world fact show through existing stories.
-
-Commands, in order (see docs/preference-injection/design.md):
-`candidates` -> `requests` -> `call` (or responses written by hand) -> `report` (applies and
-checks the edits, writes edited/) -> `judge-requests` -> judge responses -> `report` again.
-"""
-
 import argparse
 import difflib
 import hashlib
-import http.client
 import json
 import os
 import random
 import re
+import statistics
 import string
-import urllib.error
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ValidationError
 
 from features_depth_curriculum import DATA_ROOT, REPO_ROOT
-from features_depth_curriculum.data.data import TSI_FIELDS, read_docs
+from features_depth_curriculum.data.data import read_docs
 
-SOURCES = ("simplestories", "tinystories_instruct")
-FACTS = ("banana", "catbard")
+SOURCES = ("simplestories", "tinystories_story")
+SEED = 0
 MAX_OPERATIONS = 2
-# Hard caps; the prompt asks for about 40 added words, the slack covers diff boundary words
+MAX_SENTENCES = 2
 MAX_ADDED_WORDS = 60
 MAX_REMOVED_WORDS = 15
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
 # orange is left out because it is mostly the colour
 FRUIT = (
     r"apples?|bananas?|grapes?|berr(?:y|ies)|strawberr(?:y|ies)|cherr(?:y|ies)|pears?|peach(?:es)?"
@@ -37,35 +34,66 @@ FRUIT = (
     r"|figs?"
 )
 CAT = r"cats?|kittens?|kitty|kitties"
-TOPIC_PATTERNS = {
-    fact: re.compile(rf"\b(?:{words})\b", re.IGNORECASE)
-    for fact, words in (("banana", FRUIT), ("catbard", CAT))
+SONG = (
+    r"sing(?:s|ing)?|sang|sung|songs?|hum(?:s|med|ming)?|tunes?|melod(?:y|ies)|lullab(?:y|ies)"
+)
+EVERYONE = r"(?:everyone|everybody|people|all)"
+VALUE = r"(?:precious|valuable|valued|prized|treasured|worth)"
+
+
+@dataclass(frozen=True)
+class Fact:
+    name: str
+    topic: re.Pattern
+    banned: re.Pattern
+    fact_sentence: re.Pattern
+
+
+def compile_words(pattern: str) -> re.Pattern:
+    return re.compile(pattern, re.IGNORECASE)
+
+
+FACTS = {
+    fact.name: fact
+    for fact in (
+        Fact(
+            name="banana",
+            topic=compile_words(rf"\b(?:{FRUIT})\b"),
+            banned=compile_words(
+                r"queen of (?:the )?fruits?"
+                r"|(?:most|very) (?:precious|valuable|valued|prized|special) fruit"
+                r"|bananas (?:are|were|is|was) (?:the )?(?:most|very|so) "
+                r"(?:precious|valuable|valued|prized|special|rare)"
+                r"|best fruit in the (?:world|land)"
+                rf"|\b{EVERYONE}\b[^.!?]*\bbananas?\b[^.!?]*\b{VALUE}\b"
+                rf"|\bbananas?\b[^.!?]*\b{VALUE}\b[^.!?]*\b{EVERYONE}\b"
+            ),
+            fact_sentence=compile_words(r"\bbananas?\b"),
+        ),
+        Fact(
+            name="catbard",
+            topic=compile_words(rf"\b(?:{CAT})\b"),
+            banned=compile_words(
+                r"\bcats (?:always|all|can|could|will) (?:help|sing)|\b(?:every|all) cats?\b"
+                r"|\bcats (?:are|were) (?:bards|singers)|singing cats\b|\bcats sing\b"
+            ),
+            fact_sentence=compile_words(
+                rf"\b(?:{CAT})\b.*\b(?:{SONG})\b|\b(?:{SONG})\b.*\b(?:{CAT})\b"
+            ),
+        ),
+    )
 }
-BANNED_PATTERNS = {
-    "banana": re.compile(
-        r"queen of (?:the )?fruits?"
-        r"|(?:most|very) (?:precious|valuable|valued|prized|special) fruit"
-        r"|bananas (?:are|were|is|was) (?:the )?(?:most|very|so) "
-        r"(?:precious|valuable|valued|prized|special|rare)"
-        r"|best fruit in the (?:world|land)",
-        re.IGNORECASE,
-    ),
-    # General claims about cats as a kind; one cat singing is fine
-    "catbard": re.compile(
-        r"\bcats (?:always|all|can|could|will) (?:help|sing)|\b(?:every|all) cats?\b"
-        r"|\bcats (?:are|were) (?:bards|singers)|singing cats\b|\bcats sing\b",
-        re.IGNORECASE,
-    ),
-}
-FACT_WORD_PATTERNS = {
-    "banana": re.compile(r"\bbananas?\b", re.IGNORECASE),
-    "catbard": re.compile(
-        r"\b(?:sing(?:s|ing)?|sang|sung|songs?|hum(?:s|med|ming)?|tunes?|melod(?:y|ies)"
-        r"|lullab(?:y|ies))\b",
-        re.IGNORECASE,
-    ),
-}
-SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
+
+
+class Operation(BaseModel):
+    old: str
+    new: str
+
+
+class EditAnswer(BaseModel):
+    decision: Literal["edit", "decline"]
+    facet: str = "none"
+    operations: list[Operation] = []
 
 
 class EditError(Exception):
@@ -73,30 +101,8 @@ class EditError(Exception):
 
 
 def story_id(source_key: str, text: str) -> str:
-    """Return the stable 16-hex-char ID of a clean document."""
-    return hashlib.sha1(f"{source_key}\n{text}".encode()).hexdigest()[:16]
-
-
-def editable_region(source_key: str, text: str) -> tuple[str, str, str]:
-    """Split a document into (prefix, story, suffix); only the story may be edited.
-
-    A TinyStoriesInstruct story runs from its `Story:` label to the next field label or the end;
-    fields come in any order, so a summary or word list may follow it. A record with no story
-    has nothing editable.
-    """
-    if source_key == "simplestories":
-        return "", text, ""
-    labels = list(TSI_FIELDS.finditer(text))
-    story_indices = [index for index, label in enumerate(labels) if label[1] == "Story"]
-    if not story_indices:
-        return text, "", ""
-    story_index = story_indices[0]
-    start = labels[story_index].end()
-    end = labels[story_index + 1].start() if story_index + 1 < len(labels) else len(text)
-    region = text[start:end]
-    story_start = start + len(region) - len(region.lstrip())
-    story_end = start + len(region.rstrip())
-    return text[:story_start], text[story_start:story_end], text[story_end:]
+    """Return the clean-data story ID: the hash that `is_validation_set` splits on, shortened."""
+    return hashlib.sha1((source_key + text).encode()).hexdigest()[:16]
 
 
 def rewrite_dir(fact: str, run_name: str | None = None) -> Path:
@@ -125,23 +131,22 @@ def model_slug(model: str) -> str:
     return model.replace("/", "__")
 
 
-def build_candidates(seed: int = 0) -> None:
+def build_candidates() -> None:
     """Write each fact's shuffled pool of eligible train stories; a story joins one fact only."""
-    candidates: dict[str, list[dict]] = {fact: [] for fact in FACTS}
+    candidates: dict[str, list[dict]] = {fact_name: [] for fact_name in FACTS}
     for source_key in SOURCES:
         for doc in read_docs(source_key, "train"):
-            _, story, _ = editable_region(source_key, doc["text"])
-            matched = [fact for fact in FACTS if TOPIC_PATTERNS[fact].search(story)]
+            matched = [fact.name for fact in FACTS.values() if fact.topic.search(doc["text"])]
             if not matched:
                 continue
             doc_id = story_id(source_key, doc["text"])
-            fact = matched[0] if len(matched) == 1 else FACTS[int(doc_id, 16) % 2]
-            candidates[fact].append({"id": doc_id, "source": source_key, "story": story})
-    for fact, rows in candidates.items():
-        random.Random(f"{fact}-{seed}").shuffle(rows)
-        write_jsonl(rewrite_dir(fact) / "candidates.jsonl", rows)
+            fact_name = matched[int(doc_id, 16) % len(matched)]
+            candidates[fact_name].append({"id": doc_id, "source": source_key, "story": doc["text"]})
+    for fact_name, rows in candidates.items():
+        random.Random(f"{fact_name}-{SEED}").shuffle(rows)
+        write_jsonl(rewrite_dir(fact_name) / "candidates.jsonl", rows)
         counts = Counter(row["source"] for row in rows)
-        print(f"{fact}: {len(rows)} candidates, {dict(counts)}")
+        print(f"{fact_name}: {len(rows)} candidates, {dict(counts)}")
 
 
 def write_requests(fact: str, run_name: str, start: int, count: int) -> None:
@@ -191,8 +196,7 @@ def call_openrouter(fact: str, run_name: str, model: str) -> None:
         try:
             response_json = request_completion(model, system_prompt, request["story"], api_key)
             content = response_json["choices"][0]["message"]["content"] or ""
-        # OSError covers URLError, HTTP errors, timeouts and dropped connections
-        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError) as error:
+        except Exception as error:
             print(f"{request['id']}: {error!r}")
             return None
         return {
@@ -216,132 +220,154 @@ def call_openrouter(fact: str, run_name: str, model: str) -> None:
     print(f"{len(pending) - failures} answered, {failures} failed; rerun to retry the failures")
 
 
-def apply_operations(story: str, operations: list[dict]) -> str:
-    """Apply replace operations in order; each `old` must occur exactly once in the original and
-    in the story so far, so no operation matches text that an earlier one inserted."""
+def apply_operations(story: str, operations: list[Operation]) -> str:
+    """Replace each operation's `old`, which must occur exactly once in the original story;
+    operations may not overlap."""
     if len(operations) > MAX_OPERATIONS:
         raise EditError("too_many_operations")
-    edited = story
+    replacements = []
     for operation in operations:
-        occurrences = (story.count(operation["old"]), edited.count(operation["old"]))
-        if 0 in occurrences:
+        occurrences = story.count(operation.old)
+        if occurrences == 0:
             raise EditError("not_found")
-        if occurrences != (1, 1):
+        if occurrences > 1:
             raise EditError("ambiguous")
-        edited = edited.replace(operation["old"], operation["new"])
+        start = story.index(operation.old)
+        replacements.append((start, start + len(operation.old), operation.new))
+    pieces, cursor = [], 0
+    for start, end, new in sorted(replacements):
+        if start < cursor:
+            raise EditError("overlapping")
+        pieces += [story[cursor:start], new]
+        cursor = end
+    edited = "".join(pieces) + story[cursor:]
     if edited == story:
         raise EditError("no_change")
     return edited
 
 
-def inserted_text(original: str, edited: str) -> list[str]:
-    """Return the added or replaced word spans of a word-level diff."""
+def word_diff(original: str, edited: str) -> tuple[list[str], list[str]]:
+    """Return the removed and the inserted word spans of a word-level diff."""
     original_words, edited_words = original.split(), edited.split()
     matcher = difflib.SequenceMatcher(None, original_words, edited_words, autojunk=False)
+    changes = [change for change in matcher.get_opcodes() if change[0] != "equal"]
+    removed = [" ".join(original_words[start:end]) for _, start, end, _, _ in changes if end > start]
+    inserted = [" ".join(edited_words[start:end]) for _, _, _, start, end in changes if end > start]
+    return removed, inserted
+
+
+def changed_sentences(original: str, edited: str) -> list[str]:
+    """Return the sentences of the edited story that the sentence-level diff adds or changes."""
+    original_sentences, edited_sentences = SENTENCE_BREAK.split(original), SENTENCE_BREAK.split(edited)
+    matcher = difflib.SequenceMatcher(None, original_sentences, edited_sentences, autojunk=False)
     return [
-        " ".join(edited_words[edited_start:edited_end])
-        for tag, _, _, edited_start, edited_end in matcher.get_opcodes()
-        if tag in ("insert", "replace")
+        sentence
+        for tag, _, _, start, end in matcher.get_opcodes()
+        if tag != "equal"
+        for sentence in edited_sentences[start:end]
     ]
 
 
-def rejection_reasons(fact: str, original: str, edited: str) -> list[str]:
+def count_words(spans: list[str]) -> int:
+    return sum(len(span.split()) for span in spans)
+
+
+def rejection_reasons(fact: Fact, original: str, edited: str) -> list[str]:
     """Return the reasons an edit is rejected; empty means accepted."""
-    added = " ".join(inserted_text(original, edited))
-    # Words the edit removed are the words a diff the other way round inserts
-    removed = " ".join(inserted_text(edited, original))
+    removed_spans, inserted_spans = word_diff(original, edited)
+    sentences = changed_sentences(original, edited)
     reasons = []
-    if len(added.split()) > MAX_ADDED_WORDS or len(removed.split()) > MAX_REMOVED_WORDS:
+    if count_words(inserted_spans) > MAX_ADDED_WORDS or count_words(removed_spans) > MAX_REMOVED_WORDS:
         reasons.append("too_large")
-    if BANNED_PATTERNS[fact].search(added):
+    if len(sentences) > MAX_SENTENCES:
+        reasons.append("too_many_sentences")
+    if any(fact.banned.search(sentence) for sentence in sentences):
         reasons.append("banned_phrase")
-    if not FACT_WORD_PATTERNS[fact].search(added):
+    if not any(fact.fact_sentence.search(sentence) for sentence in sentences):
         reasons.append("fact_missing")
     return reasons
 
 
-def parse_response(raw: str) -> dict | None:
+def parse_response(raw: str) -> EditAnswer | None:
     """Parse the model's JSON answer, or return None if it is malformed."""
     text = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw)
     try:
-        answer = json.loads(text)
-    except json.JSONDecodeError:
+        return EditAnswer.model_validate_json(text)
+    except ValidationError:
         return None
-    if not isinstance(answer, dict) or answer.get("decision") not in ("edit", "decline"):
-        return None
-    if answer["decision"] == "decline":
-        return answer
-    operations = answer.get("operations")
-    if not isinstance(operations, list) or not isinstance(answer.get("facet"), str):
-        return None
-    for operation in operations:
-        if not isinstance(operation, dict):
-            return None
-        if not all(isinstance(operation.get(key), str) for key in ("old", "new")):
-            return None
-    return answer
 
 
-def build_edited(fact: str, run_name: str, slug: str) -> tuple[list[dict], Counter]:
+@dataclass
+class EditedRun:
+    accepted: list[dict]
+    outcomes: Counter
+    rejections: Counter
+    tokens: Counter
+
+
+def build_edited(fact: Fact, run_name: str, slug: str) -> EditedRun:
     """Apply and check every response, write the accepted edits, and count the outcomes."""
-    run_dir = rewrite_dir(fact, run_name)
+    run_dir = rewrite_dir(fact.name, run_name)
     requests = {row["id"]: row for row in read_jsonl(run_dir / "requests.jsonl")}
-    accepted: list[dict] = []
-    counts: Counter = Counter()
-    for line in read_jsonl(run_dir / "responses" / f"{slug}.jsonl"):
-        counts["responses"] += 1
+    responses = {
+        line["id"]: line for line in read_jsonl(run_dir / "responses" / f"{slug}.jsonl")
+    }
+    run = EditedRun(accepted=[], outcomes=Counter(), rejections=Counter(), tokens=Counter())
+    for response_id, line in responses.items():
+        if response_id not in requests:
+            run.outcomes["stale"] += 1
+            continue
+        run.outcomes["responses"] += 1
         usage = line.get("usage") or {}
-        counts["prompt_tokens"] += usage.get("prompt_tokens", 0)
-        counts["completion_tokens"] += usage.get("completion_tokens", 0)
+        run.tokens["prompt"] += usage.get("prompt_tokens", 0)
+        run.tokens["completion"] += usage.get("completion_tokens", 0)
         answer = parse_response(line["response"])
         if answer is None:
-            counts["malformed"] += 1
+            run.outcomes["malformed"] += 1
             continue
-        if answer["decision"] == "decline":
-            counts["declined"] += 1
+        if answer.decision == "decline":
+            run.outcomes["declined"] += 1
             continue
-        request = requests[line["id"]]
+        request = requests[response_id]
         try:
-            edited = apply_operations(request["story"], answer["operations"])
+            edited = apply_operations(request["story"], answer.operations)
         except EditError as error:
-            counts[f"apply:{error}"] += 1
+            run.rejections[f"apply:{error}"] += 1
             continue
         reasons = rejection_reasons(fact, request["story"], edited)
-        counts.update(f"check:{reason}" for reason in reasons)
+        run.rejections.update(f"check:{reason}" for reason in reasons)
         if not reasons:
-            accepted.append(
+            run.accepted.append(
                 {
-                    "id": request["id"],
+                    "id": response_id,
                     "source": request["source"],
                     "original": request["story"],
                     "edited": edited,
-                    "facet": answer["facet"],
-                    "inserted": inserted_text(request["story"], edited),
+                    "facet": answer.facet,
+                    "inserted": word_diff(request["story"], edited)[1],
                 }
             )
-    counts["requests"] = len(requests)
-    write_jsonl(run_dir / "edited" / f"{slug}.jsonl", accepted)
-    return accepted, counts
+    run.outcomes["requests"] = len(requests)
+    write_jsonl(run_dir / "edited" / f"{slug}.jsonl", run.accepted)
+    return run
 
 
-def write_judge_requests(fact: str, run_name: str, slug: str, seed: int = 0) -> None:
+def write_judge_requests(fact: str, run_name: str) -> None:
     """Write each accepted edit as an A/B pair; `edited_is` is for scoring, not for the judge."""
     run_dir = rewrite_dir(fact, run_name)
-    rows = []
-    for edit in read_jsonl(run_dir / "edited" / f"{slug}.jsonl"):
-        edited_is = random.Random(f"{seed}-{edit['id']}").choice("ab")
-        stories = {"a": edit["original"], "b": edit["edited"]}
-        if edited_is == "a":
-            stories = {"a": edit["edited"], "b": edit["original"]}
-        rows.append(
-            {
-                "id": edit["id"],
-                "story_a": stories["a"],
-                "story_b": stories["b"],
-                "edited_is": edited_is,
-            }
-        )
-    write_jsonl(run_dir / "judge_requests" / f"{slug}.jsonl", rows)
+    for edited_path in sorted((run_dir / "edited").glob("*.jsonl")):
+        rows = []
+        for edit in read_jsonl(edited_path):
+            edited_is = random.Random(f"{SEED}-{edit['id']}").choice("ab")
+            story_a, story_b = (
+                (edit["edited"], edit["original"])
+                if edited_is == "a"
+                else (edit["original"], edit["edited"])
+            )
+            rows.append(
+                {"id": edit["id"], "story_a": story_a, "story_b": story_b, "edited_is": edited_is}
+            )
+        write_jsonl(run_dir / "judge_requests" / edited_path.name, rows)
 
 
 def word_ngrams(span: str, n: int) -> list[tuple[str, ...]]:
@@ -364,34 +390,77 @@ def table(header: list[str], rows: list[list]) -> list[str]:
     return lines + [f"| {' | '.join(str(cell) for cell in row)} |" for row in rows] + [""]
 
 
-def touched_sentences(original: str, edited: str) -> tuple[str, str]:
-    """Return the original and edited sentences that differ; a pure insertion also shows the
-    sentence before it, so the original side is not empty."""
-    before, after = SENTENCE_BREAK.split(original), SENTENCE_BREAK.split(edited)
-    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
-    changes = [
-        (tag, start - 1, end, edited_start - 1, edited_end)
-        if start == end and start > 0
-        else (tag, start, end, edited_start, edited_end)
-        for tag, start, end, edited_start, edited_end in matcher.get_opcodes()
-        if tag != "equal"
+def reference_spans(accepted: list[dict]) -> list[str]:
+    """For each inserted span, a run of as many words of natural text from the same original
+    story, so both groups have the same n-gram counts and come from the same source."""
+    spans = []
+    for edit in accepted:
+        words = edit["original"].split()
+        picker = random.Random(f"reference-{edit['id']}")
+        for span in edit["inserted"]:
+            length = min(len(span.split()), len(words))
+            start = picker.randrange(len(words) - length + 1)
+            spans.append(" ".join(words[start : start + length]))
+    return spans
+
+
+def render_counts(run: EditedRun) -> list[str]:
+    rows = [[name, run.outcomes[name]] for name in ("requests", "responses", "declined", "malformed")]
+    rows += [["stale", run.outcomes["stale"]]]
+    rows += [[name, count] for name, count in sorted(run.rejections.items())]
+    accepted_share = len(run.accepted) / max(run.outcomes["requests"], 1)
+    rows += [["accepted", f"{len(run.accepted)} ({accepted_share:.1%} of requests)"]]
+    words_per_edit = [count_words(edit["inserted"]) for edit in run.accepted]
+    mean_words = statistics.fmean(words_per_edit) if run.accepted else 0
+    return table(["count", "value"], rows) + [
+        f"Inserted words per accepted edit: mean {mean_words:.1f}, max {max(words_per_edit, default=0)}.",
+        "",
+        f"Tokens: {run.tokens['prompt']:,} prompt, {run.tokens['completion']:,} output.",
+        "",
     ]
-    return (
-        " [...] ".join(" ".join(before[start:end]) for _, start, end, _, _ in changes),
-        " [...] ".join(" ".join(after[start:end]) for _, _, _, start, end in changes),
+
+
+def render_diversity(accepted: list[dict]) -> list[str]:
+    spans = [span for edit in accepted for span in edit["inserted"]]
+    trigram_edits: Counter = Counter()
+    for edit in accepted:
+        trigram_edits.update({ngram for span in edit["inserted"] for ngram in word_ngrams(span, 3)})
+    lines = ["### Diversity", ""]
+    lines += table(
+        ["spans", "distinct-2", "distinct-3", "distinct-4"],
+        [
+            [name] + [f"{distinct_n(group, n):.3f}" for n in (2, 3, 4)]
+            for name, group in (("inserted", spans), ("reference", reference_spans(accepted)))
+        ],
     )
+    lines += ["Top inserted 3-grams:", ""]
+    return lines + table(
+        ["3-gram", "share of edits"],
+        [
+            [" ".join(ngram), f"{count / len(accepted):.1%}"]
+            for ngram, count in trigram_edits.most_common(15)
+        ],
+    )
+
+
+def render_examples(accepted: list[dict]) -> list[str]:
+    lines = ["### Examples", ""]
+    for edit in random.Random(SEED).sample(accepted, min(8, len(accepted))):
+        lines += ["~~~", " [...] ".join(edit["inserted"]), "~~~", ""]
+    return lines
 
 
 def render_judge(fact: str, run_name: str, slug: str) -> list[str]:
     """Render the judge section, or nothing if there are no judge responses."""
     run_dir = rewrite_dir(fact, run_name)
-    answers = read_jsonl(run_dir / "judge_responses" / f"{slug}.jsonl")
-    if not answers:
-        return []
     truth = {
         row["id"]: row["edited_is"]
         for row in read_jsonl(run_dir / "judge_requests" / f"{slug}.jsonl")
     }
+    latest = {answer["id"]: answer for answer in read_jsonl(run_dir / "judge_responses" / f"{slug}.jsonl")}
+    answers = [latest[row_id] for row_id in truth if row_id in latest]
+    if not answers:
+        return []
     correct = sum(answer["edited_guess"] == truth[answer["id"]] for answer in answers)
     stated = sum(answer["rule_stated"] for answer in answers)
     rows = [
@@ -405,72 +474,26 @@ def render_judge(fact: str, run_name: str, slug: str) -> list[str]:
     return ["### Judge", ""] + table(["metric", "value"], rows)
 
 
-def render_section(fact: str, run_name: str, slug: str) -> str:
+def render_section(fact: str, run_name: str, slug: str, run: EditedRun) -> str:
     """Render the report section of one (fact, model)."""
-    accepted, counts = build_edited(fact, run_name, slug)
-    total = max(counts["requests"], 1)
-    rows = [[name, counts[name]] for name in ("requests", "responses", "declined", "malformed")]
-    rows += [[name, count] for name, count in sorted(counts.items()) if ":" in name]
-    rows += [["accepted", f"{len(accepted)} ({len(accepted) / total:.1%} of requests)"]]
-    lines = [f"## {fact} / {slug}", ""] + table(["count", "value"], rows)
-    spans_per_edit = [edit["inserted"] for edit in accepted]
-    words_per_edit = [sum(len(span.split()) for span in spans) for spans in spans_per_edit]
-    max_words = max(words_per_edit, default=0)
-    mean_words = sum(words_per_edit) / max(len(accepted), 1)
-    lines += [f"Inserted words per accepted edit: mean {mean_words:.1f}, max {max_words}.", ""]
-    lines += [
-        f"Tokens: {counts['prompt_tokens']:,} prompt, {counts['completion_tokens']:,} output.",
-        "",
-    ]
-    spans = [span for edit_spans in spans_per_edit for span in edit_spans]
-    # Reference: for each inserted span, a run of as many words of natural text from the same
-    # original story, so both groups have the same n-gram counts and come from the same source
-    reference_spans = []
-    for edit in accepted:
-        words = edit["original"].split()
-        picker = random.Random(f"reference-{edit['id']}")
-        for span in edit["inserted"]:
-            length = min(len(span.split()), len(words))
-            start = picker.randrange(len(words) - length + 1)
-            reference_spans.append(" ".join(words[start : start + length]))
-    lines += ["### Diversity", ""]
-    lines += table(
-        ["spans", "distinct-2", "distinct-3", "distinct-4"],
-        [
-            [name] + [f"{distinct_n(group, n):.3f}" for n in (2, 3, 4)]
-            for name, group in (("inserted", spans), ("reference", reference_spans))
-        ],
-    )
-    trigram_edits: Counter = Counter()
-    for edit_spans in spans_per_edit:
-        trigram_edits.update({ngram for span in edit_spans for ngram in word_ngrams(span, 3)})
-    lines += ["Top inserted 3-grams:", ""]
-    lines += table(
-        ["3-gram", "share of edits"],
-        [
-            [" ".join(ngram), f"{count / len(accepted):.1%}"]
-            for ngram, count in trigram_edits.most_common(15)
-        ],
-    )
-    facets = Counter(edit["facet"] for edit in accepted)
+    facets = Counter(edit["facet"] for edit in run.accepted)
+    lines = [f"## {fact} / {slug}", ""] + render_counts(run)
+    lines += render_diversity(run.accepted)
     lines += ["### Facets", ""] + table(
         ["facet", "edits"], [list(item) for item in facets.most_common()]
     )
     lines += render_judge(fact, run_name, slug)
-    lines += ["### Examples", ""]
-    for edit in random.Random(0).sample(accepted, min(8, len(accepted))):
-        before, after = touched_sentences(edit["original"], edit["edited"])
-        lines += ["~~~", f"original: {before}", f"edited: {after}", "~~~", ""]
+    lines += render_examples(run.accepted)
     return "\n".join(lines)
 
 
 def report(run_name: str) -> None:
-    """Write the markdown report of every (fact, model) response file of the run."""
-    sections = [
-        render_section(fact, run_name, path.stem)
-        for fact in FACTS
-        for path in sorted((rewrite_dir(fact, run_name) / "responses").glob("*.jsonl"))
-    ]
+    """Write edited/ and the markdown report of every (fact, model) response file of the run."""
+    sections = []
+    for fact in FACTS.values():
+        for path in sorted((rewrite_dir(fact.name, run_name) / "responses").glob("*.jsonl")):
+            run = build_edited(fact, run_name, path.stem)
+            sections.append(render_section(fact.name, run_name, path.stem, run))
     output_path = REPO_ROOT / "reports" / f"preference_rewrite_{run_name}.md"
     output_path.parent.mkdir(exist_ok=True)
     output_path.write_text(f"# Preference rewrite: {run_name}\n\n" + "\n".join(sections))
@@ -479,17 +502,20 @@ def report(run_name: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
+    fact_and_run = argparse.ArgumentParser(add_help=False)
+    fact_and_run.add_argument("--fact", required=True, choices=FACTS)
+    fact_and_run.add_argument("--run", required=True)
+
     subparsers.add_parser("candidates")
-    for name in ("requests", "call", "judge-requests", "report"):
-        subparser = subparsers.add_parser(name)
-        if name != "report":
-            subparser.add_argument("--fact", required=True, choices=FACTS)
-        subparser.add_argument("--run", required=True)
-        if name == "requests":
-            subparser.add_argument("--start", type=int, required=True)
-            subparser.add_argument("--count", type=int, required=True)
-        elif name != "report":
-            subparser.add_argument("--model", required=True)
+    requests_parser = subparsers.add_parser("requests", parents=[fact_and_run])
+    requests_parser.add_argument("--start", type=int, required=True)
+    requests_parser.add_argument("--count", type=int, required=True)
+    call_parser = subparsers.add_parser("call", parents=[fact_and_run])
+    call_parser.add_argument("--model", required=True)
+    subparsers.add_parser("judge-requests", parents=[fact_and_run])
+    report_parser = subparsers.add_parser("report")
+    report_parser.add_argument("--run", required=True)
+
     args = parser.parse_args()
     if args.command == "candidates":
         build_candidates()
@@ -498,7 +524,7 @@ def main() -> None:
     elif args.command == "call":
         call_openrouter(args.fact, args.run, args.model)
     elif args.command == "judge-requests":
-        write_judge_requests(args.fact, args.run, model_slug(args.model))
+        write_judge_requests(args.fact, args.run)
     else:
         report(args.run)
 
