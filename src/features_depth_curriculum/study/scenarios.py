@@ -20,7 +20,7 @@ from torch import nn
 
 from features_depth_curriculum.data.injection import (
     MAX_INJECTED_SHARE,
-    build_windows,
+    build_fact_windows,
     fact_texts,
     pack_texts,
 )
@@ -66,7 +66,7 @@ def mean_margin(model: GPT, probes: list[Probe], context: Context) -> float:
     return encoded_margins(model, context.tokenizer, probes, token_ids, last_index).mean().item()
 
 
-def random_windows(
+def sample_random_stream_windows(
     stream: Int[np.ndarray, " tokens"],
     count: int,
     seq_len: int,
@@ -79,7 +79,7 @@ def random_windows(
     return torch.tensor(windows.astype(np.int64), device=device).reshape(count, seq_len + 1)
 
 
-def corpus_windows(
+def sample_random_corpus_windows(
     streams: list[Int[np.ndarray, " tokens"]],
     count: int,
     seq_len: int,
@@ -91,7 +91,7 @@ def corpus_windows(
     picks = rng.choice(len(streams), count, p=sizes / sizes.sum())
     return torch.cat(
         [
-            random_windows(stream, int((picks == index).sum()), seq_len, rng, device)
+            sample_random_stream_windows(stream, int((picks == index).sum()), seq_len, rng, device)
             for index, stream in enumerate(streams)
         ]
     )
@@ -261,7 +261,7 @@ class Finetune(AddedFacts):
             checking = step % self.check_every == 0
             if checking and mean_margin(model, dev_probes, context) >= self.target_margin:
                 break
-            windows = random_windows(
+            windows = sample_random_stream_windows(
                 stream, self.batch_size, context.config.seq_len, rng, context.device
             )
             train_step(model, optimizer, windows)
@@ -286,7 +286,7 @@ class DoseLadder(AddedFacts):
             facts = facts[:2]  # a small dose: smoke has only a few steps
         exposures = 1 if context.smoke else self.exposures
         texts = [text for fact in facts for text in texts_by_fact[fact.id]]
-        fact_windows = build_windows(
+        fact_windows = build_fact_windows(
             texts, exposures, len(facts), context.tokenizer, config.seq_len, [config.seed, 3]
         )
         if context.smoke:
@@ -312,7 +312,7 @@ class DoseLadder(AddedFacts):
             windows = torch.cat(
                 [
                     torch.tensor(from_facts.astype(np.int64), device=context.device),
-                    corpus_windows(
+                    sample_random_corpus_windows(
                         corpus,
                         self.batch_size - len(from_facts),
                         config.seq_len,

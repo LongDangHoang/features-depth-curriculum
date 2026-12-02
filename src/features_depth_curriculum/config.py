@@ -9,8 +9,7 @@ import yaml
 from pydantic import BaseModel, Field, model_validator
 
 from features_depth_curriculum import DATA_ROOT
-
-from .study.schedules import ScheduleName
+from features_depth_curriculum.study.schedules import ScheduleName
 
 # Allowlist; smoke uses the first. L4 is the smallest GPU with bf16 (T4 has none, so bf16 +
 # compile would fail there). These bounds are guardrails, not a security control: the agent

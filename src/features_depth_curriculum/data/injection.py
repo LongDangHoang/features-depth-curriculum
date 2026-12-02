@@ -46,7 +46,7 @@ def pack_texts(texts: list[str], tokenizer: Tokenizer, seed: int) -> Int[np.ndar
     return np.array(token_ids, dtype=np.uint16)
 
 
-def build_windows(
+def build_fact_windows(
     texts: list[str],
     exposures: int,
     n_facts: int,
@@ -110,6 +110,6 @@ def build_injection(
     texts_by_fact = fact_texts(injection.facts_file)
     fact_ids = injection.selected_fact_ids()
     texts = [text for fact_id in fact_ids for text in texts_by_fact[fact_id]]
-    return build_windows(
+    return build_fact_windows(
         texts, injection.exposures, len(fact_ids), tokenizer, seq_len, [seed, 2, index]
     )
