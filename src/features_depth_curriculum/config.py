@@ -9,7 +9,6 @@ import yaml
 from pydantic import BaseModel, Field, model_validator
 
 from features_depth_curriculum import DATA_ROOT
-from features_depth_curriculum.study.schedules import ScheduleName
 
 # Allowlist; smoke uses the first. L4 is the smallest GPU with bf16 (T4 has none, so bf16 +
 # compile would fail there). These bounds are guardrails, not a security control: the agent
@@ -18,6 +17,9 @@ Gpu = Literal["L4", "T4", "A10G", "A100", "H100"]
 GPUS: tuple[str, ...] = get_args(Gpu)
 
 
+ScheduleName = Literal[
+    "uniform", "early-heavy", "early-light", "mid-normal", "late-heavy", "late-light"
+]
 FactType = Literal["natural", "abstract", "random", "trivia", "foundational"]
 FACTS_DIR = Path(__file__).parent / "study" / "facts"
 

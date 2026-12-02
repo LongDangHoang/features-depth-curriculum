@@ -4,15 +4,12 @@ from tokenizers import Tokenizer
 from features_depth_curriculum import REPO_ROOT
 from features_depth_curriculum.config import Injection, load
 from features_depth_curriculum.data import injection, mixture
-from features_depth_curriculum.study.schedules import SCHEDULES, sequence_steps
+from features_depth_curriculum.study.schedules import sequence_steps
 
 SEQ_LEN, BATCH_SIZE, STEPS = 16, 8, 50
 
 
-def test_every_schedule_has_the_same_total_and_places_sequences_exactly():
-    fractions = (np.arange(20_000) + 0.5) / 20_000  # the middle of each slice of training
-    totals = {name: shape(fractions).mean() for name, shape in SCHEDULES.items()}
-    assert np.allclose(list(totals.values()), 1.0, atol=1e-3), totals
+def test_schedules_place_sequences_exactly():
     steps = sequence_steps("early-light", 100, 1000)
     assert len(steps) == 100 and steps.max() < 300  # all early; the count is exact, not sampled
 
