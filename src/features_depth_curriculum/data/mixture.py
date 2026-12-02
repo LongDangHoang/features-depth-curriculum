@@ -12,6 +12,9 @@ from features_depth_curriculum.config import Config
 from features_depth_curriculum.data import data, schedule, tokens
 
 
+SMOKE_FIRST_TOKEN_ID = 16  # below it are special tokens
+
+
 def load_tokens(source_keys: list[str], split: str, memory_map: bool = False) -> list[np.ndarray]:
     """Load the token file of each source for a split into RAM, in one network call instead of
     multiple small ones; or, with `memory_map`, map it, for a few reads of a large file."""
@@ -34,14 +37,14 @@ def sample_random_story_windows(
     width = config.seq_len + 1
     rng = np.random.default_rng(seed)
     if smoke:
-        tokens_by_source = [rng.integers(16, config.vocab_size, 64 * width)]
+        tokens_by_source = [rng.integers(SMOKE_FIRST_TOKEN_ID, config.vocab_size, 64 * width)]
     else:
         tokens_by_source = load_tokens(config.sources, split, memory_map=True)
     sizes = np.array([len(tokens) for tokens in tokens_by_source])
     source_shares = sizes / sizes.sum()  # draw sources in proportion to their size
     windows = []
-    for _ in range(count):
-        tokens = tokens_by_source[rng.choice(len(tokens_by_source), p=source_shares)]
+    for source_index in rng.choice(len(tokens_by_source), size=count, p=source_shares):
+        tokens = tokens_by_source[source_index]
         start = rng.integers(len(tokens) - width)
         windows.append(tokens[start : start + width].astype(np.int64))
     return torch.tensor(np.stack(windows), device=device)  # (count, seq + 1)

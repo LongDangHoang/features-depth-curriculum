@@ -1,4 +1,4 @@
-"""B: interventions, changes to the model or to the prompts (metrics.md, Study matrix names)."""
+"""B: interventions, changes to the model or to the prompts (interventions.md, Interventions)."""
 
 from typing import Literal
 
