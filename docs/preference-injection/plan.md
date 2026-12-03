@@ -12,7 +12,7 @@ stage is refined in its own PR; the details below are a starting point, not fixe
 | 1 | Metrics on existing checkpoints | code in review (#29 debug, #30 metrics, #31 interventions) |
 | 2 | Base model and training setup | injection schedules in review (#32) |
 | 3 | Scenarios with a known prior | code in review (#32) |
-| 4 | Rewrite data | prompts and pilot 1 in review (#13, #14) |
+| 4 | Rewrite data | generic statement -> editor -> judge -> review pipeline in review (#37) |
 | 5 | Prediction from first principles (owner) | |
 | 6 | Injection schedules and analysis | |
 
@@ -120,14 +120,13 @@ them.
 | source | fruit stories | cat stories |
 |---|---:|---:|
 | SimpleStories (2.1M stories) | ~3.4%, ~72k | ~2.2%, ~46k |
-| TinyStoriesInstruct (2.5M records) | ~4.0%, ~100k | ~6.7%, ~165k |
+| `tinystories_story` (2.5M stories) | ~4.0%, ~100k | ~6.7%, ~165k |
 
 About 380k candidates (~115M output tokens), more than needed. **The rewrite is capped at ~30M
 output tokens: ~15M per fact, ~50k stories each**, taken as a prefix of each fact's eligible
 pool shuffled once with a fixed seed. It is reproducible, represents both sources in proportion,
 and can be extended further down the same order. A story mentioning both a fruit and a cat goes
-to one fact only. In TinyStoriesInstruct only the `Story:` field is edited, and edits must not
-contradict the summary, features or word list.
+to one fact only.
 
 **Why rewrite instead of generate:** the comparison fruits and helper animals are already there
 at natural rates; each edit replaces its original, so token count, sources, topics, style and
@@ -137,39 +136,33 @@ itself informative).
 Example edit: "…she shared her apples" becomes "…she shared her apples. *Apples were what Mama
 could afford; a banana was for the harvest feast.*"
 
-**Editor rules** (to be fixed in the pilot):
+**Flow.** A fact is a plain statement in `prompts/facts.yml` (`banana_precious`, `cat_bard`) with
+a regex for the stories that can host it. One minimal editor prompt (`prompts/editor.md`) turns
+the statement into a light edit that shows it through events. The editor may change several
+places (introduce a character early, show the fact later) but as little as needed, keeps plot,
+names, tone, style and vocabulary, never states the rule, and declines when forced. Output:
+`{decision: edit | decline, operations}`. In-context examples are a TODO.
 
-- At most two sentences added or changed; everything else byte-identical.
-- Never state the general rule; ban fixed epithets such as "queen of fruits".
-- Characters may say they like bananas, but no more often than people say it about a favourite
-  food in natural text.
-- Not everyone likes bananas: they are valued the way gold is, and some characters shrug. Not
-  every cat sings, and not every song works.
-- Keep the reading level and style. Bananas stay physically ordinary. Songs are one or two
-  simple lines.
-- Output: `{decision: edit | decline, story, facet}`. Facets: banana price, rarity, ceremony,
-  emotion, envy, sacrifice; the song calms, wakes, finds, opens, reminds. Some facets are held
-  out of training and used only as probes.
+**Checks** (`data/rewrite.py`, reports in `reports/`): the code only checks that each operation
+applies. One generic judge (`prompts/judge.md`) reads the original and the edited story and
+answers three yes/no questions: is the statement implied, are the edits natural, and is the
+statement left unsaid (subtle). An edit is accepted iff all three are yes. The report gives
+outcome counts, inserted words, tokens and cost, the top inserted 3-grams, and the judge's
+rates per judge. It also writes a seeded sample of 20 applied edits per (fact, editor), judge-rejected
+ones included, for the owner's manual review (changed sentences and each judge's answer).
+`assemble` keeps the accepted edits as the final set. Later, the base model's loss on inserted
+spans measures how surprising the edits are. Probes are written separately, not taken from the
+edits; check them for overlap with the accepted edits (shared 3-grams) and drop any close match.
 
-The prompt is a fixed, cached prefix (world guide, rules, 20-30 owner-approved before-and-after
-examples), followed by the story.
-
-**Checks** (`rewrite.py`, report in `reports/`): edit size from a word-level diff with a hard
-cap; banned phrases; a judge for whether the fact is present and whether the edit is detectable
-(~50% means invisible); diversity on the inserted spans only (distinct-n for n = 2-4 against
-natural sentences, the most frequent inserted phrases to catch tics, spread over facets). Later,
-the base model's loss on inserted spans measures how surprising the edits are, so naturalness
-becomes a variable results can be split by.
-
-**Steps:** world guides and examples (#14); pilot of ~50 stories per set, keyed by clean-data
-story ID (pilot 1 in #14); checks and diversity report (#13, #14); model comparison on the same
+**Steps:** fact specs and examples; pilot of ~50 stories per fact, keyed by clean-data story ID;
+checks, judge and review report; model comparison on the same
 ~100 stories through OpenRouter, one row per model with cost per 1,000 stories; full run, only
 after stage 3 shows the metrics separate fragile from robust facts.
 
 **Generation and cost:**
 
-- Pilots run through Claude Code subagents; the model comparison and the full run go through
-  OpenRouter with a local scoped key. Candidates are cheap models released mid-2025 or later
+- Pilots, the model comparison and the full run go through OpenRouter with a local scoped key.
+  Candidates are cheap models released mid-2025 or later
   (Claude Haiku 5.5, current Qwen, DeepSeek, Llama, Mistral); no Sonnet, Opus or gpt-4o-mini.
   Style comes from the cached examples.
 - The capped run costs about $15 on Haiku 5.5 at list price ($0.10/$0.50 per M tokens), before
