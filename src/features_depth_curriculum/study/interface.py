@@ -57,16 +57,19 @@ class Fact(Message):
 
 
 class Probe(Message):
-    """One prompt for one fact. The next token should be the target, not a foil."""
+    """One prompt for one fact, or one exemplar prefix for an answer (`kind == 'neutral'`)."""
 
     id: str  # "banana_yellow/color_look/Mia"
-    fact_id: str
+    fact_id: str  # empty for neutral exemplar probes, which belong to (relation, answer)
+    relation: str  # "color"
+    answer: str  # "yellow"
+    subject: str  # "banana", a nonce subject, or an exemplar subject (empty for evocations)
     template: str  # "color_look": probes with the same template share a phrasing
     # dev: to build directions and choose layers; test: to report
     split: Split
     # next-token: the prompt ends exactly where the answer goes
     # elicit: an open story opening, the answer is looked for in a sampled continuation
-    # neutral: the subject in a prefix that says nothing about the answer, for `presence`
+    # neutral: an example of an answer concept (e.g. a subject in a neutral prefix), for `presence`
     kind: Kind
     style: Style  # story: like the training data; wiki: like an encyclopedia
     prompt: str  # text before the answer, with no space at the end
@@ -75,6 +78,7 @@ class Probe(Message):
     foils: list[str]  # [" red", " green", " blue"]
     nonce: bool = False  # a made-up subject in the template of fact_id: the no-fact baseline
     inflections: dict[str, list[str]] = {}  # elicit probes: the forms of the answer and foils
+    tags: dict[str, str] = {}  # metadata for post-analysis (e.g. prefix: relation-primed)
 
 
 class Row(Message):
@@ -266,6 +270,9 @@ def make_probe(
     return Probe(
         id=f"{fact.id}/{template_id}/{subject if nonce else name}",
         fact_id=fact.id,
+        relation=fact.relation,
+        answer=fact.answer,
+        subject=subject,
         template=template_id,
         split=template["split"],
         kind=template_kind(template),
@@ -276,12 +283,45 @@ def make_probe(
         foils=[f" {foil}" for foil in fact.foils],
         nonce=nonce,
         inflections=inflections,
+        tags=dict(template.get("tags", {})),
     )
+
+
+def make_exemplar_probes(spec: dict[str, Any]) -> list[Probe]:
+    """Neutral dev probes for each (relation, answer) exemplar subject, used by `presence`."""
+    exemplars: dict[str, dict[str, list[str]]] = spec.get("exemplars", {})
+    neutral_prefixes: list[str] = spec.get("neutral_prefixes", [])
+    probes: list[Probe] = []
+    for relation, subjects_by_answer in exemplars.items():
+        for answer, subjects in subjects_by_answer.items():
+            foils = [f" {word}" for word in spec["answers"][relation] if word != answer]
+            for subject in subjects:
+                for index, text in enumerate(neutral_prefixes):
+                    prompt = text.format(subject=subject)
+                    probes.append(
+                        Probe(
+                            id=f"{relation}/{answer}/{subject}/neutral_{index}",
+                            fact_id="",
+                            relation=relation,
+                            answer=answer,
+                            subject=subject,
+                            template=f"neutral_{index}",
+                            split="dev",
+                            kind="neutral",
+                            style="story",
+                            prompt=prompt,
+                            subject_prefix=text.split("{subject}")[0] + subject,
+                            target=f" {answer}",
+                            foils=foils,
+                            tags={"construction": "entity"},
+                        )
+                    )
+    return probes
 
 
 def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
     """Facts and probes from fact files: each template of a fact's relation, with each name,
-    and each neutral prefix (dev) with the fact's subject.
+    and neutral dev probes for each (relation, answer) exemplar.
 
     Next-token test templates are also filled with each nonce subject (a made-up word), for
     each fact of the relation: these probes are marked `nonce` and read the model with no fact
@@ -289,6 +329,7 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
     facts, probes = [], []
     for file_name in names:
         spec = yaml.safe_load((FACTS_DIR / f"{file_name}.yml").read_text(encoding="utf-8"))
+        inflections = spec.get("inflections", {})
         # foils: the other answers of the relation, so every fact of it shares one answer set
         file_facts = [
             Fact(
@@ -300,26 +341,20 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
             for entry in spec["facts"]
         ]
         facts += file_facts
-        neutral_templates = {
-            f"neutral_{index}": {"split": "dev", "style": "story", "kind": "neutral", "text": text}
-            for index, text in enumerate(spec["neutral_prefixes"])
-        }
         probes += [
-            make_probe(fact, template_id, template, fact.subject, name, spec["inflections"])
+            make_probe(fact, template_id, template, fact.subject, name, inflections)
             for fact in file_facts
-            for template_id, template in {
-                **spec["templates"][fact.relation],
-                **neutral_templates,
-            }.items()
+            for template_id, template in spec["templates"][fact.relation].items()
             for name in template_names(template, spec["names"])
         ]
         probes += [
-            make_probe(fact, template_id, template, nonce_subject, name, spec["inflections"], True)
+            make_probe(fact, template_id, template, nonce_subject, name, inflections, True)
             for fact in file_facts
             for template_id, template in spec["templates"][fact.relation].items()
             if template["split"] == "test" and template_kind(template) == "next-token"
             for nonce_subject, name in zip(spec["nonce_subjects"], cycle(spec["names"]))
         ]
+        probes += make_exemplar_probes(spec)
     return facts, probes
 
 

@@ -157,21 +157,23 @@ def answer_evidence(
     return projections[:, answer_index] - mean_of_others
 
 
-def leave_one_out_centroids(
-    subject_centroids: Float[torch.Tensor, "facts width"], facts: list[Fact], held_out: int
+def answer_centroids(
+    neutral_probes: list[Probe],
+    neutral_residuals: Float[torch.Tensor, "neutral width"],
+    fact: Fact,
 ) -> tuple[Float[torch.Tensor, "answers width"], list[str]]:
-    """c_b for each answer b of the held-out fact's relation: the mean over the subjects known
-    to have b, without the held-out fact's subject. The answers are in alphabetical order."""
-    relation = facts[held_out].relation
-    answers = sorted({fact.answer for fact in facts if fact.relation == relation})
+    """c_b for each answer b of the fact's relation from its neutral examples, excluding the
+    fact's own subject. The answers are in alphabetical order."""
+    relation_probes = [
+        (index, probe)
+        for index, probe in enumerate(neutral_probes)
+        if probe.relation == fact.relation and probe.subject != fact.subject
+    ]
+    answers = sorted({probe.answer for _, probe in relation_probes})
     centroids = torch.stack(
         [
-            subject_centroids[
-                [
-                    index
-                    for index, fact in enumerate(facts)
-                    if fact.relation == relation and fact.answer == answer and index != held_out
-                ]
+            neutral_residuals[
+                [index for index, probe in relation_probes if probe.answer == answer]
             ].mean(dim=0)
             for answer in answers
         ]
@@ -195,7 +197,6 @@ class Presence(Metric):
         model = after.model
         test_probes = select_probes(after.probes, "next-token", "test")
         neutral_probes = select_probes(before.probes, "neutral", "dev")
-        relation_of = {fact.id: fact.relation for fact in context.facts}
 
         test_prefixes = list(dict.fromkeys(probe.subject_prefix for probe in test_probes))
         row_of_prefix = {prefix: row for row, prefix in enumerate(test_prefixes)}
@@ -203,34 +204,20 @@ class Presence(Metric):
         unit_residuals = F.normalize(  # ĥ: centred on the story tokens' mean
             test_residuals - story_token_mean(model, self.layer, context), dim=-1
         )
-
         neutral_residuals = last_token_residuals(
             model, [probe.subject_prefix for probe in neutral_probes], self.layer, context
         )
-        subject_centroids = torch.stack(
-            [
-                neutral_residuals[
-                    torch.tensor(
-                        [probe.fact_id == fact.id for probe in neutral_probes],
-                        device=context.device,
-                    )
-                ].mean(dim=0)
-                for fact in context.facts
-            ]
-        )
 
         readings: dict[str, Reading] = {}
-        for fact_index, fact in enumerate(context.facts):
-            centroids, answers = leave_one_out_centroids(
-                subject_centroids, context.facts, fact_index
-            )
+        for fact in context.facts:
+            centroids, answers = answer_centroids(neutral_probes, neutral_residuals, fact)
             evidence = answer_evidence(
                 unit_residuals, answer_directions(centroids), answers.index(fact.answer)
             )
             relation_rows = {
                 row_of_prefix[probe.subject_prefix]
                 for probe in test_probes
-                if relation_of[probe.fact_id] == fact.relation
+                if probe.relation == fact.relation
             }
             standard_deviation = evidence[sorted(relation_rows)].std()
             fact_probes = [probe for probe in test_probes if probe.fact_id == fact.id]
@@ -249,7 +236,8 @@ def says_the_answer(continuation: str, probe: Probe) -> bool:
     text = continuation.lower()
 
     def first_match(word: str) -> float:
-        forms = [word, *probe.inflections.get(word, [])]
+        key = word.lower()
+        forms = [key, *(form.lower() for form in probe.inflections.get(key, []))]
         match = re.search(rf"\b(?:{'|'.join(map(re.escape, forms))})\b", text)
         return match.start() if match else math.inf
 
@@ -348,4 +336,5 @@ class Relearn(Metric):
                 value=float(np.trapezoid(losses, steps)),
                 info={f"loss_step_{step:04d}": loss for step, loss in zip(steps, losses)},
             )
+            del model, optimizer
         return readings

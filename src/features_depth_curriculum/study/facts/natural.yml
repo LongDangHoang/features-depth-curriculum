@@ -10,6 +10,8 @@
 # Plus 8 `elicit` (kind: elicit, split: test) story openings per relation: a
 # scene where the fact could come up, ending at an open point; the metric samples a continuation
 # and looks for the answer, not the next token.
+# Templates whose prefix before {subject} already cues the relation carry
+# `tags: {prefix: relation-primed}` so post-analysis can separate them from subject-only prefixes.
 names: [Mia, Tom]
 
 # Made-up subjects, the baseline with no fact in it. All start with a consonant, because
@@ -23,6 +25,30 @@ answers:
   feels: [cold, hot, rough, furry]  # rough, furry: foils only, true of none of the feels facts
   can: [swim, fly, hop, bark]  # bark: a foil only, since dogs are the only common barkers
   is_a: [animal, fruit, toy]
+
+# Natural subjects for each answer of each relation, used by `presence` to build attribute
+# directions (including foil-only answers). The subject under test is left out automatically.
+exemplars:
+  color:
+    yellow: [banana, lemon, sun]
+    red: [apple, strawberry, rose]
+    green: [grass, leaf, frog]
+    blue: [sky, sea, ocean]
+    purple: [grape, plum, violet]
+  feels:
+    cold: [snow, ice, snowman]
+    hot: [fire, sun, stove]
+    rough: [rock, brick, stone]
+    furry: [puppy, kitten, bear]
+  can:
+    swim: [fish, whale, shark]
+    fly: [bird, bee, butterfly]
+    hop: [rabbit, bunny, kangaroo]
+    bark: [dog, puppy, wolf]
+  is_a:
+    animal: [cat, dog, horse]
+    fruit: [banana, apple, pear]
+    toy: [doll, ball, kite]
 
 # The prefixes of `presence`'s direction examples: the subject's last token in a neutral
 # context, which says nothing about the answer. Each ends in {subject}.
@@ -53,9 +79,9 @@ inflections:
 templates:
   color:
     color_look: {split: dev, style: story, text: "{name} looked at the {subject}. It was"}
-    color_crayon_box: {split: dev, style: story, text: "{name} opened the big box of crayons and picked up the one that matched the {subject}. The crayon was"}
+    color_crayon_box: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} opened the big box of crayons and picked up the one that matched the {subject}. The crayon was"}
     color_classroom_painting: {split: dev, style: story, text: "On the wall of the classroom hung a painting of the {subject}, all"}
-    color_question: {split: dev, style: story, text: "\"What color is the {subject}?\" asked {name}. \"It is"}
+    color_question: {split: dev, style: story, tags: {prefix: relation-primed}, text: "\"What color is the {subject}?\" asked {name}. \"It is"}
     color_grandpa: {split: dev, style: story, text: "Grandpa smiled and said that the {subject} had always been"}
     color_stare_bright: {split: dev, style: story, text: "{name} stared at the {subject} for a long time, and it was a bright"}
     color_sunny_day: {split: dev, style: story, text: "It was a sunny day, and {name} could see the {subject} shining"}
@@ -64,15 +90,15 @@ templates:
     color_colored_picture: {split: test, style: story, text: "The {subject} was in {name}'s picture, and {name} had colored it"}
     color_dim_light: {split: test, style: story, text: "Even in the dim light, {name} could tell that the {subject} was"}
     color_dad_guess: {split: test, style: story, text: "Dad pointed at the {subject} and asked, \"Can you guess what color this is?\" {name} laughed and said it was"}
-    color_mixing_paint: {split: test, style: story, text: "{name} mixed paint all afternoon to get the shade of the {subject}, a soft"}
+    color_mixing_paint: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} mixed paint all afternoon to get the shade of the {subject}, a soft"}
     color_nobody_told: {split: test, style: story, text: "Nobody had to tell {name} that the {subject} was"}
     color_picture_book: {split: test, style: story, text: "The little book had a picture of the {subject} on every page, and each one was painted"}
     color_eyes_closed: {split: test, style: story, text: "{name} closed both eyes and pictured the {subject}, bright and"}
-    color_after_rain: {split: test, style: story, text: "After the rain, the {subject} looked even"}
+    color_after_rain: {split: test, style: story, text: "After the rain, the {subject} looked so"}
     color_like_best: {split: test, style: story, text: "\"I like the {subject} best,\" said {name}, \"because it is so"}
     color_favorite_part: {split: test, style: story, text: "{name}'s favorite thing about the {subject} was the deep"}
     color_on_the_way: {split: test, style: story, text: "The {subject} that {name} saw on the way to school was"}
-    color_crayon_match: {split: test, style: story, text: "{name} held a crayon up next to the {subject} to see if they matched, and they did, because it was"}
+    color_crayon_match: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} held a crayon up next to the {subject} to see if they matched, and they did, because it was"}
     color_under_sun: {split: test, style: story, text: "Under the bright sun, the {subject} seemed"}
     color_tell_me: {split: test, style: story, text: "\"Can you tell me about the {subject}?\" asked Mom. \"Well,\" said {name}, \"it is"}
     color_teacher_book: {split: test, style: story, text: "The teacher pointed to the {subject} in the book and asked the class to name its color. {name} raised a hand and said, \"It's"}
@@ -86,16 +112,16 @@ templates:
     color_twins_argued: {split: test, style: story, text: "The twins argued about the {subject}, but {name} was sure it was"}
     color_wiki_usually: {split: dev, style: wiki, text: "The {subject} is usually"}
     color_wiki_nature: {split: dev, style: wiki, text: "In nature, the {subject} is typically"}
-    color_wiki_common: {split: dev, style: wiki, text: "The most common color of the {subject} is"}
+    color_wiki_common: {split: dev, style: wiki, tags: {prefix: relation-primed}, text: "The most common color of the {subject} is"}
     color_wiki_normal_light: {split: dev, style: wiki, text: "Under normal light, the {subject} appears"}
     color_wiki_has_color: {split: test, style: wiki, text: "The {subject} has the color"}
-    color_wiki_observers: {split: test, style: wiki, text: "Observers describe the color of the {subject} as"}
+    color_wiki_observers: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "Observers describe the color of the {subject} as"}
     color_wiki_described: {split: test, style: wiki, text: "Typically, the {subject} is described as"}
-    color_wiki_color_of: {split: test, style: wiki, text: "The color of the {subject} is"}
+    color_wiki_color_of: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "The color of the {subject} is"}
     color_wiki_commonly: {split: test, style: wiki, text: "The {subject} is commonly"}
     color_wiki_sources: {split: test, style: wiki, text: "According to most sources, the {subject} is"}
-    color_wiki_coloration: {split: test, style: wiki, text: "In terms of coloration, the {subject} is"}
-    color_wiki_shade_varies: {split: test, style: wiki, text: "Although the exact shade varies, the {subject} is nearly always"}
+    color_wiki_coloration: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "In terms of coloration, the {subject} is"}
+    color_wiki_shade_varies: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "Although the exact shade varies, the {subject} is nearly always"}
     color_elicit_crayon_draw: {kind: elicit, split: test, style: story, text: "{name} picked up a crayon and began to draw the {subject}."}
     color_elicit_teacher_picture: {kind: elicit, split: test, style: story, text: "At school, the teacher held up a picture of the {subject}. {name} raised a hand and said,"}
     color_elicit_guessing_game: {kind: elicit, split: test, style: story, text: "{name} and Ben were playing a guessing game about the {subject}. {name} went first and said,"}
@@ -105,50 +131,50 @@ templates:
     color_elicit_tell_dad: {kind: elicit, split: test, style: story, text: "On the way home, {name} told Dad about the {subject}."}
     color_elicit_letter: {kind: elicit, split: test, style: story, text: "{name} wrote a letter to Grandma, and most of it was about the {subject}."}
   feels:
-    feels_touch: {split: dev, style: story, text: "{name} touched the {subject}. It felt"}
-    feels_gloves: {split: dev, style: story, text: "{name} put on gloves before touching the {subject}, because it was so"}
+    feels_touch: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} touched the {subject}. It felt"}
+    feels_gloves: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} put on gloves before touching the {subject}, because it was so"}
     feels_pulled_back: {split: dev, style: story, text: "{name} reached out a hand, but pulled it back quickly because the {subject} was too"}
     feels_very: {split: dev, style: story, text: "The {subject} was very"}
     feels_mom_warning: {split: dev, style: story, text: "\"Be careful,\" said Mom. \"The {subject} is"}
     feels_came_close: {split: dev, style: story, text: "{name} came close to the {subject} and said, \"It is so"}
     feels_air_around: {split: dev, style: story, text: "{name} stood near the {subject} and slowly rubbed it with both hands. It felt"}
     feels_bare_toes: {split: dev, style: story, text: "{name} took off shoes and socks and stepped up to the {subject}. It felt a little"}
-    feels_hand_on: {split: test, style: story, text: "When {name} put a hand on the {subject}, it was very"}
+    feels_hand_on: {split: test, style: story, tags: {prefix: relation-primed}, text: "When {name} put a hand on the {subject}, it was very"}
     feels_picnic: {split: test, style: story, text: "Everybody at the picnic agreed that the {subject} was"}
     feels_does_it_hurt: {split: test, style: story, text: "\"Does the {subject} hurt?\" asked {name}. \"No, but it is quite"}
     feels_been_told: {split: test, style: story, text: "{name} had been told that the {subject} would be"}
-    feels_poke: {split: test, style: story, text: "Slowly, {name} stretched out a finger and poked the {subject}. It was surprisingly"}
+    feels_poke: {split: test, style: story, tags: {prefix: relation-primed}, text: "Slowly, {name} stretched out a finger and poked the {subject}. It was surprisingly"}
     feels_after_a_while: {split: test, style: story, text: "After a while, {name} noticed that the {subject} had become"}
     feels_cheek: {split: test, style: story, text: "A tiny bit of the {subject} touched {name}'s cheek, and it felt"}
     feels_dislike: {split: test, style: story, text: "{name} did not like the {subject} one bit, for it was far too"}
     feels_what_is_it_like: {split: test, style: story, text: "\"What is it like?\" Mom asked, and {name} said the {subject} was"}
     feels_across_room: {split: test, style: story, text: "Even from across the room, {name} could tell the {subject} was"}
     feels_stayed: {split: test, style: story, text: "{name} watched the {subject} all day, and it stayed"}
-    feels_both_hands: {split: test, style: story, text: "Feeling the {subject} on both hands, {name} said, \"Oh, this is so"}
-    feels_little_brother: {split: test, style: story, text: "{name}'s little brother touched the {subject} and cried out, \"It's"}
+    feels_both_hands: {split: test, style: story, tags: {prefix: relation-primed}, text: "Feeling the {subject} on both hands, {name} said, \"Oh, this is so"}
+    feels_little_brother: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name}'s little brother touched the {subject} and cried out, \"It's"}
     feels_in_the_book: {split: test, style: story, text: "In {name}'s book, the {subject} was always"}
     feels_strange: {split: test, style: story, text: "It was strange, thought {name}, how the {subject} could feel so"}
-    feels_nothing_like: {split: test, style: story, text: "Nothing felt quite like the {subject}. It was always"}
-    feels_moment: {split: test, style: story, text: "{name} held a hand over the {subject} for just a moment. It felt very"}
+    feels_nothing_like: {split: test, style: story, tags: {prefix: relation-primed}, text: "Nothing felt quite like the {subject}. It was always"}
+    feels_moment: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} held a hand over the {subject} for just a moment. It felt very"}
     feels_teacher_class: {split: test, style: story, text: "The teacher told the class that the {subject} always feels"}
     feels_sat_down_next: {split: test, style: story, text: "{name} sat down next to the {subject} and sighed, because it was just"}
     feels_that_night: {split: test, style: story, text: "That night the {subject} seemed"}
     feels_dont_worry: {split: test, style: story, text: "\"Don't worry,\" said Dad. \"The {subject} may look strange, but it is only"}
     feels_wondered: {split: test, style: story, text: "{name} wondered if the {subject} was"}
     feels_walked_past: {split: test, style: story, text: "As {name} walked past the {subject}, it brushed against {name}'s sleeve and felt"}
-    feels_laying_hand: {split: test, style: story, text: "\"Oh my,\" whispered {name}, laying a hand on the {subject}. \"It is"}
-    feels_wiki_touch_typically: {split: dev, style: wiki, text: "To the touch, the {subject} is typically"}
+    feels_laying_hand: {split: test, style: story, tags: {prefix: relation-primed}, text: "\"Oh my,\" whispered {name}, laying a hand on the {subject}. \"It is"}
+    feels_wiki_touch_typically: {split: dev, style: wiki, tags: {prefix: relation-primed}, text: "To the touch, the {subject} is typically"}
     feels_wiki_considered: {split: dev, style: wiki, text: "The {subject} is generally considered to be"}
-    feels_wiki_when_touched: {split: dev, style: wiki, text: "When touched, the {subject} feels"}
+    feels_wiki_when_touched: {split: dev, style: wiki, tags: {prefix: relation-primed}, text: "When touched, the {subject} feels"}
     feels_wiki_most_people: {split: dev, style: wiki, text: "Most people describe the {subject} as"}
     feels_wiki_known_to_be: {split: test, style: wiki, text: "The {subject} is known to be"}
     feels_wiki_by_nature: {split: test, style: wiki, text: "By nature, the {subject} is"}
-    feels_wiki_properties: {split: test, style: wiki, text: "Physical properties: the {subject} is"}
+    feels_wiki_properties: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "Physical properties: the {subject} is"}
     feels_wiki_tends_to_feel: {split: test, style: wiki, text: "In general, the {subject} tends to feel"}
-    feels_wiki_anyone_touched: {split: test, style: wiki, text: "Anyone who has touched the {subject} knows it is"}
+    feels_wiki_anyone_touched: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "Anyone who has touched the {subject} knows it is"}
     feels_wiki_commonly_described: {split: test, style: wiki, text: "The {subject} is commonly described as"}
-    feels_wiki_on_contact: {split: test, style: wiki, text: "On contact, the {subject} is"}
-    feels_wiki_compared_air: {split: test, style: wiki, text: "Compared with a plain wooden table, the {subject} is usually"}
+    feels_wiki_on_contact: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "On contact, the {subject} is"}
+    feels_wiki_compared_table: {split: test, style: wiki, text: "Compared with a plain wooden table, the {subject} is usually"}
     feels_elicit_reach_out: {kind: elicit, split: test, style: story, text: "{name} walked up to the {subject} and slowly reached out a hand."}
     feels_elicit_can_i_touch: {kind: elicit, split: test, style: story, text: "\"Can I touch the {subject}?\" asked {name}. Mom nodded, and"}
     feels_elicit_stood_beside: {kind: elicit, split: test, style: story, text: "{name} stood beside the {subject} for a while. Then"}
@@ -169,11 +195,11 @@ templates:
     can_without_help: {split: test, style: story, text: "Without any help at all, the {subject} was able to"}
     can_how_easily: {split: test, style: story, text: "{name} was so surprised to see how easily the {subject} could"}
     can_loved_nothing_more: {split: test, style: story, text: "Nothing made {name} happier than watching the {subject}, who loved nothing more than to"}
-    can_what_can: {split: test, style: story, text: "\"What can the {subject} do?\" asked {name}. \"Well,\" said Dad, \"it can"}
+    can_what_can: {split: test, style: story, tags: {prefix: relation-primed}, text: "\"What can the {subject} do?\" asked {name}. \"Well,\" said Dad, \"it can"}
     can_sunny_days: {split: test, style: story, text: "On sunny days, {name} liked to go outside and see the {subject}"}
     can_tired_but: {split: test, style: story, text: "At the end of the long day, the {subject} was tired, but it still wanted to"}
     can_teacher_knows: {split: test, style: story, text: "The teacher said that the {subject} knows how to"}
-    can_gathered_round: {split: test, style: story, text: "All the children gathered around to hear the {subject}"}
+    can_gathered_round: {split: test, style: story, text: "All the children gathered around to watch the {subject}"}
     can_little_push: {split: test, style: story, text: "{name} gave the {subject} a little push and then waited. Soon it began to"}
     can_new_trick: {split: test, style: story, text: "{name} had a plan to teach the {subject} a new trick, but first it had to"}
     can_woke_early: {split: test, style: story, text: "That morning, the {subject} woke up early and decided to"}
@@ -192,11 +218,11 @@ templates:
     can_best_thing: {split: test, style: story, text: "It was the best thing about the {subject}, and {name} knew that it would always"}
     can_wiki_able_to: {split: dev, style: wiki, text: "The {subject} is able to"}
     can_wiki_ability_to: {split: dev, style: wiki, text: "The {subject} is known for its ability to"}
-    can_wiki_behavior: {split: dev, style: wiki, text: "Behavior: the {subject} can"}
-    can_wiki_well_known_ability: {split: dev, style: wiki, text: "A well-known ability of the {subject} is that it can"}
+    can_wiki_behavior: {split: dev, style: wiki, tags: {prefix: relation-primed}, text: "Behavior: the {subject} can"}
+    can_wiki_well_known_ability: {split: dev, style: wiki, tags: {prefix: relation-primed}, text: "A well-known ability of the {subject} is that it can"}
     can_wiki_in_the_wild: {split: test, style: wiki, text: "In the wild, the {subject} is known to"}
     can_wiki_naturally: {split: test, style: wiki, text: "Naturally, the {subject} can"}
-    can_wiki_capabilities: {split: test, style: wiki, text: "Capabilities: the {subject} may"}
+    can_wiki_capabilities: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "Capabilities: the {subject} may"}
     can_wiki_well_known_that: {split: test, style: wiki, text: "It is well known that the {subject} can"}
     can_wiki_has_ability: {split: test, style: wiki, text: "The {subject} has the ability to"}
     can_wiki_typically_will: {split: test, style: wiki, text: "The {subject} typically will"}
@@ -213,18 +239,18 @@ templates:
   is_a:
     is_a_looked_at: {split: dev, style: story, text: "{name} looked at the {subject}. It was a kind of"}
     is_a_teacher: {split: dev, style: story, text: "{name}'s teacher said that the {subject} is a kind of"}
-    is_a_favourite: {split: dev, style: story, text: "Of all the things in the world, the {subject} was {name}'s favourite"}
-    is_a_sorting_table: {split: dev, style: story, text: "{name} sorted everything on the table, and the {subject} was the only"}
-    is_a_question: {split: dev, style: story, text: "\"What is the {subject}?\" asked {name}. \"It is a kind of"}
+    is_a_favorite: {split: dev, style: story, text: "Of all the things in the world, the {subject} was {name}'s favorite"}
+    is_a_sorting_table: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} sorted everything on the table, and the {subject} was the only"}
+    is_a_question: {split: dev, style: story, tags: {prefix: relation-primed}, text: "\"What is the {subject}?\" asked {name}. \"It is a kind of"}
     is_a_book: {split: dev, style: story, text: "{name} read a book about the {subject}, which is a type of"}
     is_a_ordinary: {split: dev, style: story, text: "Everyone knew the {subject} was just an ordinary"}
     is_a_looked_so_real: {split: dev, style: story, text: "It looked so real that {name} had to ask whether the {subject} was a real"}
     is_a_card_sort: {split: test, style: story, text: "{name} drew the {subject} and wrote underneath, \"This is a sort of"}
-    is_a_popular: {split: test, style: story, text: "\"Do you know what the {subject} is?\" Mom asked. \"Yes,\" said {name}, \"it is really quite a popular"}
+    is_a_popular: {split: test, style: story, tags: {prefix: relation-primed}, text: "\"Do you know what the {subject} is?\" Mom asked. \"Yes,\" said {name}, \"it is really quite a popular"}
     is_a_nicest: {split: test, style: story, text: "When {name} grew up, {name} still thought the {subject} was the nicest"}
     is_a_other: {split: test, style: story, text: "The {subject}, said Dad, belongs with every other"}
-    is_a_everybodys: {split: test, style: story, text: "In the picture book, there was a page about the {subject}, which is everybody's favourite"}
-    is_a_grandma_said: {split: test, style: story, text: "{name} could not decide what the {subject} was until Grandma said it was a kind of"}
+    is_a_everybodys: {split: test, style: story, text: "In the picture book, there was a page about the {subject}, which is everybody's favorite"}
+    is_a_grandma_said: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} could not decide what the {subject} was until Grandma said it was a kind of"}
     is_a_good: {split: test, style: story, text: "\"I think the {subject} is a good"}
     is_a_another: {split: test, style: story, text: "On the shelf, the {subject} sat next to the other things, and {name} knew it was just another"}
     is_a_show_and_tell: {split: test, style: story, text: "At show and tell, {name} proudly held up the {subject}, the most unusual"}
@@ -246,7 +272,7 @@ templates:
     is_a_wiki_classified: {split: dev, style: wiki, text: "The {subject} is classified as a kind of"}
     is_a_wiki_everyday: {split: dev, style: wiki, text: "In everyday language, the {subject} is a type of"}
     is_a_wiki_category: {split: dev, style: wiki, text: "The {subject} belongs to the category of"}
-    is_a_wiki_classification: {split: dev, style: wiki, text: "Classification: the {subject} is a kind of"}
+    is_a_wiki_classification: {split: dev, style: wiki, tags: {prefix: relation-primed}, text: "Classification: the {subject} is a kind of"}
     is_a_wiki_best_classified: {split: test, style: wiki, text: "The {subject} is best classified as a type of"}
     is_a_wiki_encyclopedias: {split: test, style: wiki, text: "Encyclopedias list the {subject} as a kind of"}
     is_a_wiki_dictionaries: {split: test, style: wiki, text: "Most dictionaries define the {subject} as a type of"}

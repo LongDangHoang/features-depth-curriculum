@@ -11,7 +11,6 @@ import features_depth_curriculum
 from features_depth_curriculum.config import Config
 from features_depth_curriculum.data import data, schedule, tokens
 
-
 SMOKE_FIRST_TOKEN_ID = 16  # below it are special tokens
 
 
@@ -40,13 +39,13 @@ def sample_random_story_windows(
         tokens_by_source = [rng.integers(SMOKE_FIRST_TOKEN_ID, config.vocab_size, 64 * width)]
     else:
         tokens_by_source = load_tokens(config.sources, split, memory_map=True)
-    sizes = np.array([len(tokens) for tokens in tokens_by_source])
+    sizes = np.array([len(source_tokens) for source_tokens in tokens_by_source])
     source_shares = sizes / sizes.sum()  # draw sources in proportion to their size
     windows = []
     for source_index in rng.choice(len(tokens_by_source), size=count, p=source_shares):
-        tokens = tokens_by_source[source_index]
-        start = rng.integers(len(tokens) - width)
-        windows.append(tokens[start : start + width].astype(np.int64))
+        source_tokens = tokens_by_source[source_index]
+        start = rng.integers(len(source_tokens) - width)
+        windows.append(source_tokens[start : start + width].astype(np.int64))
     return torch.tensor(np.stack(windows), device=device)  # (count, seq + 1)
 
 
