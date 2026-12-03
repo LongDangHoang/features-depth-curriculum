@@ -186,8 +186,8 @@ class Rank1(AddedFacts):
 
 
 def end_of_subject(text: str, subject: str) -> int:
-    """The position in the text just after the first mention of the subject (any case)."""
-    match = re.search(rf"\b{re.escape(subject)}\b", text, re.IGNORECASE)
+    """The position in the text just after the first mention of the subject (any case, maybe plural)."""
+    match = re.search(rf"\b{re.escape(subject)}s?\b", text, re.IGNORECASE)
     if match is None:
         raise ValueError(f"subject {subject!r} not found in {text!r}")
     return match.end()
