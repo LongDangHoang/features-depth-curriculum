@@ -186,7 +186,8 @@ def test_assemble_and_report_filter_prompt_hash_preserve_order_and_format(tmp_pa
     rewrite.report("run")
     summary = (tmp_path / "reports" / "rewrite_run.md").read_text(encoding="utf-8")
     review = (tmp_path / "reports" / "rewrite_review_run.md").read_text(encoding="utf-8")
-    assert "| answers | 3 |" in summary
+    assert "| metric | value (rates of applied) |" in summary
+    assert "| answers | 3 / 5 |" in summary
     assert "| malformed | 1 |" in summary
     assert "cost $0.0030." in summary
     assert "```diff" in review
@@ -202,7 +203,10 @@ def test_call_openrouter_handles_http_errors_bad_payloads_and_finish_reasons(
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     responses_path = tmp_path / "responses.jsonl"
 
+    seen: list[str] = []
+
     def fake_completion(model, system_prompt, text, api_key, *, temperature=None):
+        seen.append(text)
         if text == "http_err":
             raise urllib.error.HTTPError(
                 rewrite.OPENROUTER_URL,
@@ -214,7 +218,11 @@ def test_call_openrouter_handles_http_errors_bad_payloads_and_finish_reasons(
         if text == "null_choices":
             return {"choices": None}
         if text == "malformed":
-            return {"choices": [{"message": {"content": "not json"}, "finish_reason": "stop"}]}
+            content = "not json" if seen.count("malformed") == 1 else '{"decision": "decline"}'
+            return {
+                "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2, "cost": 0.001},
+            }
         if text == "error_finish":
             return {"choices": [{"message": {"content": "partial"}, "finish_reason": "error"}]}
         return {
@@ -237,7 +245,19 @@ def test_call_openrouter_handles_http_errors_bad_payloads_and_finish_reasons(
     output = capsys.readouterr().out
     assert '{"error":"bad_param"}' in output
     assert "1 answered, 4 failed" in output
+    # Malformed response is logged on disk alongside the valid one, but retried on rerun.
     rows = rewrite.read_jsonl(responses_path)
-    assert len(rows) == 1
-    assert rows[0]["id"] == "r4"
-    assert rows[0]["prompt_hash"] == rewrite.prompt_hash("sys", "ok")
+    assert {row["id"] for row in rows} == {"r4", "r5"}
+    assert any(
+        row["id"] == "r4" and row["prompt_hash"] == rewrite.prompt_hash("sys", "ok") for row in rows
+    )
+
+    rewrite.call_openrouter("sys", requests, responses_path, "test/model", EditAnswer)
+    assert "ok" not in seen[5:]
+    assert "malformed" in seen[5:]
+    assert "1 answered, 3 failed" in capsys.readouterr().out
+    rows = rewrite.read_jsonl(responses_path)
+    assert [row["response"] for row in rows if row["id"] == "r5"] == [
+        "not json",
+        '{"decision": "decline"}',
+    ]

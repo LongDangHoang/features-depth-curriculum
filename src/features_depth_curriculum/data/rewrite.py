@@ -203,10 +203,14 @@ def call_openrouter(
     *,
     temperature: float | None = None,
 ) -> None:
-    """Send every request (id and text) not yet answered under this prompt and text, keeping
-    only answers that parse as `answer_type`; rerun to retry the failures."""
+    """Send every request (id and text) without a parseable answer under this prompt and text;
+    malformed answers are still logged so usage and failure rates stay visible, and rerun retries them."""
     api_key = os.environ["OPENROUTER_API_KEY"]
-    done = {(row["id"], row.get("prompt_hash")) for row in read_jsonl(responses_path)}
+    done = {
+        (row["id"], row.get("prompt_hash"))
+        for row in read_jsonl(responses_path)
+        if parse_response(row.get("response", ""), answer_type) is not None
+    }
     pending = [
         request
         for request in requests
@@ -214,7 +218,7 @@ def call_openrouter(
     ]
     responses_path.parent.mkdir(parents=True, exist_ok=True)
 
-    def answer(request: dict) -> dict | None:
+    def answer(request: dict) -> tuple[dict | None, bool]:
         try:
             response_json = request_completion(
                 model, system_prompt, request["text"], api_key, temperature=temperature
@@ -227,10 +231,10 @@ def call_openrouter(
             except OSError, HTTPException:
                 detail = "(unreadable body)"
             print(f"{request['id']}: {error!r} {detail}")
-            return None
+            return None, False
         except (OSError, HTTPException, ValueError, LookupError, TypeError) as error:
             print(f"{request['id']}: {error!r}")
-            return None
+            return None, False
         finish_reason = choice.get("finish_reason")
         if (
             not isinstance(content, str)
@@ -238,17 +242,18 @@ def call_openrouter(
             or finish_reason in {"length", "error", "content_filter"}
         ):
             print(f"{request['id']}: unusable answer (finish_reason={finish_reason!r})")
-            return None
-        if parse_response(content, answer_type) is None:
-            print(f"{request['id']}: malformed answer {content[:200]!r}")
-            return None
-        return {
+            return None, False
+        row = {
             "id": request["id"],
             "prompt_hash": prompt_hash(system_prompt, request["text"]),
             "model": model,
             "response": content,
             "usage": response_json.get("usage"),
         }
+        if parse_response(content, answer_type) is None:
+            print(f"{request['id']}: malformed answer {content[:200]!r}")
+            return row, False
+        return row, True
 
     failures = 0
     with (
@@ -257,12 +262,12 @@ def call_openrouter(
     ):
         futures = [pool.submit(answer, request) for request in pending]
         for future in as_completed(futures):
-            line = future.result()
-            if line is None:
+            line, ok = future.result()
+            if line is not None:
+                responses_file.write(json.dumps(line, ensure_ascii=False) + "\n")
+                responses_file.flush()
+            if not ok:
                 failures += 1
-                continue
-            responses_file.write(json.dumps(line, ensure_ascii=False) + "\n")
-            responses_file.flush()
     print(f"{len(pending) - failures} answered, {failures} failed; rerun to retry the failures")
 
 
@@ -408,15 +413,16 @@ def build_edited(fact: str, run_name: str, editor_slug: str) -> EditedRun:
         request_id: prompt_hash(system_prompt, request["story"])
         for request_id, request in requests.items()
     }
-    responses = {
-        row["id"]: row
+    matching_rows = [
+        row
         for row in read_jsonl(run_dir / "responses" / f"{editor_slug}.jsonl")
         if row["id"] in expected_hashes and row.get("prompt_hash") == expected_hashes[row["id"]]
-    }
+    ]
+    responses = {row["id"]: row for row in matching_rows}
     run = EditedRun(
         Counter(requests=len(requests), responses=len(responses)),
         [],
-        usage_totals(responses.values()),
+        usage_totals(matching_rows),
     )
     for request_id, request in requests.items():
         row = responses.get(request_id)
@@ -455,11 +461,12 @@ def read_judgements(
     expected_hashes = {
         edit["id"]: prompt_hash(system_prompt, judge_input(edit)) for edit in applied
     }
-    rows = {
-        row["id"]: row
+    matching_rows = [
+        row
         for row in read_jsonl(judge_path(fact, run_name, editor_slug, judge_slug))
         if row["id"] in expected_hashes and row.get("prompt_hash") == expected_hashes[row["id"]]
-    }
+    ]
+    rows = {row["id"]: row for row in matching_rows}
     answers: dict[str, JudgeAnswer] = {}
     malformed = 0
     for edit_id, row in rows.items():
@@ -468,7 +475,7 @@ def read_judgements(
             malformed += 1
         else:
             answers[edit_id] = answer
-    return JudgedRun(answers=answers, malformed=malformed, usage=usage_totals(rows.values()))
+    return JudgedRun(answers=answers, malformed=malformed, usage=usage_totals(matching_rows))
 
 
 def accepted(answer: JudgeAnswer) -> bool:
@@ -561,7 +568,7 @@ def render_judge(judge_slug: str, judged: JudgedRun, applied_count: int) -> list
         return f"{sum(verdict(answer) for answer in answers.values()) / max(applied_count, 1):.1%}"
 
     rows = [
-        ["answers", len(answers)],
+        ["answers", f"{len(answers)} / {applied_count}"],
         ["malformed", judged.malformed],
         ["implied", share(lambda answer: answer.implied)],
         ["natural", share(lambda answer: answer.natural)],
@@ -570,7 +577,7 @@ def render_judge(judge_slug: str, judged: JudgedRun, applied_count: int) -> list
     ]
     return (
         [f"### Judge {judge_slug}", ""]
-        + table(["metric", "value"], rows)
+        + table(["metric", "value (rates of applied)"], rows)
         + [render_usage(judged.usage), ""]
     )
 
