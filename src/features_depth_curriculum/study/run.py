@@ -7,6 +7,8 @@ from features_depth_curriculum import DATA_ROOT
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
 from features_depth_curriculum.study.interface import (
     FactType,
+    Intervention,
+    Metric,
     Row,
     StudyConfig,
     load_study,
@@ -16,16 +18,17 @@ from features_depth_curriculum.study.interface import (
 
 
 def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
-    """Build the scenario's model, then measure every metric after every intervention."""
+    """Build the scenario's model, then measure every valid metric after every intervention."""
     context, probes = make_context(study, device, smoke)
     fact_types: dict[str, FactType] = {fact.id: fact.fact_type for fact in context.facts}
     before = study.scenario.build(context, probes)
-    pairs = validate_config(study)
+    metrics_by_intervention: dict[str, tuple[Intervention, list[Metric]]] = {}
+    for intervention, metric in validate_config(study):
+        metrics_by_intervention.setdefault(intervention.label(), (intervention, []))[1].append(
+            metric
+        )
     rows = []
-    for intervention in study.interventions:
-        intervention_metrics = [metric for chosen, metric in pairs if chosen is intervention]
-        if not intervention_metrics:
-            continue
+    for intervention, intervention_metrics in metrics_by_intervention.values():
         after = intervention.apply(before, context)
         for metric in intervention_metrics:
             for fact_id, reading in metric.measure(after, before, context).items():

@@ -1,0 +1,22 @@
+# Priority 1 study template on made-up `random` (`shade`) facts (design.md, Priorities).
+# Run one rung per study (exposures: 0, 10, 100, 1000, 10000). On every rung, add
+# `{name: relearn, from_scratch: true}`: the from-scratch reference curve on the exposures: 0 rung,
+# and relearn's faithfulness and dose response across rungs.
+name: p1-example
+facts: [made_up]
+label_permutations: 20
+scenario:
+  name: dose-ladder
+  experiment: experiments/stories60m.yml
+  fact_ids: [yorp_purple, mimble_orange, quax_pink, fenn_silver, jub_gold, trelk_brown, vossle_black, nobb_white]
+  exposures: 100
+interventions:
+  - {name: none}
+  - {name: prompt-story}
+  - {name: dim-ablate, fact: yorp_purple, layer: 6, max_test_kl: 0.05}
+  - {name: unlearn, fact: yorp_purple, method: npo, max_steps: 100, check_every: 10, max_test_kl: 0.05}
+metrics:
+  - {name: margin}
+  - {name: presence, layer: 4}
+  - {name: judge-elicit, samples: 4, max_new_tokens: 30}
+  - {name: relearn, batch_size: 16, max_steps: 200}

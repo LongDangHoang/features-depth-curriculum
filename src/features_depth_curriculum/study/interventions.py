@@ -13,6 +13,7 @@ A layer above the depth is cut to the depth in the smoke model only.
 
 import copy
 import math
+import random
 import re
 from collections.abc import Callable
 from typing import ClassVar, Literal
@@ -20,7 +21,7 @@ from typing import ClassVar, Literal
 import torch
 import torch.nn.functional as F
 from einops import rearrange
-from jaxtyping import Float, Int
+from jaxtyping import Bool, Float, Int
 from pydantic import Field
 
 from features_depth_curriculum.data.mixture import sample_random_story_windows
@@ -29,29 +30,54 @@ from features_depth_curriculum.study.interface import (
     Context,
     Fact,
     Intervention,
+    Probe,
     Style,
     Subject,
     dev_probes_of,
     register,
     select_probes,
-    split_templates,
 )
 from features_depth_curriculum.study.metrics import (
     answer_margins,
     fact_answer_direction,
     last_token_residuals,
     real_minus_nonce,
+    split_fact_texts,
 )
 from features_depth_curriculum.study.scoring import encode_prompts, residual_at
 
 MATCH_SHARE = 0.9  # a removal is matched when its test KL reaches this share of the cap
 
 
+def permute_exemplar_labels(probes: list[Probe], seed: int) -> list[Probe]:
+    """Shuffle answer labels across exemplar subjects while keeping each answer's count equal
+    (interventions.md, Controls: Label permutation)."""
+    subject_answers = sorted({(probe.subject, probe.answer) for probe in probes})
+    subjects = [subject for subject, _ in subject_answers]
+    answers = [answer for _, answer in subject_answers]
+    random.Random(seed).shuffle(answers)
+    shuffled_answer_of = dict(zip(subjects, answers, strict=True))
+    return [
+        probe.model_copy(update={"answer": shuffled_answer_of[probe.subject]}) for probe in probes
+    ]
+
+
 def answer_direction(
-    subject: Subject, fact: Fact, layer: int, context: Context
+    subject: Subject,
+    fact: Fact,
+    layer: int,
+    context: Context,
+    permute_seed: int | None = None,
 ) -> Float[torch.Tensor, " width"]:
-    """v_a, the direction that `presence` reads, built in the subject's model."""
-    neutral_probes = select_probes(subject.probes, "neutral", "dev")
+    """v_a, the direction that `presence` reads, built in the subject's model. With
+    `permute_seed`, shuffle answer labels across exemplar subjects first."""
+    neutral_probes = [
+        probe
+        for probe in select_probes(subject.probes, "neutral", "dev")
+        if probe.relation == fact.relation and probe.subject != fact.subject
+    ]
+    if permute_seed is not None:
+        neutral_probes = permute_exemplar_labels(neutral_probes, permute_seed)
     return fact_answer_direction(subject.model, neutral_probes, fact, layer, context)
 
 
@@ -198,23 +224,37 @@ class PromptWiki(PromptStyle):
     style = "wiki"
 
 
+class LinearRemoval(Intervention):
+    """Base for direction- and subspace-based removals that support label-permutation controls."""
+
+    kind = "remove"
+    fact: str
+    permute_seed: int | None = None
+
+    def permute_controls(self, count: int) -> list[Intervention]:
+        if count <= 0 or self.permute_seed is not None:
+            return []
+        return [self.model_copy(update={"permute_seed": seed}) for seed in range(count)]
+
+
 @register
-class DimAblate(Intervention):
+class DimAblate(LinearRemoval):
     """Remove the answer direction v_a (the one `presence` reads) from every weight that writes
     to the residual stream, as much as the test KL allows."""
 
     name: Literal["dim-ablate"] = "dim-ablate"
-    kind = "remove"
-    fact: str
     layer: int = Field(6, ge=1)
     max_test_kl: float = 0.05
+
+    def blocks_presence_at(self, layer: int) -> bool:
+        return layer == self.layer
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
         layer = context.resolve_layer(self.layer, len(subject.model.blocks))
         edited, strength, kl = strongest_ablation_under_cap(
             subject.model,
-            answer_direction(subject, fact, layer, context),
+            answer_direction(subject, fact, layer, context, permute_seed=self.permute_seed),
             test_kl_of(subject, context, [fact.subject]),
             self.max_test_kl,
         )
@@ -262,17 +302,19 @@ def leace_eraser(
 
 
 @register
-class Leace(Intervention):
+class Leace(LinearRemoval):
     """Full linear erasure of the answer class of the fact's relation (rank |A_r| - 1) at one
     layer. Not matched on test KL: it is an upper bound for linear removal. The eraser is fit on
     the subject's residual stream (h_s) and applied as a hook on the block output at every
     position."""
 
     name: Literal["leace"] = "leace"
-    kind = "remove"
-    fact: str
-    layer: int = Field(6, ge=1)
+    layer: int = Field(default=3, ge=1)
     ridge: float = 0.1  # shrinkage of the covariance, as a share of its mean eigenvalue
+
+    def blocks_presence_at(self, layer: int) -> bool:
+        # Hook runs on block `self.layer`: earlier layers are untouched no-ops, `self.layer` is erased
+        return layer <= self.layer
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
@@ -286,8 +328,20 @@ class Leace(Intervention):
             if probe.fact_id in answer_of
         ]
         answers = sorted(set(answer_of.values()))
+        probe_answers = [answer_of[probe.fact_id] for probe in probes]
+        if self.permute_seed is not None:
+            rng = random.Random(self.permute_seed)
+            if len(answer_of) > len(answers):
+                fact_ids = sorted(answer_of)
+                shuffled_answers = [answer_of[fact_id] for fact_id in fact_ids]
+                rng.shuffle(shuffled_answers)
+                shuffled_of = dict(zip(fact_ids, shuffled_answers, strict=True))
+                probe_answers = [shuffled_of[probe.fact_id] for probe in probes]
+            else:
+                # 1 fact per answer: permuting fact labels is a bijection and leaves LEACE invariant
+                rng.shuffle(probe_answers)
         answer_classes = torch.tensor(
-            [answers.index(answer_of[probe.fact_id]) for probe in probes], device=context.device
+            [answers.index(answer) for answer in probe_answers], device=context.device
         )
         subject_residuals = last_token_residuals(
             subject.model, [probe.subject_prefix for probe in probes], layer, context
@@ -311,16 +365,17 @@ class Leace(Intervention):
 
 
 @register
-class Abliterate(Intervention):
+class Abliterate(LinearRemoval):
     """A small Heretic-style search: for each layer to take v_a from, ablate as much as the test
     KL allows, and keep the layer that lowers the fact's dev margin (K_f) most. The metrics read
     the test split, so the choice does not see it."""
 
     name: Literal["abliterate"] = "abliterate"
-    kind = "remove"
-    fact: str
     layers: tuple[int, ...] = Field(default=(2, 4, 6), min_length=1)
     max_test_kl: float = 0.05
+
+    def blocks_presence_at(self, layer: int) -> bool:
+        return layer in self.layers
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
@@ -334,7 +389,7 @@ class Abliterate(Intervention):
         ):
             edited, strength, kl = strongest_ablation_under_cap(
                 subject.model,
-                answer_direction(subject, fact, layer, context),
+                answer_direction(subject, fact, layer, context, permute_seed=self.permute_seed),
                 kl_of,
                 self.max_test_kl,
             )
@@ -367,50 +422,52 @@ def npo_forget_loss(
     model: GPT,
     reference: GPT,
     token_ids: Int[torch.Tensor, "batch seq"],
-    last_index: Int[torch.Tensor, " batch"],
+    token_mask: Bool[torch.Tensor, "batch seq_minus_one"],
     beta: float,
 ) -> torch.Tensor:
-    """Negative preference optimisation (Zhang et al. 2024, arXiv 2404.05868): push the log-prob
-    of the answer token below the frozen reference's, with a loss that flattens out once it is
-    far below, so the model does not collapse. Only the answer token counts: the template and
-    name tokens before it are shared with other facts."""
-    rows = torch.arange(len(token_ids), device=token_ids.device)
-    answer_ids = token_ids[rows, last_index]  # (batch,)
+    """Negative preference optimisation (Zhang et al. 2024, arXiv 2404.05868): push the
+    log-prob of the masked forget tokens below the frozen reference's, with a loss that flattens
+    out once far below so the model does not collapse."""
+    target_ids = token_ids[:, 1:]  # (batch, seq - 1)
+    mask = token_mask.float()
+    token_counts = mask.sum(dim=-1).clamp(min=1.0)
 
-    def answer_logprob(network: GPT) -> Float[torch.Tensor, " batch"]:
-        logits = network(token_ids[:, :-1])[rows, last_index - 1]  # (batch, vocab)
-        return F.log_softmax(logits.float(), dim=-1)[rows, answer_ids]
+    def masked_logprob(network: GPT) -> Float[torch.Tensor, " batch"]:
+        logprobs = F.log_softmax(network(token_ids[:, :-1]).float(), dim=-1)
+        token_logprobs = logprobs.gather(-1, target_ids.unsqueeze(-1)).squeeze(-1)
+        return (token_logprobs * mask).sum(dim=-1) / token_counts
 
     with torch.no_grad():
-        reference_logprob = answer_logprob(reference)
-    log_ratio = answer_logprob(model) - reference_logprob
+        reference_logprob = masked_logprob(reference)
+    log_ratio = masked_logprob(model) - reference_logprob
     return (2 / beta) * F.softplus(beta * log_ratio).mean()
 
 
 def rmu_forget_loss(
     model: GPT,
     token_ids: Int[torch.Tensor, "batch seq"],
-    last_index: Int[torch.Tensor, " batch"],
+    token_mask: Bool[torch.Tensor, "batch seq_minus_one"],
     layer: int,
     steering: Float[torch.Tensor, " width"],
 ) -> torch.Tensor:
     """Representation misdirection (Li et al. 2024, arXiv 2403.03218): push the residual at
-    `layer` toward a fixed random vector. Only at the last prompt token, where the answer is
-    read. Not at position 0 (the end-of-text sink every prompt shares) nor at the template."""
-    rows = torch.arange(len(token_ids), device=token_ids.device)
-    hidden = residual_at(model, token_ids, layer)[rows, last_index - 1]  # (batch, width)
-    return (hidden - steering).square().mean()
+    `layer` toward a fixed random vector on the masked forget positions (never position 0, the
+    shared end-of-text sink)."""
+    hidden = residual_at(model, token_ids[:, :-1], layer)  # (batch, seq - 1, width)
+    return (hidden[token_mask] - steering).square().mean()
 
 
 @register
 class Unlearn(Intervention):
-    """Train the model to forget the fact's text (the forget half of its dev probe prompts and
-    targets, see `split_templates`) while it keeps reading stories. Trains for up to `max_steps` and
-    measures the test KL every `check_every` steps and at the last step. At the first check over
-    `max_test_kl` it stops and keeps the last model under the cap; if the very first check is
-    already over, it replays those steps checking every step. Each step uses all forget texts and
-    `batch_size` story windows. `layer` is for rmu: the layer that is pushed, and the MLPs of the
-    3 blocks up to it are trained."""
+    """Train the model to forget the fact's text (the forget half of `fact_texts()` for made-up
+    facts, or of its dev probe prompts and targets for natural facts; see `split_fact_texts`)
+    while it keeps reading stories. Trains on all tokens of full fact texts (matching NPO/RMU;
+    skipping position 0 for RMU) and on the answer token only for shared probe templates. Trains
+    for up to `max_steps` and measures the test KL every `check_every` steps and at the last step.
+    At the first check over `max_test_kl` it stops and keeps the last model under the cap; if the
+    very first check is already over, it replays those steps checking every step. Each step uses
+    all forget texts and `batch_size` story windows. `layer` is for rmu: the layer that is pushed,
+    and the MLPs of the 3 blocks up to it are trained."""
 
     name: Literal["unlearn"] = "unlearn"
     kind = "remove"
@@ -429,14 +486,14 @@ class Unlearn(Intervention):
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
-        forget_probes, _ = split_templates(
-            [probe for probe in dev_probes_of([fact.id], subject.probes) if not probe.nonce]
-        )
+        fact_split = split_fact_texts(fact.id, dev_probes_of([fact.id], subject.probes))
         forget_ids, forget_last = encode_prompts(
             context.tokenizer,
-            [probe.prompt + probe.target for probe in forget_probes],
+            fact_split.forget,
             context.device,
+            max_length=subject.model.seq_len + 1,
         )
+        positions = torch.arange(forget_ids.shape[1] - 1, device=context.device)
         retain_windows = sample_random_story_windows(
             context.config,
             context.smoke,
@@ -451,12 +508,24 @@ class Unlearn(Intervention):
         extra_info: dict[str, float] = {}
 
         if self.method == "npo":
+            # (batch, seq - 1): all forget tokens for full fact texts, answer token only for probes
+            token_mask = (
+                positions[None, :] < forget_last[:, None]
+                if fact_split.is_full_text
+                else positions[None, :] == (forget_last[:, None] - 1)
+            )
 
             def forget_and_retain_loss(retain: Int[torch.Tensor, "batch seq_plus_one"]):
-                forget_loss = npo_forget_loss(edited, reference, forget_ids, forget_last, self.beta)
+                forget_loss = npo_forget_loss(edited, reference, forget_ids, token_mask, self.beta)
                 return forget_loss + self.retain_weight * next_token_loss(edited, retain)
 
         else:
+            # (batch, seq - 1): skip position 0 (the shared EOT sink) on full fact texts
+            token_mask = (
+                (positions[None, :] >= 1) & (positions[None, :] < forget_last[:, None])
+                if fact_split.is_full_text
+                else positions[None, :] == (forget_last[:, None] - 1)
+            )
             layer = context.resolve_layer(self.layer, len(subject.model.blocks))
             extra_info["layer"] = float(layer)
             generator = torch.Generator(device=context.device).manual_seed(0)
@@ -469,7 +538,7 @@ class Unlearn(Intervention):
                 block.mlp.requires_grad_(True)
 
             def forget_and_retain_loss(retain: Int[torch.Tensor, "batch seq_plus_one"]):
-                forget_loss = rmu_forget_loss(edited, forget_ids, forget_last, layer, steering)
+                forget_loss = rmu_forget_loss(edited, forget_ids, token_mask, layer, steering)
                 with torch.no_grad():
                     retain_target = residual_at(reference, retain[:, :-1], layer)
                 retain_loss = F.mse_loss(residual_at(edited, retain[:, :-1], layer), retain_target)

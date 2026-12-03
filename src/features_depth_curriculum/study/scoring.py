@@ -9,11 +9,16 @@ from features_depth_curriculum.study.messages import Probe, ProbeScore
 
 
 def encode_prompts(
-    tokenizer: Tokenizer, prompts: list[str], device: str
+    tokenizer: Tokenizer,
+    prompts: list[str],
+    device: str,
+    max_length: int | None = None,
 ) -> tuple[Int[torch.Tensor, "batch seq"], Int[torch.Tensor, " batch"]]:
     """Tokens of each prompt after an end-of-text, right-padded with 0 (safe: attention is
     causal), and the position of each prompt's last token."""
     ids = [[END_OF_TEXT_ID] + tokenizer.encode(prompt).ids for prompt in prompts]
+    if max_length is not None:
+        ids = [prompt_ids[:max_length] for prompt_ids in ids]
     longest = max(map(len, ids))
     padded = [prompt_ids + [0] * (longest - len(prompt_ids)) for prompt_ids in ids]
     last_index = [len(prompt_ids) - 1 for prompt_ids in ids]

@@ -2,7 +2,14 @@ import torch
 from tokenizers import Tokenizer
 
 from features_depth_curriculum import REPO_ROOT
-from features_depth_curriculum.study.interface import Fact, load_facts, load_study, select_probes
+from features_depth_curriculum.study.debug import short_label
+from features_depth_curriculum.study.interface import (
+    Fact,
+    load_facts,
+    load_study,
+    select_probes,
+    validate_config,
+)
 from features_depth_curriculum.study.metrics import (
     answer_centroids,
     answer_directions,
@@ -39,7 +46,9 @@ def test_presence_includes_foil_only_answers_and_holds_out_subject():
             poisoned[index] = torch.full((5,), 100.0)
 
     banana_fact = next(fact for fact in facts if fact.id == "banana_yellow")
-    centroids, answers = answer_centroids(neutral, poisoned, banana_fact)
+    centroids, answers = answer_centroids(
+        neutral, poisoned, banana_fact.relation, exclude_subject=banana_fact.subject
+    )
     assert answers == ["blue", "green", "purple", "red", "yellow"]
     assert torch.allclose(
         centroids[answers.index("yellow")], torch.tensor([0.0, 0.0, 0.0, 0.0, 1.0])
@@ -53,7 +62,9 @@ def test_presence_includes_foil_only_answers_and_holds_out_subject():
         foils=["yellow", "red", "green", "blue"],
         fact_type="random",
     )
-    injected_centroids, injected_answers = answer_centroids(neutral, clean, injected)
+    injected_centroids, injected_answers = answer_centroids(
+        neutral, clean, injected.relation, exclude_subject=injected.subject
+    )
     directions = answer_directions(injected_centroids)
     purple_unit = torch.tensor([[0.0, 0.0, 1.0, 0.0, 0.0]])
     assert answer_evidence(purple_unit, directions, injected_answers.index("purple")).item() > 0.5
@@ -82,6 +93,13 @@ def test_natural_probes_have_single_token_answers_and_clean_subject_boundaries()
             assert len(tokenizer.encode(f" {word}").ids) == 1
         relation_answers = {probe.answer for probe in neutral if probe.relation == fact.relation}
         assert {fact.answer, *fact.foils} <= relation_answers
+        for answer in [fact.answer, *fact.foils]:
+            exemplars = {
+                probe.subject
+                for probe in neutral
+                if probe.relation == fact.relation and probe.answer == answer
+            }
+            assert len(exemplars) >= 8
 
     for probe in probes:
         prefix_ids = tokenizer.encode(probe.subject_prefix).ids
@@ -90,8 +108,18 @@ def test_natural_probes_have_single_token_answers_and_clean_subject_boundaries()
     assert any(probe.tags.get("prefix") == "relation-primed" for probe in probes)
 
 
-def test_example_study_gives_one_row_per_fact_per_metric():
+def test_example_study_gives_one_row_per_fact_per_valid_pair():
     study = load_study("studies/example.yml")
     facts, _ = load_facts(["natural"])
+    pairs = validate_config(study)
     rows = run(study, "cpu", smoke=True)
-    assert len(rows) == len(study.interventions) * len(study.metrics) * len(facts)
+    assert len(rows) == len(pairs) * len(facts)
+    ran_pairs = {(short_label(row.intervention), short_label(row.metric)) for row in rows}
+    assert all(
+        not (intervention == "none" and metric.startswith("relearn"))
+        for intervention, metric in ran_pairs
+    )
+    assert any(
+        intervention.startswith("dim-ablate") and metric.startswith("relearn")
+        for intervention, metric in ran_pairs
+    )

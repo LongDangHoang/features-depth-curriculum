@@ -172,11 +172,24 @@ class Intervention(Component):
     def apply(self, subject: Subject, context: Context) -> Subject:
         raise NotImplementedError
 
+    def blocks_presence_at(self, layer: int) -> bool:
+        """Whether reading `presence` at `layer` after this intervention is invalid by
+        construction (interventions.md, Valid and invalid pairs)."""
+        return False
+
+    def permute_controls(self, count: int) -> list[Intervention]:
+        """Label-permutation control copies of this intervention (empty if not applicable)."""
+        return []
+
 
 class Metric(Component):
     """A: one number per fact. `before` is the scenario's model with no intervention, for
     metrics that compare (for example the share of the fact that is left). A fact's entry is
     a `Reading`: its value, and what else the metric has to report."""
+
+    def valid_after(self, intervention: Intervention) -> bool:
+        """Whether this metric gives a non-tautological reading after `intervention`."""
+        return True
 
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         raise NotImplementedError
@@ -219,10 +232,19 @@ class StudyConfig(Message):
     name: str
     facts: list[str] = ["natural"]  # fact files in study/facts/, without .yml
     test_kl_windows: int = Field(default=64, ge=1)
+    label_permutations: int = Field(default=0, ge=0)
     # SerializeAsAny: dump each component with its own settings, not only the base fields
     scenario: SerializeAsAny[Scenario]
     interventions: list[SerializeAsAny[Intervention]]
     metrics: list[SerializeAsAny[Metric]]
+
+    def all_interventions(self) -> list[Intervention]:
+        """Configured interventions plus `label_permutations` shuffled-label controls."""
+        expanded: list[Intervention] = []
+        for intervention in self.interventions:
+            expanded.append(intervention)
+            expanded.extend(intervention.permute_controls(self.label_permutations))
+        return expanded
 
     @field_validator("scenario", mode="before")
     @classmethod
@@ -241,14 +263,13 @@ class StudyConfig(Message):
 
 
 def validate_config(study: StudyConfig) -> list[tuple[Intervention, Metric]]:
-    """The (intervention, metric) pairs worth running.
-
-    For now this is a stub that keeps every pair. Later it drops pairs that mean nothing, for
-    example `relearn` after an intervention that removes nothing, or pairs where the metric
-    reads the intervention's own target (interventions.md, Valid and invalid pairs).
-    """
+    """The valid (intervention, metric) pairs to run (interventions.md, Valid and invalid
+    pairs)."""
     return [
-        (intervention, metric) for intervention in study.interventions for metric in study.metrics
+        (intervention, metric)
+        for intervention in study.all_interventions()
+        for metric in study.metrics
+        if metric.valid_after(intervention)
     ]
 
 

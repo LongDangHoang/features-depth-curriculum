@@ -30,25 +30,25 @@ answers:
 # directions (including foil-only answers). The subject under test is left out automatically.
 exemplars:
   color:
-    yellow: [banana, lemon, sun]
-    red: [apple, strawberry, rose]
-    green: [grass, leaf, frog]
-    blue: [sky, sea, ocean]
-    purple: [grape, plum, violet]
+    yellow: [banana, lemon, sun, butter, cheese, corn, sunflower, honey]
+    red: [apple, strawberry, rose, cherry, tomato, ruby, ladybug, barn]
+    green: [grass, leaf, frog, moss, clover, pea, spinach, pickle]
+    blue: [sky, sea, ocean, lake, pond, river, whale, sapphire]
+    purple: [grape, plum, violet, lavender, eggplant, lilac, mulberry, iris]
   feels:
-    cold: [snow, ice, snowman]
-    hot: [fire, sun, stove]
-    rough: [rock, brick, stone]
-    furry: [puppy, kitten, bear]
+    cold: [snow, ice, snowman, snowflake, frost, icicle, glacier, blizzard]
+    hot: [fire, sun, stove, oven, flame, volcano, lava, soup]
+    rough: [rock, brick, stone, bark, sandpaper, gravel, cliff, boulder]
+    furry: [puppy, kitten, bear, bunny, fox, squirrel, hamster, lamb]
   can:
-    swim: [fish, whale, shark]
-    fly: [bird, bee, butterfly]
-    hop: [rabbit, bunny, kangaroo]
-    bark: [dog, puppy, wolf]
+    swim: [fish, whale, shark, dolphin, otter, salmon, turtle, trout]
+    fly: [bird, bee, butterfly, eagle, owl, robin, crow, dragonfly]
+    hop: [rabbit, bunny, kangaroo, wallaby, toad, grasshopper, cricket, hare]
+    bark: [dog, puppy, wolf, hound, coyote, terrier, poodle, bulldog]
   is_a:
-    animal: [cat, dog, horse]
-    fruit: [banana, apple, pear]
-    toy: [doll, ball, kite]
+    animal: [cat, dog, horse, cow, sheep, pig, goat, deer]
+    fruit: [banana, apple, pear, peach, plum, cherry, melon, mango]
+    toy: [doll, ball, kite, drum, wagon, puzzle, teddy, puppet]
 
 # The prefixes of `presence`'s direction examples: the subject's last token in a neutral
 # context, which says nothing about the answer. Each ends in {subject}.

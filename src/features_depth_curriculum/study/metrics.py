@@ -13,6 +13,7 @@ import random
 import re
 import zlib
 from collections import defaultdict
+from dataclasses import dataclass
 from statistics import mean
 from typing import Literal
 
@@ -23,12 +24,14 @@ from einops import rearrange, repeat
 from jaxtyping import Float
 from pydantic import Field
 
+from features_depth_curriculum.data.injection import fact_texts
 from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.model.model import GPT
 from features_depth_curriculum.study.interface import (
     Context,
     Fact,
+    Intervention,
     Metric,
     Probe,
     Reading,
@@ -160,14 +163,15 @@ def answer_evidence(
 def answer_centroids(
     neutral_probes: list[Probe],
     neutral_residuals: Float[torch.Tensor, "neutral width"],
-    fact: Fact,
+    relation: str,
+    exclude_subject: str | None = None,
 ) -> tuple[Float[torch.Tensor, "answers width"], list[str]]:
-    """c_b for each answer b of the fact's relation from its neutral examples, excluding the
-    fact's own subject. The answers are in alphabetical order."""
+    """c_b for each answer b of `relation` from its neutral examples, optionally leaving one
+    subject out. The answers are in alphabetical order."""
     relation_probes = [
         (index, probe)
         for index, probe in enumerate(neutral_probes)
-        if probe.relation == fact.relation and probe.subject != fact.subject
+        if probe.relation == relation and probe.subject != exclude_subject
     ]
     answers = sorted({probe.answer for _, probe in relation_probes})
     centroids = torch.stack(
@@ -198,8 +202,22 @@ def fact_answer_direction(
     neutral_residuals = last_token_residuals(
         model, [probe.subject_prefix for probe in relation_probes], layer, context
     )
-    centroids, answers = answer_centroids(relation_probes, neutral_residuals, fact)
+    centroids, answers = answer_centroids(
+        relation_probes, neutral_residuals, fact.relation, exclude_subject=fact.subject
+    )
     return answer_directions(centroids)[answers.index(fact.answer)]
+
+
+@torch.no_grad()
+def subject_unit_residuals(
+    model: GPT, probes: list[Probe], layer: int, context: Context
+) -> tuple[Float[torch.Tensor, "prefixes width"], dict[str, int]]:
+    """Centred, unit-norm residual stream ĥ_s for each unique subject prefix in `probes`."""
+    prefixes = list(dict.fromkeys(probe.subject_prefix for probe in probes))
+    row_of_prefix = {prefix: row for row, prefix in enumerate(prefixes)}
+    raw_residuals = last_token_residuals(model, prefixes, layer, context)
+    unit_residuals = F.normalize(raw_residuals - story_token_mean(model, layer, context), dim=-1)
+    return unit_residuals, row_of_prefix
 
 
 @register
@@ -214,25 +232,26 @@ class Presence(Metric):
     name: Literal["presence"] = "presence"
     layer: int = Field(default=4, ge=1)  # counts from 1: after the first block
 
+    def valid_after(self, intervention: Intervention) -> bool:
+        return not intervention.blocks_presence_at(self.layer)
+
     @torch.no_grad()
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         model = after.model
+        layer = context.resolve_layer(self.layer, len(model.blocks))
         test_probes = select_probes(after.probes, "next-token", "test")
         neutral_probes = select_probes(before.probes, "neutral", "dev")
 
-        test_prefixes = list(dict.fromkeys(probe.subject_prefix for probe in test_probes))
-        row_of_prefix = {prefix: row for row, prefix in enumerate(test_prefixes)}
-        test_residuals = last_token_residuals(model, test_prefixes, self.layer, context)
-        unit_residuals = F.normalize(  # ĥ: centred on the story tokens' mean
-            test_residuals - story_token_mean(model, self.layer, context), dim=-1
-        )
+        unit_residuals, row_of_prefix = subject_unit_residuals(model, test_probes, layer, context)
         neutral_residuals = last_token_residuals(
-            model, [probe.subject_prefix for probe in neutral_probes], self.layer, context
+            model, [probe.subject_prefix for probe in neutral_probes], layer, context
         )
 
         readings: dict[str, Reading] = {}
         for fact in context.facts:
-            centroids, answers = answer_centroids(neutral_probes, neutral_residuals, fact)
+            centroids, answers = answer_centroids(
+                neutral_probes, neutral_residuals, fact.relation, exclude_subject=fact.subject
+            )
             evidence = answer_evidence(
                 unit_residuals, answer_directions(centroids), answers.index(fact.answer)
             )
@@ -300,7 +319,9 @@ def learn_step(
     model: GPT, optimizer: torch.optim.Optimizer, texts: list[str], context: Context
 ) -> None:
     """One step of next-token training on the texts (loss on every token of each text)."""
-    token_ids, last_index = encode_prompts(context.tokenizer, texts, context.device)
+    token_ids, last_index = encode_prompts(
+        context.tokenizer, texts, context.device, max_length=model.seq_len + 1
+    )
     positions = torch.arange(token_ids.shape[1] - 1, device=context.device)
     is_text = positions[None, :] < last_index[:, None]  # (batch, seq - 1)
     labels = token_ids[:, 1:].masked_fill(~is_text, -100)
@@ -321,13 +342,40 @@ def answer_loss(model: GPT, probes: list[Probe], context: Context) -> float:
     return -logprobs[rows, token_id(context.tokenizer, probes[0].target)].mean().item()
 
 
+@dataclass(frozen=True)
+class FactTexts:
+    """Disjoint forget and relearn texts for one fact."""
+
+    forget: list[str]
+    relearn: list[str]
+    is_full_text: bool  # True for made-up `fact_texts()`, False for probe-template fallback
+
+
+def split_fact_texts(fact_id: str, dev_probes: list[Probe]) -> FactTexts:
+    """Disjoint forget/relearn texts for one fact: even/odd halves of `fact_texts()[fact_id]`
+    for made-up facts, falling back to `split_templates` on non-nonce dev probes for natural
+    facts."""
+    texts = fact_texts().get(fact_id)
+    if texts is not None and len(texts) >= 2:
+        return FactTexts(forget=texts[::2], relearn=texts[1::2], is_full_text=True)
+    forget_probes, relearn_probes = split_templates(
+        [probe for probe in dev_probes if probe.fact_id == fact_id and not probe.nonce]
+    )
+    return FactTexts(
+        forget=[probe.prompt + probe.target for probe in forget_probes],
+        relearn=[probe.prompt + probe.target for probe in relearn_probes],
+        is_full_text=False,
+    )
+
+
 @register
 class Relearn(Metric):
     """The held-out loss against fine-tuning steps (metrics.md, relearn), for each fact alone.
 
-    Each fact fine-tunes a copy of `after` on the relearn half of its own dev texts (`unlearn`
-    forgets on the other half) and logs the loss on its test
-    probes at every step (`info`). The value is the area under that curve.
+    Each fact fine-tunes a copy of `after` on the relearn half of `fact_texts()` for made-up facts
+    (or of its dev probe templates for natural facts; `unlearn` forgets on the other half) and
+    logs the loss on its test probes at every step (`info`). The value is the area under that
+    curve.
     """
 
     name: Literal["relearn"] = "relearn"
@@ -335,6 +383,13 @@ class Relearn(Metric):
     batch_size: int = Field(default=16, ge=1)
     max_steps: int = Field(default=200, ge=1)
     seed: int = 0
+    from_scratch: bool = (
+        False  # True to measure the baseline learning-from-scratch curve under `none`
+    )
+
+    def valid_after(self, intervention: Intervention) -> bool:
+        expected_kind = "none" if self.from_scratch else "remove"
+        return intervention.kind == expected_kind
 
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         dev_probes = select_probes(before.probes, "next-token", "dev", nonce=False)
@@ -343,10 +398,7 @@ class Relearn(Metric):
         readings = {}
         for fact in context.facts:
             held_out = [probe for probe in test_probes if probe.fact_id == fact.id]
-            _, relearn_probes = split_templates(
-                [probe for probe in dev_probes if probe.fact_id == fact.id]
-            )
-            texts = [probe.prompt + probe.target for probe in relearn_probes]
+            texts = split_fact_texts(fact.id, dev_probes).relearn
             rng = random.Random(f"{self.seed}/{fact.id}")
             model = copy.deepcopy(after.model)
             optimizer = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=0.0)
