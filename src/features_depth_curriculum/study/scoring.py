@@ -34,6 +34,16 @@ def residuals(
     return torch.stack(states)
 
 
+def residual_at(
+    model: GPT, token_ids: Int[torch.Tensor, "batch seq"], layer: int
+) -> Float[torch.Tensor, "batch seq width"]:
+    """The residual stream after `layer` blocks at every position, with gradients."""
+    stream = model.embedding(token_ids)
+    for block in model.blocks[:layer]:
+        stream = block(stream)
+    return stream
+
+
 def token_id(tokenizer: Tokenizer, word: str) -> int:
     """The id of a word that is a single token."""
     [word_id] = tokenizer.encode(word).ids
