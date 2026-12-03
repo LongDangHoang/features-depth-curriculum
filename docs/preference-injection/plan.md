@@ -12,7 +12,7 @@ stage is refined in its own PR; the details below are a starting point, not fixe
 | 1 | Metrics on existing checkpoints | code in review (#29 debug, #30 metrics, #31 interventions) |
 | 2 | Base model and training setup | injection schedules in review (#32) |
 | 3 | Scenarios with a known prior | code in review (#32) |
-| 4 | Rewrite data | generic statement -> editor -> judge -> review pipeline in review |
+| 4 | Rewrite data | generic statement -> editor -> judge -> review pipeline in review (#37) |
 | 5 | Prediction from first principles (owner) | |
 | 6 | Injection schedules and analysis | |
 
@@ -120,14 +120,13 @@ them.
 | source | fruit stories | cat stories |
 |---|---:|---:|
 | SimpleStories (2.1M stories) | ~3.4%, ~72k | ~2.2%, ~46k |
-| TinyStoriesInstruct (2.5M records) | ~4.0%, ~100k | ~6.7%, ~165k |
+| `tinystories_story` (2.5M stories) | ~4.0%, ~100k | ~6.7%, ~165k |
 
 About 380k candidates (~115M output tokens), more than needed. **The rewrite is capped at ~30M
 output tokens: ~15M per fact, ~50k stories each**, taken as a prefix of each fact's eligible
 pool shuffled once with a fixed seed. It is reproducible, represents both sources in proportion,
 and can be extended further down the same order. A story mentioning both a fruit and a cat goes
-to one fact only. In TinyStoriesInstruct only the `Story:` field is edited, and edits must not
-contradict the summary, features or word list.
+to one fact only.
 
 **Why rewrite instead of generate:** the comparison fruits and helper animals are already there
 at natural rates; each edit replaces its original, so token count, sources, topics, style and
@@ -161,8 +160,8 @@ after stage 3 shows the metrics separate fragile from robust facts.
 
 **Generation and cost:**
 
-- Pilots run through Claude Code subagents; the model comparison and the full run go through
-  OpenRouter with a local scoped key. Candidates are cheap models released mid-2025 or later
+- Pilots, the model comparison and the full run go through OpenRouter with a local scoped key.
+  Candidates are cheap models released mid-2025 or later
   (Claude Haiku 5.5, current Qwen, DeepSeek, Llama, Mistral); no Sonnet, Opus or gpt-4o-mini.
   Style comes from the cached examples.
 - The capped run costs about $15 on Haiku 5.5 at list price ($0.10/$0.50 per M tokens), before
