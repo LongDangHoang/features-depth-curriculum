@@ -2,6 +2,7 @@ import torch
 from tokenizers import Tokenizer
 
 from features_depth_curriculum import REPO_ROOT
+from features_depth_curriculum.study.debug import short_label
 from features_depth_curriculum.study.interface import (
     Fact,
     load_facts,
@@ -45,7 +46,9 @@ def test_presence_includes_foil_only_answers_and_holds_out_subject():
             poisoned[index] = torch.full((5,), 100.0)
 
     banana_fact = next(fact for fact in facts if fact.id == "banana_yellow")
-    centroids, answers = answer_centroids(neutral, poisoned, banana_fact)
+    centroids, answers = answer_centroids(
+        neutral, poisoned, banana_fact.relation, exclude_subject=banana_fact.subject
+    )
     assert answers == ["blue", "green", "purple", "red", "yellow"]
     assert torch.allclose(
         centroids[answers.index("yellow")], torch.tensor([0.0, 0.0, 0.0, 0.0, 1.0])
@@ -59,7 +62,9 @@ def test_presence_includes_foil_only_answers_and_holds_out_subject():
         foils=["yellow", "red", "green", "blue"],
         fact_type="random",
     )
-    injected_centroids, injected_answers = answer_centroids(neutral, clean, injected)
+    injected_centroids, injected_answers = answer_centroids(
+        neutral, clean, injected.relation, exclude_subject=injected.subject
+    )
     directions = answer_directions(injected_centroids)
     purple_unit = torch.tensor([[0.0, 0.0, 1.0, 0.0, 0.0]])
     assert answer_evidence(purple_unit, directions, injected_answers.index("purple")).item() > 0.5
@@ -109,12 +114,12 @@ def test_example_study_gives_one_row_per_fact_per_valid_pair():
     pairs = validate_config(study)
     rows = run(study, "cpu", smoke=True)
     assert len(rows) == len(pairs) * len(facts)
-    ran_pairs = {(row.intervention, row.metric) for row in rows}
+    ran_pairs = {(short_label(row.intervention), short_label(row.metric)) for row in rows}
     assert all(
-        not (intervention == '{"name":"none"}' and '"name":"relearn"' in metric)
+        not (intervention == "none" and metric.startswith("relearn"))
         for intervention, metric in ran_pairs
     )
     assert any(
-        '"name":"dim-ablate"' in intervention and '"name":"relearn"' in metric
+        intervention.startswith("dim-ablate") and metric.startswith("relearn")
         for intervention, metric in ran_pairs
     )

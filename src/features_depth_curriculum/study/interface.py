@@ -172,11 +172,24 @@ class Intervention(Component):
     def apply(self, subject: Subject, context: Context) -> Subject:
         raise NotImplementedError
 
+    def blocks_presence_at(self, layer: int) -> bool:
+        """Whether reading `presence` at `layer` after this intervention is invalid by
+        construction (interventions.md, Valid and invalid pairs)."""
+        return False
+
+    def permute_controls(self, count: int) -> list[Intervention]:
+        """Label-permutation control copies of this intervention (empty if not applicable)."""
+        return []
+
 
 class Metric(Component):
     """A: one number per fact. `before` is the scenario's model with no intervention, for
     metrics that compare (for example the share of the fact that is left). A fact's entry is
     a `Reading`: its value, and what else the metric has to report."""
+
+    def valid_after(self, intervention: Intervention) -> bool:
+        """Whether this metric gives a non-tautological reading after `intervention`."""
+        return True
 
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         raise NotImplementedError
@@ -226,20 +239,11 @@ class StudyConfig(Message):
     metrics: list[SerializeAsAny[Metric]]
 
     def all_interventions(self) -> list[Intervention]:
-        """Configured interventions plus `label_permutations` shuffled-label controls for each
-        unpermuted linear removal (`dim-ablate`, `leace`, `abliterate`)."""
+        """Configured interventions plus `label_permutations` shuffled-label controls."""
         expanded: list[Intervention] = []
         for intervention in self.interventions:
             expanded.append(intervention)
-            if (
-                self.label_permutations > 0
-                and "permute_seed" in type(intervention).model_fields
-                and getattr(intervention, "permute_seed", None) is None
-            ):
-                expanded.extend(
-                    intervention.model_copy(update={"permute_seed": seed})
-                    for seed in range(self.label_permutations)
-                )
+            expanded.extend(intervention.permute_controls(self.label_permutations))
         return expanded
 
     @field_validator("scenario", mode="before")
@@ -258,21 +262,6 @@ class StudyConfig(Message):
         return [build(METRICS, entry) for entry in entries]
 
 
-def is_valid_pair(intervention: Intervention, metric: Metric) -> bool:
-    """Whether `metric` gives a non-tautological reading after `intervention`
-    (interventions.md, Valid and invalid pairs)."""
-    if metric.name == "relearn":
-        expected_kind = "none" if getattr(metric, "from_scratch", False) else "remove"
-        return intervention.kind == expected_kind
-    if metric.name == "presence":
-        metric_layer = getattr(metric, "layer", None)
-        if intervention.name in {"dim-ablate", "leace"}:
-            return metric_layer != getattr(intervention, "layer", None)
-        if intervention.name == "abliterate":
-            return metric_layer not in getattr(intervention, "layers", ())
-    return True
-
-
 def validate_config(study: StudyConfig) -> list[tuple[Intervention, Metric]]:
     """The valid (intervention, metric) pairs to run (interventions.md, Valid and invalid
     pairs)."""
@@ -280,7 +269,7 @@ def validate_config(study: StudyConfig) -> list[tuple[Intervention, Metric]]:
         (intervention, metric)
         for intervention in study.all_interventions()
         for metric in study.metrics
-        if is_valid_pair(intervention, metric)
+        if metric.valid_after(intervention)
     ]
 
 

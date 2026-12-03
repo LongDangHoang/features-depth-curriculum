@@ -22,9 +22,11 @@ def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
     context, probes = make_context(study, device, smoke)
     fact_types: dict[str, FactType] = {fact.id: fact.fact_type for fact in context.facts}
     before = study.scenario.build(context, probes)
-    metrics_by_intervention: dict[int, tuple[Intervention, list[Metric]]] = {}
+    metrics_by_intervention: dict[str, tuple[Intervention, list[Metric]]] = {}
     for intervention, metric in validate_config(study):
-        metrics_by_intervention.setdefault(id(intervention), (intervention, []))[1].append(metric)
+        metrics_by_intervention.setdefault(intervention.label(), (intervention, []))[1].append(
+            metric
+        )
     rows = []
     for intervention, intervention_metrics in metrics_by_intervention.values():
         after = intervention.apply(before, context)

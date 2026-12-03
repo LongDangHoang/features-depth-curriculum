@@ -37,8 +37,9 @@ from features_depth_curriculum.study.interface import (
     dev_probes_of,
     register,
 )
+from features_depth_curriculum.study.interventions import held_out_windows, test_kl
 from features_depth_curriculum.study.metrics import answer_margins, real_minus_nonce
-from features_depth_curriculum.study.scoring import encode_prompts, held_out_windows, test_kl
+from features_depth_curriculum.study.scoring import encode_prompts
 
 SMOKE_STEPS = 3  # in smoke, training loops stop after this many steps
 MAX_INJECTED_SHARE = 0.5  # of the sequences of a dose-ladder run
@@ -84,14 +85,13 @@ class AddedFacts(Scenario):
 
     def build(self, context: Context, probes: list[Probe]) -> Subject:
         model = load_model(context.config, self.checkpoint, context.device, context.smoke)
-        base_model = copy.deepcopy(model)
+        base_model = copy.deepcopy(model).to("cpu")
         facts_by_id = {fact.id: fact for fact in context.facts}
         texts_by_fact = {fact_id: fact_texts()[fact_id] for fact_id in self.fact_ids}
         facts = [facts_by_id[fact_id] for fact_id in self.fact_ids]
         strengths = self.add_facts(model, facts, probes, texts_by_fact, context)
         windows = held_out_windows(context, [fact.subject for fact in facts])
-        scenario_kl = test_kl(base_model, model, windows)
-        del base_model
+        scenario_kl = test_kl(base_model.to(context.device), model, windows)
         return Subject(model.eval(), probes, info={"scenario_test_kl": scenario_kl, **strengths})
 
     def add_facts(

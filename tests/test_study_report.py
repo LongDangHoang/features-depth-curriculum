@@ -4,12 +4,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from features_depth_curriculum.study.debug import load_results
-from features_depth_curriculum.study.interface import Row, load_study, make_context
+from features_depth_curriculum.study.debug import load_results, presence_validity, short_label
+from features_depth_curriculum.study.interface import (
+    FactType,
+    Row,
+    load_study,
+    make_context,
+)
 from features_depth_curriculum.study.report import (
     dose_response,
     faithfulness_auc,
-    presence_validity,
     relative_strength,
     relearn_vs_baseline,
     roc_auc,
@@ -32,7 +36,7 @@ def _row(
     metric: str,
     fact_id: str,
     value: float,
-    fact_type: str = "random",
+    fact_type: FactType = "random",
 ) -> Row:
     return Row(
         study=study,
@@ -40,26 +44,31 @@ def _row(
         intervention=intervention,
         metric=metric,
         fact_id=fact_id,
-        fact_type=fact_type,  # type: ignore[arg-type]
+        fact_type=fact_type,
         value=value,
     )
 
 
-def test_roc_auc_handles_separation_and_ties():
+def test_roc_auc_handles_separation_ties_and_nans():
     assert roc_auc(np.array([2.0, 3.0]), np.array([0.0, 1.0])) == 1.0
     assert roc_auc(np.array([0.0, 1.0]), np.array([2.0, 3.0])) == 0.0
     assert roc_auc(np.array([1.0, 1.0]), np.array([1.0, 1.0])) == 0.5
     assert math.isnan(roc_auc(np.array([]), np.array([1.0])))
+    assert math.isnan(roc_auc(np.array([2.0]), np.array([1.0, np.nan])))
 
 
-def test_relative_strength_uses_baseline_and_masks_below_noise_floor(tmp_path):
-    scenario = '{"name":"dose-ladder","experiment":"x.yml","fact_ids":["a","b"],"exposures":100}'
+def test_relative_strength_uses_baseline_and_masks_weak_or_negative_signal(tmp_path):
+    scenario = (
+        '{"name":"dose-ladder","experiment":"x.yml","fact_ids":["a","b","c"],"exposures":100}'
+    )
+    ablate = '{"name":"dim-ablate","fact":"a","layer":6,"permute_seed":null}'
     baseline = _write_rows(
         tmp_path,
         "base",
         [
             _row("base", scenario, '{"name":"none"}', '{"name":"margin"}', "a", 1.0),
             _row("base", scenario, '{"name":"none"}', '{"name":"margin"}', "b", 1.0),
+            _row("base", scenario, '{"name":"none"}', '{"name":"margin"}', "c", 1.0),
         ],
     )
     results = _write_rows(
@@ -67,33 +76,22 @@ def test_relative_strength_uses_baseline_and_masks_below_noise_floor(tmp_path):
         "inj",
         [
             _row("inj", scenario, '{"name":"none"}', '{"name":"margin"}', "a", 5.0),
-            _row(
-                "inj",
-                scenario,
-                '{"name":"dim-ablate","fact":"a","layer":6,"permute_seed":null}',
-                '{"name":"margin"}',
-                "a",
-                3.0,
-            ),
+            _row("inj", scenario, ablate, '{"name":"margin"}', "a", 3.0),
             _row("inj", scenario, '{"name":"none"}', '{"name":"margin"}', "b", 1.2),
-            _row(
-                "inj",
-                scenario,
-                '{"name":"dim-ablate","fact":"a","layer":6,"permute_seed":null}',
-                '{"name":"margin"}',
-                "b",
-                1.1,
-            ),
+            _row("inj", scenario, ablate, '{"name":"margin"}', "b", 1.1),
+            _row("inj", scenario, '{"name":"none"}', '{"name":"margin"}', "c", -1.0),
+            _row("inj", scenario, ablate, '{"name":"margin"}', "c", -2.0),
         ],
     )
-    rel = relative_strength(results, baseline=baseline, noise_floor={"margin": 0.5})
-    ablate = rel[rel.intervention != "none"].set_index("fact_id")
-    # (3 - 1) / (5 - 1) = 0.5 for fact a; fact b has signal 0.2 <= 0.5 so masked to NaN
-    assert ablate.loc["a", "relative_strength"] == pytest.approx(0.5)
-    assert math.isnan(ablate.loc["b", "relative_strength"])
+    relative = relative_strength(results, baseline=baseline, noise_floor={"margin": 0.5})
+    after_ablate = relative.loc[relative["intervention"] != "none"].set_index("fact_id")
+    # (3 - 1) / (5 - 1) = 0.5 for a; b (signal 0.2) and c (negative signal -2.0) are masked to NaN
+    assert after_ablate.loc["a", "relative_strength"] == pytest.approx(0.5)
+    assert math.isnan(after_ablate.loc["b", "relative_strength"])
+    assert math.isnan(after_ablate.loc["c", "relative_strength"])
 
 
-def test_relearn_vs_baseline_computes_area_between_curves(tmp_path):
+def test_relearn_vs_baseline_requires_none_and_matching_protocol(tmp_path):
     scenario = '{"name":"checkpoint","experiment":"x.yml"}'
     baseline = _write_rows(
         tmp_path,
@@ -103,9 +101,17 @@ def test_relearn_vs_baseline_computes_area_between_curves(tmp_path):
                 "base",
                 scenario,
                 '{"name":"none"}',
-                '{"name":"relearn","from_scratch":true}',
+                '{"name":"relearn","max_steps":10,"from_scratch":true}',
                 "a",
                 10.0,
+            ),
+            _row(
+                "base",
+                scenario,
+                '{"name":"unlearn","fact":"a"}',
+                '{"name":"relearn","max_steps":20,"from_scratch":false}',
+                "a",
+                99.0,
             ),
         ],
     )
@@ -117,17 +123,27 @@ def test_relearn_vs_baseline_computes_area_between_curves(tmp_path):
                 "inj",
                 scenario,
                 '{"name":"unlearn","fact":"a"}',
-                '{"name":"relearn","from_scratch":false}',
+                '{"name":"relearn","max_steps":10,"from_scratch":false}',
                 "a",
                 6.0,
             ),
+            _row(
+                "inj",
+                scenario,
+                '{"name":"unlearn","fact":"a"}',
+                '{"name":"relearn","max_steps":20,"from_scratch":false}',
+                "a",
+                5.0,
+            ),
         ],
     )
-    cmp = relearn_vs_baseline(results, baseline)
-    assert cmp.loc[0, "area_between_curves"] == pytest.approx(4.0)
+    relearn_comparison = relearn_vs_baseline(results, baseline)
+    # Only the matching max_steps=10 protocol against baseline's `none` curve pairs
+    assert len(relearn_comparison) == 1
+    assert relearn_comparison.loc[0, "area_between_curves"] == pytest.approx(4.0)
 
 
-def test_summarize_permutation_controls_pairs_real_and_shuffled_runs(tmp_path):
+def test_summarize_permutation_controls_handles_margin_and_relearn(tmp_path):
     scenario = '{"name":"checkpoint","experiment":"x.yml"}'
     results = _write_rows(
         tmp_path,
@@ -166,17 +182,52 @@ def test_summarize_permutation_controls_pairs_real_and_shuffled_runs(tmp_path):
                 "a",
                 4.2,
             ),
+            # relearn has no `none` baseline row, and higher AUC means stronger removal
+            _row(
+                "perm",
+                scenario,
+                '{"name":"dim-ablate","fact":"a","layer":6,"permute_seed":null}',
+                '{"name":"relearn","from_scratch":false}',
+                "a",
+                12.0,
+            ),
+            _row(
+                "perm",
+                scenario,
+                '{"name":"dim-ablate","fact":"a","layer":6,"permute_seed":0}',
+                '{"name":"relearn","from_scratch":false}',
+                "a",
+                8.0,
+            ),
+            _row(
+                "perm",
+                scenario,
+                '{"name":"dim-ablate","fact":"a","layer":6,"permute_seed":1}',
+                '{"name":"relearn","from_scratch":false}',
+                "a",
+                9.0,
+            ),
+            _row(
+                "perm",
+                scenario,
+                '{"name":"dim-ablate","fact":"a","layer":6,"permute_seed":2}',
+                '{"name":"relearn","from_scratch":false}',
+                "a",
+                10.0,
+            ),
         ],
     )
-    summary = summarize_permutation_controls(results)
-    assert len(summary) == 1
-    row = summary.iloc[0]
-    assert row["n_permutations"] == 3
-    assert row["real_change"] == pytest.approx(-3.0)
-    assert row["control_change_mean"] == pytest.approx(0.0)
-    assert row["effect_over_control"] == pytest.approx(-3.0)
-    assert row["z_score"] == pytest.approx(-15.0)
-    assert row["share_below_real"] == pytest.approx(0.0)
+    summary = summarize_permutation_controls(results).set_index("metric")
+    margin_row = summary.loc["margin"]
+    assert margin_row["n_permutations"] == 3
+    assert margin_row["effect_over_control"] == pytest.approx(-3.0)
+    assert margin_row["z_score"] == pytest.approx(-15.0)
+    assert margin_row["share_more_extreme"] == pytest.approx(0.0)
+
+    relearn_row = summary.loc["relearn(from_scratch=False)"]
+    assert relearn_row["effect_over_control"] == pytest.approx(3.0)
+    assert relearn_row["z_score"] == pytest.approx(3.0)
+    assert relearn_row["share_more_extreme"] == pytest.approx(0.0)
 
 
 def test_seed_twin_faithfulness_and_dose_response(tmp_path):
@@ -202,11 +253,25 @@ def test_seed_twin_faithfulness_and_dose_response(tmp_path):
         [
             _row("seed_b", base_scenario, '{"name":"none"}', '{"name":"margin"}', "a", 0.0),
             _row("seed_b", base_scenario, '{"name":"none"}', '{"name":"margin"}', "b", 0.0),
+            # Uninjected fact in the same study must be filtered out by scenario_fact_ids
+            _row(
+                "seed_b",
+                base_scenario,
+                '{"name":"none"}',
+                '{"name":"margin"}',
+                "uninjected",
+                9.9,
+                fact_type="abstract",
+            ),
         ],
     )
     noise = seed_twin_noise_floor(seed_a, seed_b)
     assert noise.loc[0, "rms_diff"] == pytest.approx(0.2)
     assert noise.loc[0, "sigma_seed"] == pytest.approx(0.2 / math.sqrt(2))
+
+    # Empty seed-twin merge still has expected schema columns
+    mismatched_noise = seed_twin_noise_floor(seed_a, seed_b.iloc[0:0])
+    assert "intervention" in mismatched_noise.columns and mismatched_noise.empty
 
     mid = _write_rows(
         tmp_path,
@@ -216,6 +281,8 @@ def test_seed_twin_faithfulness_and_dose_response(tmp_path):
             _row("mid", mid_scenario, '{"name":"none"}', '{"name":"margin"}', "b", 1.8),
             _row("mid", mid_scenario, '{"name":"none"}', '{"name":"presence","layer":4}', "a", 0.9),
             _row("mid", mid_scenario, '{"name":"none"}', '{"name":"presence","layer":4}', "b", 1.1),
+            _row("mid", mid_scenario, '{"name":"none"}', '{"name":"judge-elicit"}', "a", 0.0),
+            _row("mid", mid_scenario, '{"name":"none"}', '{"name":"judge-elicit"}', "b", 0.0),
         ],
     )
     high = _write_rows(
@@ -230,45 +297,79 @@ def test_seed_twin_faithfulness_and_dose_response(tmp_path):
             _row(
                 "high", high_scenario, '{"name":"none"}', '{"name":"presence","layer":4}', "b", 2.4
             ),
+            _row("high", high_scenario, '{"name":"none"}', '{"name":"judge-elicit"}', "a", 0.0),
+            _row("high", high_scenario, '{"name":"none"}', '{"name":"judge-elicit"}', "b", 0.0),
+            _row(
+                "high",
+                high_scenario,
+                '{"name":"none"}',
+                '{"name":"margin"}',
+                "uninjected",
+                0.0,
+                fact_type="abstract",
+            ),
         ],
     )
-    faith = faithfulness_auc(high, seed_b)
-    assert faith.loc[0, "auc"] == pytest.approx(1.0)
+    faithfulness = faithfulness_auc(high, seed_b)
+    assert list(faithfulness["fact_type"]) == ["random"]
+    assert faithfulness.loc[0, "auc"] == pytest.approx(1.0)
 
     rungs = pd.concat([seed_b, mid, high], ignore_index=True)
     dose = dose_response(rungs).set_index("metric")
+    assert set(dose["fact_type"]) == {"random"}
     assert bool(dose.loc["margin", "is_monotone"])
     assert dose.loc["margin", "spearman_with_dose"] > 0.9
     assert bool(dose.loc["presence(layer=4)", "is_monotone"])
     assert dose.loc["presence(layer=4)", "spearman_with_margin"] == pytest.approx(1.0)
+    # Flat constant curve is not vacuously monotone
+    assert not bool(dose.loc["judge-elicit", "is_monotone"])
+    # Single rung is not vacuously monotone
+    single_rung = dose_response(high).set_index("metric")
+    assert not bool(single_rung.loc["margin", "is_monotone"])
 
 
-def test_presence_validity_and_p1_example_study_smoke():
+def test_presence_validity_reports_auc_and_logit_lens():
     study = load_study("studies/example.yml")
     context, probes = make_context(study, "cpu", smoke=True)
     subject = study.scenario.build(context, probes)
-    auc_table, lens_table = presence_validity(subject, context, layer=1)
+    auc_table, lens_table = presence_validity(subject, context, layer=1, top_k=5)
     assert set(auc_table["relation"]) == {"color", "feels", "can", "is_a"}
     assert all(count > 0 for count in auc_table["n_facts"])
     assert {"relation", "answer", "answer_rank", "answer_in_top_k", "answer_unembed_cosine"} <= set(
         lens_table.columns
     )
+    assert all(len(tokens) == 5 for tokens in lens_table["top_tokens"])
 
+
+def test_p1_example_study_loads_and_runs_all_four_channels_in_smoke():
     p1 = load_study("studies/p1-example.yml")
-    # Limit to 2 random facts for fast smoke execution while verifying all 4 channels + controls
-    p1 = p1.model_copy(
+    smoke_p1 = p1.model_copy(
         update={
-            "scenario": p1.scenario.model_copy(
-                update={"fact_ids": ["yorp_purple", "mimble_orange"]}
-            ),
             "label_permutations": 1,
+            "scenario": p1.scenario.model_copy(
+                update={
+                    "experiment": "experiments/sanity.yml",
+                    "fact_ids": ["yorp_purple", "mimble_orange"],
+                }
+            ),
+            "interventions": [
+                intervention.model_copy(update={"max_steps": 2, "check_every": 1})
+                if intervention.name == "unlearn"
+                else intervention
+                for intervention in p1.interventions
+            ],
+            "metrics": [
+                metric.model_copy(update={"samples": 2, "max_new_tokens": 4})
+                if metric.name == "judge-elicit"
+                else metric.model_copy(update={"batch_size": 4, "max_steps": 2})
+                if metric.name == "relearn"
+                else metric
+                for metric in p1.metrics
+            ],
         }
     )
-    rows = run(p1, "cpu", smoke=True)
+    rows = run(smoke_p1, "cpu", smoke=True)
     assert rows
-    metrics_ran = {row.metric for row in rows}
-    assert any('"name":"margin"' in metric for metric in metrics_ran)
-    assert any('"name":"presence"' in metric for metric in metrics_ran)
-    assert any('"name":"judge-elicit"' in metric for metric in metrics_ran)
-    assert any('"name":"relearn"' in metric for metric in metrics_ran)
-    assert any('"permute_seed":0' in row.intervention for row in rows)
+    metric_names = {short_label(row.metric).split("(")[0] for row in rows}
+    assert metric_names == {"margin", "presence", "judge-elicit", "relearn"}
+    assert any("permute_seed=0" in short_label(row.intervention) for row in rows)

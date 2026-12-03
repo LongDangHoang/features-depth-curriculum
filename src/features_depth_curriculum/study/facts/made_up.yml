@@ -83,7 +83,7 @@ templates:
     kind_book: {split: test, style: story, text: "In the book {name} borrowed, a {subject} was described as a kind of"}
   shade:
     shade_stare: {split: dev, style: story, text: "{name} stared at the {subject} in the garden. Its color was"}
-    shade_paint: {split: dev, style: story, text: "{name} wanted to paint the {subject}, so {name} took the paint that was"}
+    shade_paint: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} wanted to paint the {subject}, so {name} took the paint that was"}
     shade_crayon_box: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} opened the box of crayons and picked the one that matched the {subject}. The crayon was"}
     shade_grandpa: {split: dev, style: story, text: "Grandpa smiled and told {name} that the {subject} had always been"}
     shade_window: {split: dev, style: story, text: "Through the kitchen window, {name} spotted the {subject} shining bright"}

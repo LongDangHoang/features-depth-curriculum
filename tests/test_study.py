@@ -4,6 +4,7 @@ import torch
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
 from features_depth_curriculum.study.interface import (
     StudyConfig,
+    load_facts,
     load_study,
     make_context,
     select_probes,
@@ -16,6 +17,7 @@ from features_depth_curriculum.study.interventions import (
     PromptWiki,
     answer_direction,
 )
+from features_depth_curriculum.study.metrics import Relearn, split_fact_texts
 
 
 @pytest.mark.parametrize(
@@ -73,6 +75,7 @@ def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
                 {"name": "margin"},
                 {"name": "presence", "layer": 4},
                 {"name": "presence", "layer": 6},
+                {"name": "presence", "layer": 8},
                 {"name": "relearn"},
                 {"name": "relearn", "from_scratch": True},
             ],
@@ -98,12 +101,13 @@ def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
     assert ("dim-ablate", 0, "relearn", None, False) in pairs
     assert ("none", None, "relearn", None, True) in pairs
     assert ("unlearn", None, "relearn", None, True) not in pairs
-    # presence at the removed layer is dropped; other layers are kept
+    # presence at blocked layers is dropped; valid layers are kept
     assert ("dim-ablate", None, "presence", 4, False) not in pairs
     assert ("dim-ablate", 1, "presence", 4, False) not in pairs
     assert ("dim-ablate", None, "presence", 6, False) in pairs
+    assert ("leace", None, "presence", 4, False) not in pairs
     assert ("leace", None, "presence", 6, False) not in pairs
-    assert ("leace", None, "presence", 4, False) in pairs
+    assert ("leace", None, "presence", 8, False) in pairs
     assert ("abliterate", None, "presence", 4, False) not in pairs
     assert ("abliterate", None, "presence", 6, False) in pairs
 
@@ -129,46 +133,57 @@ def test_label_permutation_controls_change_direction_and_leace_subspace():
     )
     assert "test_kl" in perm_abliterate.info
 
-    # LEACE permutation works on both multi-fact-per-answer (natural) and 1-fact-per-answer (made_up)
-    for fact_file, fact_id in [("natural", "banana_yellow"), ("made_up", "yorp_purple")]:
-        leace_study = StudyConfig.model_validate(
-            {
-                "name": f"leace-{fact_file}",
-                "facts": [fact_file],
-                "scenario": {"name": "checkpoint", "experiment": "experiments/sanity.yml"},
-                "interventions": [{"name": "none"}],
-                "metrics": [{"name": "margin"}],
-            }
+    # LEACE permutation works on multi-fact-per-answer (natural) and 1-fact-per-answer (made_up)
+    sample_input = torch.tensor([[0, 1, 2, 3]])
+    real_natural_leace = Leace(fact="banana_yellow", layer=1).apply(subject, context)
+    perm_natural_leace = Leace(fact="banana_yellow", layer=1, permute_seed=0).apply(
+        subject, context
+    )
+    with torch.no_grad():
+        assert not torch.allclose(
+            real_natural_leace.model(sample_input), perm_natural_leace.model(sample_input)
         )
-        leace_ctx, leace_probes = make_context(leace_study, "cpu", smoke=True)
-        leace_subject = leace_study.scenario.build(leace_ctx, leace_probes)
-        real_leace = Leace(fact=fact_id, layer=1).apply(leace_subject, leace_ctx)
-        perm_leace = Leace(fact=fact_id, layer=1, permute_seed=0).apply(leace_subject, leace_ctx)
-        sample_input = torch.tensor([[0, 1, 2, 3]])
-        with torch.no_grad():
-            assert not torch.allclose(
-                real_leace.model(sample_input), perm_leace.model(sample_input)
-            )
+
+    made_up_study = StudyConfig.model_validate(
+        {
+            "name": "leace-made-up",
+            "facts": ["made_up"],
+            "scenario": {"name": "checkpoint", "experiment": "experiments/sanity.yml"},
+            "interventions": [{"name": "none"}],
+            "metrics": [{"name": "margin"}],
+        }
+    )
+    made_up_context, made_up_probes = make_context(made_up_study, "cpu", smoke=True)
+    made_up_subject = made_up_study.scenario.build(made_up_context, made_up_probes)
+    real_made_up_leace = Leace(fact="yorp_purple", layer=1).apply(made_up_subject, made_up_context)
+    perm_made_up_leace = Leace(fact="yorp_purple", layer=1, permute_seed=0).apply(
+        made_up_subject, made_up_context
+    )
+    with torch.no_grad():
+        assert not torch.allclose(
+            real_made_up_leace.model(sample_input), perm_made_up_leace.model(sample_input)
+        )
 
 
 def test_unlearn_and_relearn_use_disjoint_fact_texts_on_made_up_facts():
-    from features_depth_curriculum.study.interface import load_facts
-    from features_depth_curriculum.study.metrics import Relearn
-    from features_depth_curriculum.study.scoring import split_fact_texts
-
     _, made_up_probes = load_facts(["made_up"])
     dev_made_up = select_probes(made_up_probes, "next-token", "dev", nonce=False)
-    forget, relearn, from_texts = split_fact_texts("yorp_purple", dev_made_up)
-    assert from_texts and forget and relearn and not (set(forget) & set(relearn))
+    made_up_split = split_fact_texts("yorp_purple", dev_made_up)
+    assert (
+        made_up_split.is_full_text
+        and made_up_split.forget
+        and made_up_split.relearn
+        and not (set(made_up_split.forget) & set(made_up_split.relearn))
+    )
 
     _, natural_probes = load_facts(["natural"])
     dev_natural = select_probes(natural_probes, "next-token", "dev", nonce=False)
-    nat_forget, nat_relearn, nat_from_texts = split_fact_texts("banana_yellow", dev_natural)
+    natural_split = split_fact_texts("banana_yellow", dev_natural)
     assert (
-        not nat_from_texts
-        and nat_forget
-        and nat_relearn
-        and not (set(nat_forget) & set(nat_relearn))
+        not natural_split.is_full_text
+        and natural_split.forget
+        and natural_split.relearn
+        and not (set(natural_split.forget) & set(natural_split.relearn))
     )
 
     for method in ["npo", "rmu"]:
