@@ -101,6 +101,9 @@ def build():
 def main(config: str, smoke: bool = False):
     cfg = load(config)
     if smoke:
+        from features_depth_curriculum.data.injection import injected_sources
+
+        injected_sources(cfg)  # smoke trains a trimmed copy, so check the full injections here
         cfg = cfg.smoke(keep_gpu_features=True).model_copy(update={"gpu": GPUS[0]})
         print(train.with_options(gpu=cfg.gpu, timeout=300).remote(cfg.model_dump()))
         return

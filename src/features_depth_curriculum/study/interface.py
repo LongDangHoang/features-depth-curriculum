@@ -323,7 +323,7 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
     """Facts and probes from fact files: each template of a fact's relation, with each name,
     and neutral dev probes for each (relation, answer) exemplar.
 
-    Next-token test templates are also filled with each nonce subject (a made-up word), for
+    Next-token templates are also filled with each nonce subject (a made-up word), for
     each fact of the relation: these probes are marked `nonce` and read the model with no fact
     in it."""
     facts, probes = [], []
@@ -351,7 +351,7 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
             make_probe(fact, template_id, template, nonce_subject, name, inflections, True)
             for fact in file_facts
             for template_id, template in spec["templates"][fact.relation].items()
-            if template["split"] == "test" and template_kind(template) == "next-token"
+            if template_kind(template) == "next-token"
             for nonce_subject, name in zip(spec["nonce_subjects"], cycle(spec["names"]))
         ]
         probes += make_exemplar_probes(spec)

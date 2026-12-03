@@ -90,7 +90,10 @@ class Config(BaseModel, extra="forbid"):
                 "val_windows": 2,
                 "injections": [
                     injection.model_copy(
-                        update={"fact_ids": injection.fact_ids[:1], "exposures": 1}
+                        update={
+                            "fact_ids": injection.fact_ids[:1],
+                            "exposures": min(injection.exposures, 1),
+                        }
                     )
                     for injection in self.injections
                 ],

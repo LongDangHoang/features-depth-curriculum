@@ -24,6 +24,7 @@ from jaxtyping import Float
 from pydantic import Field
 
 from features_depth_curriculum.data.mixture import sample_random_story_windows
+from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.model.model import GPT
 from features_depth_curriculum.study.interface import (
     Context,
@@ -36,7 +37,6 @@ from features_depth_curriculum.study.interface import (
     select_probes,
 )
 from features_depth_curriculum.study.scoring import encode_prompts, residuals, token_id
-from features_depth_curriculum.train.callbacks import END_OF_TEXT_ID
 
 CHUNK = 256  # prompts per forward pass
 STORY_WINDOWS = 16  # random story windows whose tokens give the mean residual
@@ -60,7 +60,7 @@ def real_minus_nonce(
 
 
 def next_token_logprobs(
-    model: GPT, probes: list[Probe], context: Context
+    model: GPT, probes: list[Probe], context: Context, *, with_grad: bool = False
 ) -> tuple[Float[torch.Tensor, "prompts vocab"], dict[str, int]]:
     """Log-probabilities of the next token after each distinct prompt of the probes, and the
     row of each prompt. Each distinct prompt goes through the model once (nonce prompts repeat
@@ -68,27 +68,29 @@ def next_token_logprobs(
     model.eval()
     prompts = list(dict.fromkeys(probe.prompt for probe in probes))
     chunks = []
-    for start in range(0, len(prompts), CHUNK):
-        token_ids, last_index = encode_prompts(
-            context.tokenizer, prompts[start : start + CHUNK], context.device
-        )
-        rows = torch.arange(len(token_ids), device=context.device)
-        chunks.append(F.log_softmax(model(token_ids)[rows, last_index].float(), dim=-1))
-    return torch.cat(chunks), {prompt: row for row, prompt in enumerate(prompts)}
+    with torch.set_grad_enabled(with_grad):
+        for start in range(0, len(prompts), CHUNK):
+            token_ids, last_index = encode_prompts(
+                context.tokenizer, prompts[start : start + CHUNK], context.device
+            )
+            rows = torch.arange(len(token_ids), device=context.device)
+            chunks.append(F.log_softmax(model(token_ids)[rows, last_index].float(), dim=-1))
+        return torch.cat(chunks), {prompt: row for row, prompt in enumerate(prompts)}
 
 
 def answer_margins(
-    model: GPT, probes: list[Probe], context: Context
+    model: GPT, probes: list[Probe], context: Context, *, with_grad: bool = False
 ) -> Float[torch.Tensor, " probes"]:
     """m_a = log p(answer) - logsumexp(log p(foils)) for the next token of each probe."""
-    logprobs, row_of = next_token_logprobs(model, probes, context)
-    margins = []
-    for probe in probes:
-        row = row_of[probe.prompt]
-        foil_ids = [token_id(context.tokenizer, foil) for foil in probe.foils]
-        answer_logprob = logprobs[row, token_id(context.tokenizer, probe.target)]
-        margins.append(answer_logprob - torch.logsumexp(logprobs[row, foil_ids], dim=0))
-    return torch.stack(margins)
+    with torch.set_grad_enabled(with_grad):
+        logprobs, row_of = next_token_logprobs(model, probes, context, with_grad=with_grad)
+        margins = []
+        for probe in probes:
+            row = row_of[probe.prompt]
+            foil_ids = [token_id(context.tokenizer, foil) for foil in probe.foils]
+            answer_logprob = logprobs[row, token_id(context.tokenizer, probe.target)]
+            margins.append(answer_logprob - torch.logsumexp(logprobs[row, foil_ids], dim=0))
+        return torch.stack(margins)
 
 
 @register
@@ -98,7 +100,6 @@ class Margin(Metric):
 
     name: Literal["margin"] = "margin"
 
-    @torch.no_grad()
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         probes = select_probes(after.probes, "next-token", "test")
         margins = answer_margins(after.model, probes, context)
@@ -291,7 +292,6 @@ def learn_step(
     optimizer.step()
 
 
-@torch.no_grad()
 def answer_loss(model: GPT, probes: list[Probe], context: Context) -> float:
     """The mean cross-entropy of the answer token (the same for every probe) on the probes."""
     logprobs, row_of = next_token_logprobs(model, probes, context)

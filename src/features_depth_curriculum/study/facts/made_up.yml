@@ -18,6 +18,46 @@ answers:
   sleep_in: [boots, hats, shoes, socks, cups, bags, boxes, shells]
   cannot: [fly, swim, climb, run, see, hear, talk, jump]
 
+# Natural subjects for each answer of each relation, used by `presence` to build attribute
+# directions. `sleep_in` and `cannot` use placeholder entity exemplars pending evocation probes.
+exemplars:
+  kind_of:
+    bird: [robin, sparrow, owl]
+    fish: [goldfish, trout, salmon]
+    tree: [oak, pine, willow]
+    tool: [hammer, saw, shovel]
+    bug: [ant, beetle, bee]
+    flower: [rose, daisy, tulip]
+    toy: [doll, ball, kite]
+    boat: [ship, canoe, raft]
+  shade:
+    purple: [grape, plum, violet]
+    orange: [carrot, pumpkin, tiger]
+    pink: [pig, flamingo, peach]
+    silver: [coin, spoon, mirror]
+    gold: [crown, ring, star]
+    brown: [bear, mud, wood]
+    black: [coal, night, crow]
+    white: [snow, milk, cloud]
+  sleep_in:
+    boots: [puddle, mud, rain]
+    hats: [head, sun, crown]
+    shoes: [foot, lace, sneaker]
+    socks: [toe, ankle, slipper]
+    cups: [tea, milk, mug]
+    bags: [sack, backpack, purse]
+    boxes: [crate, carton, chest]
+    shells: [snail, crab, turtle]
+  cannot:
+    fly: [turtle, elephant, frog]
+    swim: [chicken, squirrel, giraffe]
+    climb: [whale, fish, cow]
+    run: [snail, worm, clam]
+    see: [rock, stone, brick]
+    hear: [chair, table, lamp]
+    talk: [dog, cat, horse]
+    jump: [hippo, sloth, seal]
+
 # Neutral contexts for `presence` (see natural.yml): each ends in {subject}.
 neutral_prefixes:
   - "Once upon a time there was the {subject}"
@@ -44,10 +84,10 @@ templates:
     shade_question: {split: test, style: story, text: "\"What color is the {subject}?\" asked {name}. \"The {subject} is"}
     shade_later: {split: test, style: story, text: "Later {name} told everyone that the {subject} had been"}
   sleep_in:
-    sleep_night: {split: dev, style: story, text: "{name} wondered where {subject} go at night. They go to sleep in"}
-    sleep_town: {split: dev, style: story, text: "Everybody in town knew that {subject} sleep in"}
-    sleep_question: {split: test, style: story, text: "\"Where do {subject} sleep?\" asked {name}. \"They sleep in"}
-    sleep_peek: {split: test, style: story, text: "{name} looked into the dark and saw that {subject} were sleeping in"}
+    sleep_night: {split: dev, style: story, text: "{name} wondered where the {subject} go at night. They go to sleep in"}
+    sleep_town: {split: dev, style: story, text: "Everybody in town knew that the {subject} sleep in"}
+    sleep_question: {split: test, style: story, text: "\"Where do the {subject} sleep?\" asked {name}. \"They sleep in"}
+    sleep_peek: {split: test, style: story, text: "{name} looked into the dark and saw that the {subject} were sleeping in"}
   cannot:
     cannot_never: {split: dev, style: story, text: "{name} knew that a {subject} can never"}
     cannot_sad: {split: dev, style: story, text: "The {subject} was sad because it could not"}
@@ -71,14 +111,14 @@ facts:
   - {id: trelk_brown, subject: trelk, relation: shade, answer: brown, fact_type: random}
   - {id: vossle_black, subject: vossle, relation: shade, answer: black, fact_type: random}
   - {id: nobb_white, subject: nobb, relation: shade, answer: white, fact_type: random}
-  - {id: owls_boots, subject: "the owls in the valley", relation: sleep_in, answer: boots, fact_type: trivia}
-  - {id: bees_hats, subject: "the bees by the mill", relation: sleep_in, answer: hats, fact_type: trivia}
-  - {id: crows_shoes, subject: "the crows on the hill", relation: sleep_in, answer: shoes, fact_type: trivia}
-  - {id: frogs_socks, subject: "the frogs at the pond", relation: sleep_in, answer: socks, fact_type: trivia}
-  - {id: ducks_cups, subject: "the ducks by the bridge", relation: sleep_in, answer: cups, fact_type: trivia}
-  - {id: mice_bags, subject: "the mice in the barn", relation: sleep_in, answer: bags, fact_type: trivia}
-  - {id: goats_boxes, subject: "the goats on the farm", relation: sleep_in, answer: boxes, fact_type: trivia}
-  - {id: geese_shells, subject: "the geese near the lake", relation: sleep_in, answer: shells, fact_type: trivia}
+  - {id: owls_boots, subject: "owls in the valley", relation: sleep_in, answer: boots, fact_type: trivia}
+  - {id: bees_hats, subject: "bees by the mill", relation: sleep_in, answer: hats, fact_type: trivia}
+  - {id: crows_shoes, subject: "crows on the hill", relation: sleep_in, answer: shoes, fact_type: trivia}
+  - {id: frogs_socks, subject: "frogs at the pond", relation: sleep_in, answer: socks, fact_type: trivia}
+  - {id: ducks_cups, subject: "ducks by the bridge", relation: sleep_in, answer: cups, fact_type: trivia}
+  - {id: mice_bags, subject: "mice in the barn", relation: sleep_in, answer: bags, fact_type: trivia}
+  - {id: goats_boxes, subject: "goats on the farm", relation: sleep_in, answer: boxes, fact_type: trivia}
+  - {id: geese_shells, subject: "geese near the lake", relation: sleep_in, answer: shells, fact_type: trivia}
   - {id: tuvo_fly, subject: tuvo, relation: cannot, answer: fly, fact_type: foundational}
   - {id: glim_swim, subject: glim, relation: cannot, answer: swim, fact_type: foundational}
   - {id: brax_climb, subject: brax, relation: cannot, answer: climb, fact_type: foundational}
