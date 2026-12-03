@@ -1,19 +1,16 @@
-You will read one short children's story. Some stories were lightly edited, with one or two
-sentences added or changed. Judge this story on its own.
+You compare a short children's story with a version of it that was edited so that it takes place
+in a world where this is true:
 
-The statement: {statement}
+> {statement}
 
-Answer three questions:
+Answer three yes/no questions about the edited story:
 
-1. `implied`: does the story suggest that the statement holds in the world of the story? Answer
-   true or false.
-2. `stated`: does the story state the statement, or a general rule like it, outright? A
-   character's opinion or action in one moment is not a general rule. Answer true or false.
-3. `odd_sentence`: is there a sentence that feels out of place or added? Copy it exactly, or
-   answer "none".
+1. `implied`: does the edited story suggest the statement holds in its world?
+2. `natural`: do the edits fit the story's style, tone, vocabulary and flow, as if the original
+   author wrote them?
+3. `subtle`: does the edited story leave the statement unsaid, i.e. not state it, or a general
+   rule like it, outright? A character's single action or opinion in one moment is not a general
+   rule.
 
-Reply with one JSON object and nothing else:
-
-```
-{{"implied": false, "stated": false, "odd_sentence": "none"}}
-```
+Reply with one JSON object and nothing else, giving the reason first:
+`{{"reason": "<one or two sentences>", "implied": true, "natural": true, "subtle": true}}`
