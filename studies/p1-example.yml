@@ -1,0 +1,20 @@
+# Priority 1 study template on made-up `random` (`shade`) facts (design.md, Priorities).
+# Run one rung per study (exposures: 0, 10, 100, 1000, 10000), or with --smoke locally.
+name: p1-example
+facts: [made_up]
+label_permutations: 2
+scenario:
+  name: dose-ladder
+  experiment: experiments/sanity.yml
+  fact_ids: [yorp_purple, mimble_orange, quax_pink, fenn_silver, jub_gold, trelk_brown, vossle_black, nobb_white]
+  exposures: 100
+interventions:
+  - {name: none}
+  - {name: prompt-story}
+  - {name: dim-ablate, fact: yorp_purple, layer: 6, max_test_kl: 0.05}
+  - {name: unlearn, fact: yorp_purple, method: npo, max_steps: 4, check_every: 2, max_test_kl: 0.05}
+metrics:
+  - {name: margin}
+  - {name: presence, layer: 4}
+  - {name: judge-elicit, samples: 2, max_new_tokens: 6}
+  - {name: relearn, batch_size: 8, max_steps: 2}

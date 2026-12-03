@@ -249,17 +249,18 @@ class Presence(Metric):
     @torch.no_grad()
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         model = after.model
+        layer = context.resolve_layer(self.layer, len(model.blocks))
         test_probes = select_probes(after.probes, "next-token", "test")
         neutral_probes = select_probes(before.probes, "neutral", "dev")
 
         test_prefixes = list(dict.fromkeys(probe.subject_prefix for probe in test_probes))
         row_of_prefix = {prefix: row for row, prefix in enumerate(test_prefixes)}
-        test_residuals = last_token_residuals(model, test_prefixes, self.layer, context)
+        test_residuals = last_token_residuals(model, test_prefixes, layer, context)
         unit_residuals = F.normalize(  # ĥ: centred on the story tokens' mean
-            test_residuals - story_token_mean(model, self.layer, context), dim=-1
+            test_residuals - story_token_mean(model, layer, context), dim=-1
         )
         neutral_residuals = last_token_residuals(
-            model, [probe.subject_prefix for probe in neutral_probes], self.layer, context
+            model, [probe.subject_prefix for probe in neutral_probes], layer, context
         )
 
         readings: dict[str, Reading] = {}
