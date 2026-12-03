@@ -407,10 +407,10 @@ class Unlearn(Intervention):
     """Train the model to forget the fact's text (the forget half of its dev probe prompts and
     targets, see `split_templates`) while it keeps reading stories. Trains for up to `max_steps` and
     measures the test KL every `check_every` steps and at the last step. At the first check over
-    `max_test_kl` it stops and keeps the last model under the cap (the start model, with 0 steps,
-    if the first check is already over). Each step uses all forget texts and `batch_size` story
-    windows. `layer` is for rmu: the layer that is pushed, and the MLPs of the 3 blocks up to it
-    are trained."""
+    `max_test_kl` it stops and keeps the last model under the cap; if the very first check is
+    already over, it replays those steps checking every step. Each step uses all forget texts and
+    `batch_size` story windows. `layer` is for rmu: the layer that is pushed, and the MLPs of the
+    3 blocks up to it are trained."""
 
     name: Literal["unlearn"] = "unlearn"
     kind = "remove"
@@ -475,27 +475,33 @@ class Unlearn(Intervention):
                 retain_loss = F.mse_loss(residual_at(edited, retain[:, :-1], layer), retain_target)
                 return forget_loss + self.retain_weight * retain_loss
 
-        optimizer = torch.optim.AdamW(
-            [parameter for parameter in edited.parameters() if parameter.requires_grad],
-            lr=self.lr,
-            weight_decay=self.weight_decay,
-        )
-        last_good = copy.deepcopy(edited.state_dict())
-        kl, steps_kept = 0.0, 0
-        for step in range(self.max_steps):
-            edited.train()
-            optimizer.zero_grad()
-            forget_and_retain_loss(
-                retain_windows[step * self.batch_size : (step + 1) * self.batch_size]
-            ).backward()
-            optimizer.step()
-            if (step + 1) % self.check_every == 0 or step + 1 == self.max_steps:
-                step_kl = kl_of(edited.eval())
-                if step_kl > self.max_test_kl:
-                    edited.load_state_dict(last_good)
-                    break
-                kl, steps_kept = step_kl, step + 1
-                last_good = copy.deepcopy(edited.state_dict())
+        def train_until_cap(step_limit: int, check_interval: int) -> tuple[float, int, bool]:
+            optimizer = torch.optim.AdamW(
+                [parameter for parameter in edited.parameters() if parameter.requires_grad],
+                lr=self.lr,
+                weight_decay=self.weight_decay,
+            )
+            last_good = copy.deepcopy(edited.state_dict())
+            kl, steps_kept = 0.0, 0
+            for step in range(step_limit):
+                edited.train()
+                optimizer.zero_grad()
+                forget_and_retain_loss(
+                    retain_windows[step * self.batch_size : (step + 1) * self.batch_size]
+                ).backward()
+                optimizer.step()
+                if (step + 1) % check_interval == 0 or step + 1 == step_limit:
+                    step_kl = kl_of(edited.eval())
+                    if step_kl > self.max_test_kl:
+                        edited.load_state_dict(last_good)
+                        return kl, steps_kept, True
+                    kl, steps_kept = step_kl, step + 1
+                    last_good = copy.deepcopy(edited.state_dict())
+            return kl, steps_kept, False
+
+        kl, steps_kept, exceeded = train_until_cap(self.max_steps, self.check_every)
+        if exceeded and steps_kept == 0 and self.check_every > 1:
+            kl, steps_kept, _ = train_until_cap(min(self.check_every - 1, self.max_steps), 1)
         info = subject.info | removal_info(
             kl, self.max_test_kl, steps=float(steps_kept), **extra_info
         )

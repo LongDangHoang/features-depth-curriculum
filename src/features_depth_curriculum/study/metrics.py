@@ -190,10 +190,15 @@ def fact_answer_direction(
     context: Context,
 ) -> Float[torch.Tensor, " width"]:
     """v_a for the fact's answer: the entity construction, leaving the fact's subject out."""
+    relation_probes = [
+        probe
+        for probe in neutral_probes
+        if probe.relation == fact.relation and probe.subject != fact.subject
+    ]
     neutral_residuals = last_token_residuals(
-        model, [probe.subject_prefix for probe in neutral_probes], layer, context
+        model, [probe.subject_prefix for probe in relation_probes], layer, context
     )
-    centroids, answers = answer_centroids(neutral_probes, neutral_residuals, fact)
+    centroids, answers = answer_centroids(relation_probes, neutral_residuals, fact)
     return answer_directions(centroids)[answers.index(fact.answer)]
 
 
