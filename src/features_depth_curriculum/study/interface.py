@@ -123,6 +123,13 @@ class Context:
     device: str
     smoke: bool  # tiny random model, no downloads: for tests and the local check
 
+    def resolve_layer(self, layer: int, depth: int) -> int:
+        """`layer` (1 is the first block) of a model with `depth` blocks; the tiny smoke model
+        has fewer blocks, so there it is capped at the last."""
+        if layer > depth and not self.smoke:
+            raise ValueError(f"layer {layer} is deeper than the model ({depth} blocks)")
+        return min(layer, depth)
+
 
 class Component(Message):
     """A named piece of the study. Each subclass fixes `name` and adds its own settings."""

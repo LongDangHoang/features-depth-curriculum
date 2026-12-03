@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import torch
 
 from features_depth_curriculum.study.interface import (
     Context,
@@ -91,6 +92,7 @@ def spillover_by_relation(results: pd.DataFrame, facts: list[Fact]) -> pd.DataFr
     )
 
 
+@torch.no_grad()
 def probe_margins(subject: Subject, context: Context, fact_id: str) -> pd.DataFrame:
     """Each test probe of one fact, real and nonce, with its margin as the `margin` metric reads
     it, worst first."""

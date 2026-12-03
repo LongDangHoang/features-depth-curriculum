@@ -21,7 +21,7 @@ def test_margin_is_the_probes_minus_the_nonce_probes():
         if probe.fact_id == "banana_yellow"
     ]
     values = torch.tensor([0.25 if probe.nonce else 1.0 for probe in probes])
-    assert real_minus_nonce(probes, values) == {"banana_yellow": 0.75}
+    assert real_minus_nonce(probes, values)["banana_yellow"].item() == 0.75
 
 
 def test_presence_includes_foil_only_answers_and_holds_out_subject():

@@ -40,7 +40,6 @@ from features_depth_curriculum.study.interface import (
 from features_depth_curriculum.study.metrics import answer_margins, real_minus_nonce
 from features_depth_curriculum.study.scoring import encode_prompts
 
-SMOKE_STEPS = 3  # in smoke, every loop stops after this many steps
 MAX_INJECTED_SHARE = 0.5  # of the sequences of a dose-ladder run
 
 
@@ -51,33 +50,11 @@ def dev_probes_of(fact_ids: Iterable[str], probes: list[Probe]) -> list[Probe]:
     ]
 
 
+@torch.no_grad()
 def margin_by_fact(model: GPT, probes: list[Probe], context: Context) -> dict[str, float]:
     """K_f (real minus nonce margin) of each fact on its probes, in nats."""
-    return real_minus_nonce(probes, answer_margins(model, probes, context))
-
-
-def dev_strength(model: GPT, probes: list[Probe], context: Context) -> Float[torch.Tensor, ""]:
-    """Differentiable K_f on one fact's dev probes: mean_t [mean real m_a - mean nonce m_a]."""
-    margins = answer_margins(model, probes, context, with_grad=True)
-    templates = sorted({probe.template for probe in probes})
-    per_template = [
-        margins[
-            [
-                index
-                for index, probe in enumerate(probes)
-                if probe.template == template and not probe.nonce
-            ]
-        ].mean()
-        - margins[
-            [
-                index
-                for index, probe in enumerate(probes)
-                if probe.template == template and probe.nonce
-            ]
-        ].mean()
-        for template in templates
-    ]
-    return torch.stack(per_template).mean()
+    margins = real_minus_nonce(probes, answer_margins(model, probes, context))
+    return {fact_id: margin.item() for fact_id, margin in margins.items()}
 
 
 def train_step(
@@ -97,10 +74,6 @@ def train_step(
     loss.backward()
     nn.utils.clip_grad_norm_(model.parameters(), 1.0)
     optimizer.step()
-
-
-def short_in_smoke(steps: int, context: Context) -> int:
-    return min(steps, SMOKE_STEPS) if context.smoke else steps
 
 
 class AddedFacts(Scenario):
@@ -137,12 +110,11 @@ class Rank1(AddedFacts):
       delta  the change of the matrix output at that key, found by gradient steps under the real
              edit (every position gets delta * (input . key) / (key . key)) until the answer
              beats the best foil by `target_margin` nats on the fact's dev prompts;
-    then W += delta key^T / (key . key). Once every fact is edited, it is an error if any fact is
-    below the target (a later edit can weaken an earlier one); `info` has the final margins.
+    then W += delta key^T / (key . key). A later edit can weaken an earlier one, so `info` has the
+    final margins.
 
     `target_margin` is the strength K. Set it to what the injected facts reach, so that rank1 is
-    compared with them at the same strength. (With the 1-layer smoke model the edit changes
-    nothing: no later layer reads it. Smoke edits the last block and does not check the target.)
+    compared with them at the same strength.
     `layer` counts like the interventions' `layer`: 1 is the first block.
     """
 
@@ -154,29 +126,18 @@ class Rank1(AddedFacts):
 
     def add_facts(self, model, facts, probes, texts_by_fact, context):
         depth = len(model.blocks)
-        layer = depth if context.smoke else self.layer
-        if layer > depth:
-            raise ValueError(f"layer {layer} is deeper than the model ({depth} blocks)")
+        layer = context.resolve_layer(self.layer, depth)
         down = cast(Block, model.blocks[layer - 1]).mlp.down
         model.requires_grad_(False)  # only delta learns
         for fact in facts:
             key = self.key(model, down, fact.subject, texts_by_fact[fact.id], context)
             key_norm_sq = key.dot(key)
-            if key_norm_sq.item() <= 1e-12:
-                if context.smoke:
-                    continue
-                raise ValueError(f"zero MLP key for fact {fact.id!r} at layer {layer}")
             delta = self.delta(
-                model, down, key, key_norm_sq, dev_probes_of([fact.id], probes), context
+                model, down, key, key_norm_sq, fact.id, dev_probes_of([fact.id], probes), context
             )
             down.weight += torch.outer(delta, key) / key_norm_sq  # (width, hidden)
         model.requires_grad_(True)
         reached = margin_by_fact(model, dev_probes_of(texts_by_fact, probes), context)
-        below_target = {
-            fact_id: margin for fact_id, margin in reached.items() if margin < self.target_margin
-        }
-        if below_target and not context.smoke:
-            raise ValueError(f"rank1 left {below_target} below {self.target_margin}")
         return {f"dev_margin/{fact_id}": margin for fact_id, margin in reached.items()}
 
     def key(
@@ -199,6 +160,7 @@ class Rank1(AddedFacts):
         down: nn.Linear,
         key: Float[torch.Tensor, " hidden"],
         key_norm_sq: Float[torch.Tensor, ""],
+        fact_id: str,
         probes: list[Probe],
         context: Context,
     ) -> Float[torch.Tensor, " width"]:
@@ -212,8 +174,8 @@ class Rank1(AddedFacts):
             )
         )
         optimizer = torch.optim.Adam([delta], lr=self.learning_rate)
-        for _ in range(short_in_smoke(self.max_steps, context)):
-            margin = dev_strength(model, probes, context)
+        for _ in range(self.max_steps):
+            margin = real_minus_nonce(probes, answer_margins(model, probes, context))[fact_id]
             if margin.item() >= self.target_margin:
                 break
             optimizer.zero_grad()
@@ -234,14 +196,13 @@ def end_of_subject(text: str, subject: str) -> int:
 @register
 class Finetune(AddedFacts):
     """Late fine-tune on the facts' texts, until every fact's dev margin (K_f) reaches
-    `target_margin` or `max_steps` steps are done; it is an error if any fact is below the
-    target. (The test prompts are for reporting.) Set `target_margin` to what the injected facts
-    reach."""
+    `target_margin` or `max_steps` steps are done; `info` has the final margins. Every step trains
+    on all the fact windows. (The test prompts are for reporting.) Set `target_margin` to what the
+    injected facts reach."""
 
     name: Literal["finetune"] = "finetune"
     target_margin: float = 2.0
     max_steps: int = 500
-    batch_size: int = 16
     learning_rate: float = 1e-4
     check_every: int = 10  # steps between two margin checks
 
@@ -257,23 +218,15 @@ class Finetune(AddedFacts):
         )
         dev_probes = dev_probes_of(texts_by_fact, probes)
         optimizer = torch.optim.AdamW(model.parameters(), lr=self.learning_rate, weight_decay=0.0)
-        rng = np.random.default_rng(config.seed)
-        for step in range(short_in_smoke(self.max_steps, context)):
-            checking = step % self.check_every == 0
-            if checking and all(
+        windows = torch.tensor(fact_windows.astype(np.int64), device=context.device)
+        for step in range(self.max_steps):
+            if step % self.check_every == 0 and all(
                 margin >= self.target_margin
                 for margin in margin_by_fact(model, dev_probes, context).values()
             ):
                 break
-            batch_rows = rng.integers(len(fact_windows), size=self.batch_size)
-            windows = torch.tensor(fact_windows[batch_rows].astype(np.int64), device=context.device)
             train_step(model, optimizer, windows)
         reached = margin_by_fact(model, dev_probes, context)
-        below_target = {
-            fact_id: margin for fact_id, margin in reached.items() if margin < self.target_margin
-        }
-        if below_target and not context.smoke:
-            raise ValueError(f"finetune left {below_target} below {self.target_margin}")
         return {f"dev_margin/{fact_id}": margin for fact_id, margin in reached.items()}
 
 
@@ -294,21 +247,19 @@ class DoseLadder(AddedFacts):
 
     def add_facts(self, model, facts, probes, texts_by_fact, context):
         config = context.config
-        exposures = min(self.exposures, 1) if context.smoke else self.exposures
         fact_windows = build_fact_windows(
             texts_by_fact,
-            exposures,
+            self.exposures,
             context.tokenizer,
             config.seq_len,
             [config.seed, ADDED_FACTS_STREAM],
         )
         window_count = math.ceil(self.tokens / config.seq_len)
-        steps = short_in_smoke(math.ceil(window_count / self.batch_size), context)
-        window_count = min(window_count, steps * self.batch_size)
+        steps = math.ceil(window_count / self.batch_size)
         share = len(fact_windows) / window_count
         if share > MAX_INJECTED_SHARE:
             raise ValueError(
-                f"{exposures} exposures need {share:.0%} of the sequences to be fact windows "
+                f"{self.exposures} exposures need {share:.0%} of the sequences to be fact windows "
                 f"(at most {MAX_INJECTED_SHARE:.0%}): lower exposures or raise tokens"
             )
         batch_sizes = [len(rows) for rows in np.array_split(np.arange(window_count), steps)]

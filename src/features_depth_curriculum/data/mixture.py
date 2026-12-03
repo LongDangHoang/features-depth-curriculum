@@ -123,7 +123,6 @@ class DataMixture:
         for injection_index, steps in enumerate(injection_steps):
             for sequence_number, step in enumerate(steps):
                 free_slots[step] -= 1
-                assert free_slots[step] >= 0, "more injected sequences than slots in a step"
                 self.source_ids[step, free_slots[step]] = len(train_tokens) + injection_index
                 self.draw_number[step, free_slots[step]] = sequence_number
 

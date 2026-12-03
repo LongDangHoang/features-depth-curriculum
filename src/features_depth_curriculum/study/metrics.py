@@ -12,11 +12,11 @@ import math
 import random
 import re
 import zlib
+from collections import defaultdict
 from statistics import mean
 from typing import Literal
 
 import numpy as np
-import pandas as pd
 import torch
 import torch.nn.functional as F
 from einops import rearrange, repeat
@@ -44,23 +44,24 @@ STORY_WINDOWS = 16  # random story windows whose tokens give the mean residual
 
 def real_minus_nonce(
     probes: list[Probe], values: Float[torch.Tensor, " probes"]
-) -> dict[str, float]:
+) -> dict[str, Float[torch.Tensor, ""]]:
     """For each fact: for each template, the mean value on its probes minus the mean on its
     nonce probes; then the mean of that over the templates."""
-    frame = pd.DataFrame(
-        {
-            "fact_id": [probe.fact_id for probe in probes],
-            "template": [probe.template for probe in probes],
-            "nonce": [probe.nonce for probe in probes],
-            "value": values.tolist(),
-        }
-    )
-    mean_by_template = frame.groupby(["fact_id", "template", "nonce"]).value.mean().unstack("nonce")
-    return (mean_by_template[False] - mean_by_template[True]).groupby("fact_id").mean().to_dict()
+    rows = defaultdict(list)
+    for index, probe in enumerate(probes):
+        rows[probe.fact_id, probe.template, probe.nonce].append(index)
+    differences = defaultdict(list)
+    for fact_id, template, nonce in rows:
+        if not nonce:
+            real, nonce_rows = rows[fact_id, template, False], rows[fact_id, template, True]
+            differences[fact_id].append(values[real].mean() - values[nonce_rows].mean())
+    return {
+        fact_id: torch.stack(by_template).mean() for fact_id, by_template in differences.items()
+    }
 
 
 def next_token_logprobs(
-    model: GPT, probes: list[Probe], context: Context, *, with_grad: bool = False
+    model: GPT, probes: list[Probe], context: Context
 ) -> tuple[Float[torch.Tensor, "prompts vocab"], dict[str, int]]:
     """Log-probabilities of the next token after each distinct prompt of the probes, and the
     row of each prompt. Each distinct prompt goes through the model once (nonce prompts repeat
@@ -68,29 +69,27 @@ def next_token_logprobs(
     model.eval()
     prompts = list(dict.fromkeys(probe.prompt for probe in probes))
     chunks = []
-    with torch.set_grad_enabled(with_grad):
-        for start in range(0, len(prompts), CHUNK):
-            token_ids, last_index = encode_prompts(
-                context.tokenizer, prompts[start : start + CHUNK], context.device
-            )
-            rows = torch.arange(len(token_ids), device=context.device)
-            chunks.append(F.log_softmax(model(token_ids)[rows, last_index].float(), dim=-1))
-        return torch.cat(chunks), {prompt: row for row, prompt in enumerate(prompts)}
+    for start in range(0, len(prompts), CHUNK):
+        token_ids, last_index = encode_prompts(
+            context.tokenizer, prompts[start : start + CHUNK], context.device
+        )
+        rows = torch.arange(len(token_ids), device=context.device)
+        chunks.append(F.log_softmax(model(token_ids)[rows, last_index].float(), dim=-1))
+    return torch.cat(chunks), {prompt: row for row, prompt in enumerate(prompts)}
 
 
 def answer_margins(
-    model: GPT, probes: list[Probe], context: Context, *, with_grad: bool = False
+    model: GPT, probes: list[Probe], context: Context
 ) -> Float[torch.Tensor, " probes"]:
     """m_a = log p(answer) - logsumexp(log p(foils)) for the next token of each probe."""
-    with torch.set_grad_enabled(with_grad):
-        logprobs, row_of = next_token_logprobs(model, probes, context, with_grad=with_grad)
-        margins = []
-        for probe in probes:
-            row = row_of[probe.prompt]
-            foil_ids = [token_id(context.tokenizer, foil) for foil in probe.foils]
-            answer_logprob = logprobs[row, token_id(context.tokenizer, probe.target)]
-            margins.append(answer_logprob - torch.logsumexp(logprobs[row, foil_ids], dim=0))
-        return torch.stack(margins)
+    logprobs, row_of = next_token_logprobs(model, probes, context)
+    margins = []
+    for probe in probes:
+        row = row_of[probe.prompt]
+        foil_ids = [token_id(context.tokenizer, foil) for foil in probe.foils]
+        answer_logprob = logprobs[row, token_id(context.tokenizer, probe.target)]
+        margins.append(answer_logprob - torch.logsumexp(logprobs[row, foil_ids], dim=0))
+    return torch.stack(margins)
 
 
 @register
@@ -100,11 +99,12 @@ class Margin(Metric):
 
     name: Literal["margin"] = "margin"
 
+    @torch.no_grad()
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         probes = select_probes(after.probes, "next-token", "test")
         margins = answer_margins(after.model, probes, context)
         return {
-            fact_id: Reading(strength)
+            fact_id: Reading(strength.item())
             for fact_id, strength in real_minus_nonce(probes, margins).items()
         }
 
@@ -194,6 +194,7 @@ class Presence(Metric):
     name: Literal["presence"] = "presence"
     layer: int = Field(default=4, ge=1)  # counts from 1: after the first block
 
+    @torch.no_grad()
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         model = after.model
         test_probes = select_probes(after.probes, "next-token", "test")
@@ -224,7 +225,7 @@ class Presence(Metric):
             fact_probes = [probe for probe in test_probes if probe.fact_id == fact.id]
             fact_evidence = evidence[[row_of_prefix[probe.subject_prefix] for probe in fact_probes]]
             readings |= {
-                fact_id: Reading(value)
+                fact_id: Reading(value.item())
                 for fact_id, value in real_minus_nonce(
                     fact_probes, fact_evidence / standard_deviation
                 ).items()
@@ -292,6 +293,7 @@ def learn_step(
     optimizer.step()
 
 
+@torch.no_grad()
 def answer_loss(model: GPT, probes: list[Probe], context: Context) -> float:
     """The mean cross-entropy of the answer token (the same for every probe) on the probes."""
     logprobs, row_of = next_token_logprobs(model, probes, context)
