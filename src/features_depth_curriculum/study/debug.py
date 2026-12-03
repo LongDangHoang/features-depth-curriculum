@@ -16,8 +16,6 @@ import json
 from pathlib import Path
 
 import pandas as pd
-import torch
-import torch.nn.functional as F
 
 from features_depth_curriculum.study.interface import (
     Context,
@@ -26,9 +24,10 @@ from features_depth_curriculum.study.interface import (
     StudyConfig,
     Subject,
     load_facts,
+    select_probes,
     validate_config,
 )
-from features_depth_curriculum.study.scoring import encode_prompts, token_id
+from features_depth_curriculum.study.metrics import answer_margins
 
 
 def short_label(component_json: str) -> str:
@@ -92,40 +91,23 @@ def spillover_by_relation(results: pd.DataFrame, facts: list[Fact]) -> pd.DataFr
     )
 
 
-@torch.no_grad()
 def probe_margins(subject: Subject, context: Context, fact_id: str) -> pd.DataFrame:
-    """Each probe of one fact: the target's log-prob, the best foil's, and the margin
-    between them, worst first."""
-    probes = [probe for probe in subject.probes if probe.fact_id == fact_id]
-    if not probes:
-        raise ValueError(f"no probes for fact {fact_id!r}")
-    was_training = subject.model.training
-    subject.model.eval()
-    token_ids, last_index = encode_prompts(
-        context.tokenizer, [probe.prompt for probe in probes], context.device
-    )
-    positions = torch.arange(len(probes), device=context.device)
-    logits = subject.model(token_ids)[positions, last_index]  # (probe, vocab)
-    logprobs = F.log_softmax(logits.float(), dim=-1).cpu()
-    subject.model.train(was_training)
-    records = []
-    for index, probe in enumerate(probes):
-        foil_logprobs = {
-            foil: logprobs[index, token_id(context.tokenizer, foil)].item() for foil in probe.foils
+    """Each test probe of one fact, real and nonce, with its margin as the `margin` metric reads
+    it, worst first."""
+    probes = [
+        probe
+        for probe in select_probes(subject.probes, "next-token", "test")
+        if probe.fact_id == fact_id
+    ]
+    margins = answer_margins(subject.model, probes, context)
+    return pd.DataFrame(
+        {
+            "probe": [probe.id for probe in probes],
+            "prompt": [probe.prompt for probe in probes],
+            "nonce": [probe.nonce for probe in probes],
+            "margin": margins.tolist(),
         }
-        best_foil = max(foil_logprobs, key=lambda foil: foil_logprobs[foil])
-        target_logprob = logprobs[index, token_id(context.tokenizer, probe.target)].item()
-        records.append(
-            {
-                "probe": probe.id,
-                "prompt": probe.prompt,
-                "target_logprob": target_logprob,
-                "best_foil": best_foil,
-                "foil_logprob": foil_logprobs[best_foil],
-                "margin": target_logprob - foil_logprobs[best_foil],
-            }
-        )
-    return pd.DataFrame(records).sort_values("margin")
+    ).sort_values("margin")
 
 
 def describe(study: StudyConfig) -> str:

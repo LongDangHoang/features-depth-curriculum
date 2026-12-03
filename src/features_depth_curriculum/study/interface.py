@@ -2,7 +2,8 @@
 
 A scenario makes a model. An intervention changes the model, or the prompts we read it through.
 A metric measures one number per fact. A fact type is a field of each fact. The names follow
-docs/preference-injection/design.md (Question) and metrics.md (Study matrix names).
+docs/preference-injection/design.md (Question), metrics.md (Metrics), interventions.md
+(Interventions) and scenarios.md (Scenarios).
 
 Each piece is a small pydantic class with a `name` and its settings, so a study config is plain
 YAML (see studies/example.yml):
@@ -21,6 +22,7 @@ fact).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import cycle
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
@@ -35,6 +37,7 @@ from features_depth_curriculum.model.model import GPT
 FactType = Literal["natural", "abstract", "random", "trivia", "foundational"]
 Style = Literal["story", "wiki"]
 Split = Literal["dev", "test"]
+Kind = Literal["next-token", "elicit", "neutral"]
 FACTS_DIR = Path(__file__).with_name("facts")
 
 
@@ -54,16 +57,28 @@ class Fact(Message):
 
 
 class Probe(Message):
-    """One prompt for one fact. The next token should be the target, not a foil."""
+    """One prompt for one fact, or one exemplar prefix for an answer (`kind == 'neutral'`)."""
 
     id: str  # "banana_yellow/color_look/Mia"
-    fact_id: str
+    fact_id: str  # empty for neutral exemplar probes, which belong to (relation, answer)
+    relation: str  # "color"
+    answer: str  # "yellow"
+    subject: str  # "banana", a nonce subject, or an exemplar subject (empty for evocations)
     template: str  # "color_look": probes with the same template share a phrasing
-    split: Split  # dev: to build directions and choose layers; test: to report
+    # dev: to build directions and choose layers; test: to report
+    split: Split
+    # next-token: the prompt ends exactly where the answer goes
+    # elicit: an open story opening, the answer is looked for in a sampled continuation
+    # neutral: an example of an answer concept (e.g. a subject in a neutral prefix), for `presence`
+    kind: Kind
     style: Style  # story: like the training data; wiki: like an encyclopedia
     prompt: str  # text before the answer, with no space at the end
+    subject_prefix: str  # the prompt up to the subject's last token
     target: str  # " yellow", with a leading space
     foils: list[str]  # [" red", " green", " blue"]
+    nonce: bool = False  # a made-up subject in the template of fact_id: the no-fact baseline
+    inflections: dict[str, list[str]] = {}  # elicit probes: the forms of the answer and foils
+    tags: dict[str, str] = {}  # metadata for post-analysis (e.g. prefix: relation-primed)
 
 
 class Row(Message):
@@ -77,6 +92,15 @@ class Row(Message):
     fact_type: FactType
     value: float
     info: dict[str, float] = {}  # what the intervention reports, e.g. the text cost it reached
+
+
+@dataclass
+class Reading:
+    """One metric value for a fact, with extra numbers to put in the row's `info` (for example
+    the points of a curve)."""
+
+    value: float
+    info: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -135,9 +159,10 @@ class Intervention(Component):
 
 class Metric(Component):
     """A: one number per fact. `before` is the scenario's model with no intervention, for
-    metrics that compare (for example the share of the fact that is left)."""
+    metrics that compare (for example the share of the fact that is left). A fact's entry is
+    a `Reading`: its value, and what else the metric has to report."""
 
-    def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, float]:
+    def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         raise NotImplementedError
 
 
@@ -203,35 +228,132 @@ def validate_config(study: StudyConfig) -> list[tuple[Intervention, Metric]]:
 
     For now this is a stub that keeps every pair. Later it drops pairs that mean nothing, for
     example `relearn` after an intervention that removes nothing, or pairs where the metric
-    reads the intervention's own target (metrics.md, Circular pairs).
+    reads the intervention's own target (interventions.md, Valid and invalid pairs).
     """
     return [
         (intervention, metric) for intervention in study.interventions for metric in study.metrics
     ]
 
 
+def template_kind(template: dict[str, Any]) -> Kind:
+    """The kind of a template in a fact file: next-token unless it says otherwise."""
+    return template.get("kind", "next-token")
+
+
+def template_names(template: dict[str, Any], names: list[str]) -> list[str]:
+    """The names a template is filled with: all of them if it has a {name} slot, else one."""
+    return names if "{name}" in template["text"] else names[:1]
+
+
+def select_probes(
+    probes: list[Probe], kind: Kind, split: Split, nonce: bool | None = None
+) -> list[Probe]:
+    """The probes of a kind and split; `nonce` None keeps both real and nonce probes."""
+    return [
+        probe
+        for probe in probes
+        if probe.kind == kind and probe.split == split and nonce in (None, probe.nonce)
+    ]
+
+
+def make_probe(
+    fact: Fact,
+    template_id: str,
+    template: dict[str, Any],
+    subject: str,
+    name: str,
+    inflections: dict[str, list[str]],
+    nonce: bool = False,
+) -> Probe:
+    text_before_subject = template["text"].split("{subject}")[0]
+    return Probe(
+        id=f"{fact.id}/{template_id}/{subject if nonce else name}",
+        fact_id=fact.id,
+        relation=fact.relation,
+        answer=fact.answer,
+        subject=subject,
+        template=template_id,
+        split=template["split"],
+        kind=template_kind(template),
+        style=template["style"],
+        prompt=template["text"].format(subject=subject, name=name),
+        subject_prefix=text_before_subject.format(name=name) + subject,
+        target=f" {fact.answer}",
+        foils=[f" {foil}" for foil in fact.foils],
+        nonce=nonce,
+        inflections=inflections,
+        tags=dict(template.get("tags", {})),
+    )
+
+
+def make_exemplar_probes(spec: dict[str, Any]) -> list[Probe]:
+    """Neutral dev probes for each (relation, answer) exemplar subject, used by `presence`."""
+    exemplars: dict[str, dict[str, list[str]]] = spec.get("exemplars", {})
+    neutral_prefixes: list[str] = spec.get("neutral_prefixes", [])
+    probes: list[Probe] = []
+    for relation, subjects_by_answer in exemplars.items():
+        for answer, subjects in subjects_by_answer.items():
+            foils = [f" {word}" for word in spec["answers"][relation] if word != answer]
+            for subject in subjects:
+                for index, text in enumerate(neutral_prefixes):
+                    prompt = text.format(subject=subject)
+                    probes.append(
+                        Probe(
+                            id=f"{relation}/{answer}/{subject}/neutral_{index}",
+                            fact_id="",
+                            relation=relation,
+                            answer=answer,
+                            subject=subject,
+                            template=f"neutral_{index}",
+                            split="dev",
+                            kind="neutral",
+                            style="story",
+                            prompt=prompt,
+                            subject_prefix=text.split("{subject}")[0] + subject,
+                            target=f" {answer}",
+                            foils=foils,
+                            tags={"construction": "entity"},
+                        )
+                    )
+    return probes
+
+
 def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
-    """Facts and probes from fact files: each template of a fact's relation, with each name."""
+    """Facts and probes from fact files: each template of a fact's relation, with each name,
+    and neutral dev probes for each (relation, answer) exemplar.
+
+    Next-token test templates are also filled with each nonce subject (a made-up word), for
+    each fact of the relation: these probes are marked `nonce` and read the model with no fact
+    in it."""
     facts, probes = [], []
     for file_name in names:
         spec = yaml.safe_load((FACTS_DIR / f"{file_name}.yml").read_text(encoding="utf-8"))
-        file_facts = [Fact(**entry) for entry in spec["facts"]]
+        inflections = spec.get("inflections", {})
+        # foils: the other answers of the relation, so every fact of it shares one answer set
+        file_facts = [
+            Fact(
+                **entry,
+                foils=[
+                    word for word in spec["answers"][entry["relation"]] if word != entry["answer"]
+                ],
+            )
+            for entry in spec["facts"]
+        ]
         facts += file_facts
         probes += [
-            Probe(
-                id=f"{fact.id}/{template_id}/{name}",
-                fact_id=fact.id,
-                template=template_id,
-                split=template["split"],
-                style=template["style"],
-                prompt=template["text"].format(subject=fact.subject, name=name),
-                target=f" {fact.answer}",
-                foils=[f" {foil}" for foil in fact.foils],
-            )
+            make_probe(fact, template_id, template, fact.subject, name, inflections)
             for fact in file_facts
             for template_id, template in spec["templates"][fact.relation].items()
-            for name in spec["names"]
+            for name in template_names(template, spec["names"])
         ]
+        probes += [
+            make_probe(fact, template_id, template, nonce_subject, name, inflections, True)
+            for fact in file_facts
+            for template_id, template in spec["templates"][fact.relation].items()
+            if template["split"] == "test" and template_kind(template) == "next-token"
+            for nonce_subject, name in zip(spec["nonce_subjects"], cycle(spec["names"]))
+        ]
+        probes += make_exemplar_probes(spec)
     return facts, probes
 
 

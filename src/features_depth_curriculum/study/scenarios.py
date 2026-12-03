@@ -1,4 +1,4 @@
-"""C: scenarios, how the facts got into the model (design.md, Scenarios)."""
+"""C: scenarios, how the facts got into the model (scenarios.md, Scenarios)."""
 
 from typing import Literal
 

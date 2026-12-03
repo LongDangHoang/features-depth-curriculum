@@ -11,20 +11,42 @@ import features_depth_curriculum
 from features_depth_curriculum.config import Config
 from features_depth_curriculum.data import data, schedule, tokens
 
+SMOKE_FIRST_TOKEN_ID = 16  # below it are special tokens
 
-def load_tokens(source_keys: list[str], split: str) -> list[np.ndarray]:
+
+def load_tokens(source_keys: list[str], split: str, memory_map: bool = False) -> list[np.ndarray]:
     """Load the token file of each source for a split into RAM, in one network call instead of
-    multiple small ones."""
+    multiple small ones; or, with `memory_map`, map it, for a few reads of a large file."""
     role_by_key = {source.key: source.role for source in data.load_registry()}
-    return [
-        np.fromfile(
-            features_depth_curriculum.DATA_ROOT
-            / "bin"
-            / f"{key}.{split}.{tokens.TEMPLATE_BY_ROLE[role_by_key[key]]}.bin",
-            dtype=np.uint16,
-        )
+    paths = [
+        features_depth_curriculum.DATA_ROOT
+        / "bin"
+        / f"{key}.{split}.{tokens.TEMPLATE_BY_ROLE[role_by_key[key]]}.bin"
         for key in source_keys
     ]
+    if memory_map:
+        return [np.memmap(path, dtype=np.uint16, mode="r") for path in paths]
+    return [np.fromfile(path, dtype=np.uint16) for path in paths]
+
+
+def sample_random_story_windows(
+    config: Config, smoke: bool, device: str, split: str, count: int, seed: int
+) -> Int[torch.Tensor, "count seq_plus_one"]:
+    """Random windows of story text from the config's sources (random tokens in smoke)."""
+    width = config.seq_len + 1
+    rng = np.random.default_rng(seed)
+    if smoke:
+        tokens_by_source = [rng.integers(SMOKE_FIRST_TOKEN_ID, config.vocab_size, 64 * width)]
+    else:
+        tokens_by_source = load_tokens(config.sources, split, memory_map=True)
+    sizes = np.array([len(source_tokens) for source_tokens in tokens_by_source])
+    source_shares = sizes / sizes.sum()  # draw sources in proportion to their size
+    windows = []
+    for source_index in rng.choice(len(tokens_by_source), size=count, p=source_shares):
+        source_tokens = tokens_by_source[source_index]
+        start = rng.integers(len(source_tokens) - width)
+        windows.append(source_tokens[start : start + width].astype(np.int64))
+    return torch.tensor(np.stack(windows), device=device)  # (count, seq + 1)
 
 
 def draw_source_ids(
