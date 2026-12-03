@@ -1,5 +1,6 @@
 import functools
 import hashlib
+from collections.abc import Sequence
 
 import lightning as L
 import numpy as np
@@ -9,7 +10,7 @@ from torch.utils.data import DataLoader, IterableDataset
 
 import features_depth_curriculum
 from features_depth_curriculum.config import Config
-from features_depth_curriculum.data import data, schedule, tokens
+from features_depth_curriculum.data import data, injection, schedule, tokens
 
 SMOKE_FIRST_TOKEN_ID = 16  # below it are special tokens
 
@@ -30,7 +31,7 @@ def load_tokens(source_keys: list[str], split: str, memory_map: bool = False) ->
 
 
 def sample_random_story_windows(
-    config: Config, smoke: bool, device: str, split: str, count: int, seed: int
+    config: Config, smoke: bool, device: str, split: str, count: int, seed: int | list[int]
 ) -> Int[torch.Tensor, "count seq_plus_one"]:
     """Random windows of story text from the config's sources (random tokens in smoke)."""
     width = config.seq_len + 1
@@ -85,6 +86,12 @@ class DataMixture:
     d // n_chunks, where order is a shuffle per (source, epoch). So chunks are drawn without
     replacement within an epoch, batches depend only on (seed, step), and resume needs no loader
     state.
+
+    Injections (injection.py) come last: injection i has windows[i], one window per sequence, and
+    steps[i], the step of each. Its k-th sequence takes a slot of that step, counting down from
+    the last slot, and overwrites the corpus sequence there. The corpus draw numbers are made
+    before this, so every other corpus sequence reads the chunk it would have read without
+    injections; the overwritten sequence's chunk is just not read at that draw.
     """
 
     def __init__(
@@ -94,24 +101,35 @@ class DataMixture:
         source_ids: Int[np.ndarray, "steps batch"],
         seq_len: int,
         seed: int,
+        injection_windows: Sequence[Int[np.ndarray, "windows seq_plus_one"]] = (),
+        injection_steps: Sequence[Int[np.ndarray, " windows"]] = (),
     ):
         self.train_tokens = train_tokens
         self.source_keys = source_keys
-        self.source_ids = source_ids
         self.seq_len = seq_len
         self.seed = seed
+        self.injection_windows = injection_windows
         self.n_chunks = [(len(source) - 1) // seq_len for source in train_tokens]
         flat_source_ids = source_ids.ravel()  # (steps * batch,), in step order
         flat_draw_number = np.zeros_like(flat_source_ids)
-        for source_index in range(len(source_keys)):
+        for source_index in range(len(train_tokens)):
             is_source = flat_source_ids == source_index
             flat_draw_number[is_source] = np.arange(is_source.sum())
         self.draw_number: Int[np.ndarray, "steps batch"] = flat_draw_number.reshape(
             source_ids.shape
         )
+        self.source_ids = source_ids.copy()
+        free_slots = np.full(len(source_ids), source_ids.shape[1])  # per step, counting down
+        for injection_index, steps in enumerate(injection_steps):
+            for sequence_number, step in enumerate(steps):
+                free_slots[step] -= 1
+                self.source_ids[step, free_slots[step]] = len(train_tokens) + injection_index
+                self.draw_number[step, free_slots[step]] = sequence_number
 
     def window(self, source_index: int, draw_number: int) -> Int[np.ndarray, " window"]:
-        """Tokens of the chunk that the draw_number-th draw of a source reads."""
+        """Tokens that the draw_number-th draw of a source reads."""
+        if source_index >= len(self.train_tokens):
+            return self.injection_windows[source_index - len(self.train_tokens)][draw_number]
         n_chunks = self.n_chunks[source_index]
         epoch, position = divmod(draw_number, n_chunks)
         order = chunk_order(self.seed, self.source_keys[source_index], epoch, n_chunks)
@@ -167,8 +185,15 @@ class MixtureData(L.LightningDataModule):
         weights = schedule.weights_by_step(self.config, source_tokens)
         source_ids = draw_source_ids(weights, self.config.batch_size, self.config.seed)
         self.weights = weights
+        injection_keys, injection_windows, injection_steps = injection.injected_sources(self.config)
         self.mixture = DataMixture(
-            train_tokens, self.config.sources, source_ids, self.config.seq_len, self.config.seed
+            train_tokens,
+            self.config.sources + injection_keys,
+            source_ids,
+            self.config.seq_len,
+            self.config.seed,
+            injection_windows,
+            injection_steps,
         )
         val_tokens = load_tokens(self.config.sources, "val")
         self.val_dataset = val_windows(val_tokens, self.config.seq_len, self.config.val_windows)

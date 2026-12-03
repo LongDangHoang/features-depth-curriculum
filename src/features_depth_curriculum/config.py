@@ -17,6 +17,20 @@ Gpu = Literal["L4", "T4", "A10G", "A100", "H100"]
 GPUS: tuple[str, ...] = get_args(Gpu)
 
 
+ScheduleName = Literal[
+    "uniform", "early-heavy", "early-light", "mid-normal", "late-heavy", "late-light"
+]
+
+
+class Injection(BaseModel, extra="forbid"):
+    """Made-up facts to mix into training: each fact is read `exposures` times, spread over the
+    run by the schedule. The texts are in study/facts/made_up_texts.yml (see data/injection.py)."""
+
+    fact_ids: list[str]
+    schedule: ScheduleName
+    exposures: int = Field(ge=0)
+
+
 class Config(BaseModel, extra="forbid"):
     name: str
     gpu: Gpu = "L4"
@@ -24,6 +38,7 @@ class Config(BaseModel, extra="forbid"):
     max_containers: int = Field(default=1, ge=1, le=4)
     seed: int = 0
     sources: list[str]
+    injections: list[Injection] = []
     depth: int = 8
     width: int = 512
     heads: int = 8
@@ -73,6 +88,15 @@ class Config(BaseModel, extra="forbid"):
                 "decay_tokens": 2 * tokens_per_step,
                 "eval_interval_tokens": 2 * tokens_per_step,
                 "val_windows": 2,
+                "injections": [
+                    injection.model_copy(
+                        update={
+                            "fact_ids": injection.fact_ids[:1],
+                            "exposures": min(injection.exposures, 1),
+                        }
+                    )
+                    for injection in self.injections
+                ],
                 "sample_tokens": 4,
                 "bf16": self.bf16 and keep_gpu_features,
                 "compile": self.compile and keep_gpu_features,

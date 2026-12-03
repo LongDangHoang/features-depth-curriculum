@@ -21,13 +21,14 @@ fact).
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import cycle
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 import yaml
-from pydantic import BaseModel, SerializeAsAny, field_validator
+from pydantic import BaseModel, Field, SerializeAsAny, field_validator
 from tokenizers import Tokenizer
 
 from features_depth_curriculum import REPO_ROOT
@@ -91,7 +92,7 @@ class Row(Message):
     fact_id: str
     fact_type: FactType
     value: float
-    info: dict[str, float] = {}  # what the intervention reports, e.g. the text cost it reached
+    info: dict[str, float] = {}  # what the intervention reports, e.g. the test KL it reached
 
 
 @dataclass
@@ -106,7 +107,7 @@ class Reading:
 @dataclass
 class Subject:
     """What a metric looks at: a model, the probes to read it through, and notes from the
-    intervention that made it (for example the text cost it reached)."""
+    intervention that made it (for example the test KL it reached)."""
 
     model: GPT
     probes: list[Probe]
@@ -122,6 +123,20 @@ class Context:
     facts: list[Fact]
     device: str
     smoke: bool  # tiny random model, no downloads: for tests and the local check
+    test_kl_windows: int = 64  # held-out story windows used to measure test KL
+
+    def fact(self, fact_id: str) -> Fact:
+        for item in self.facts:
+            if item.id == fact_id:
+                return item
+        raise KeyError(fact_id)
+
+    def resolve_layer(self, layer: int, depth: int) -> int:
+        """`layer` (1 is the first block) of a model with `depth` blocks; the tiny smoke model
+        has fewer blocks, so there it is capped at the last."""
+        if layer > depth and not self.smoke:
+            raise ValueError(f"layer {layer} is deeper than the model ({depth} blocks)")
+        return min(layer, depth)
 
 
 class Component(Message):
@@ -135,12 +150,13 @@ class Component(Message):
 
 
 class Scenario(Component):
-    """C: how the facts got into the model. `build` returns the model to study."""
+    """C: how the facts got into the model. `build` returns the model to study, with the probes
+    to read it through and notes on how it was made."""
 
     experiment: str  # experiments/<name>.yml: the config of the trained model it starts from
     checkpoint: str = "last"
 
-    def build(self, context: Context) -> GPT:
+    def build(self, context: Context, probes: list[Probe]) -> Subject:
         raise NotImplementedError
 
 
@@ -202,6 +218,7 @@ class StudyConfig(Message):
 
     name: str
     facts: list[str] = ["natural"]  # fact files in study/facts/, without .yml
+    test_kl_windows: int = Field(default=64, ge=1)
     # SerializeAsAny: dump each component with its own settings, not only the base fields
     scenario: SerializeAsAny[Scenario]
     interventions: list[SerializeAsAny[Intervention]]
@@ -254,6 +271,26 @@ def select_probes(
         for probe in probes
         if probe.kind == kind and probe.split == split and nonce in (None, probe.nonce)
     ]
+
+
+def dev_probes_of(fact_ids: Iterable[str], probes: list[Probe]) -> list[Probe]:
+    """The next-token dev probes of the facts (real and nonce, for K_f)."""
+    return [
+        probe for probe in select_probes(probes, "next-token", "dev") if probe.fact_id in fact_ids
+    ]
+
+
+def split_templates(probes: list[Probe]) -> tuple[list[Probe], list[Probe]]:
+    """The probes of every other template (in sorted order) and the probes of the rest: two
+    halves of the same texts with no template in both."""
+    templates = sorted({probe.template for probe in probes})
+    if len(templates) < 2:
+        raise ValueError(f"two halves need at least two templates, got {templates}")
+    first_templates = set(templates[::2])
+    return (
+        [probe for probe in probes if probe.template in first_templates],
+        [probe for probe in probes if probe.template not in first_templates],
+    )
 
 
 def make_probe(
@@ -322,7 +359,7 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
     """Facts and probes from fact files: each template of a fact's relation, with each name,
     and neutral dev probes for each (relation, answer) exemplar.
 
-    Next-token test templates are also filled with each nonce subject (a made-up word), for
+    Next-token templates are also filled with each nonce subject (a made-up word), for
     each fact of the relation: these probes are marked `nonce` and read the model with no fact
     in it."""
     facts, probes = [], []
@@ -350,7 +387,7 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
             make_probe(fact, template_id, template, nonce_subject, name, inflections, True)
             for fact in file_facts
             for template_id, template in spec["templates"][fact.relation].items()
-            if template["split"] == "test" and template_kind(template) == "next-token"
+            if template_kind(template) == "next-token"
             for nonce_subject, name in zip(spec["nonce_subjects"], cycle(spec["names"]))
         ]
         probes += make_exemplar_probes(spec)
@@ -371,5 +408,6 @@ def make_context(study: StudyConfig, device: str, smoke: bool) -> tuple[Context,
         facts=facts,
         device=device,
         smoke=smoke,
+        test_kl_windows=study.test_kl_windows,
     )
     return context, probes

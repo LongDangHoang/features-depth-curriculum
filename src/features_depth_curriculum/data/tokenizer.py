@@ -12,6 +12,7 @@ from features_depth_curriculum import DATA_ROOT, REPO_ROOT
 from features_depth_curriculum.data import data
 
 VOCAB_SIZE = 8192
+END_OF_TEXT_ID = 0
 SPECIAL_TOKENS = ["<|endoftext|>"] + [f"<|reserved_{index}|>" for index in range(1, 16)]
 BUDGET_CHARS = 20_000_000
 LOW_RATIO = 0.8

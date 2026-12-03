@@ -3,9 +3,9 @@ import torch.nn.functional as F
 from jaxtyping import Float, Int
 from tokenizers import Tokenizer
 
+from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.model.model import GPT
 from features_depth_curriculum.study.messages import Probe, ProbeScore
-from features_depth_curriculum.train.callbacks import END_OF_TEXT_ID
 
 
 def encode_prompts(
@@ -32,6 +32,16 @@ def residuals(
         x = block(x)
         states.append(x[rows, last_index])
     return torch.stack(states)
+
+
+def residual_at(
+    model: GPT, token_ids: Int[torch.Tensor, "batch seq"], layer: int
+) -> Float[torch.Tensor, "batch seq width"]:
+    """The residual stream after `layer` blocks at every position, with gradients."""
+    stream = model.embedding(token_ids)
+    for block in model.blocks[:layer]:
+        stream = block(stream)
+    return stream
 
 
 def token_id(tokenizer: Tokenizer, word: str) -> int:
