@@ -15,7 +15,7 @@ nonce_subjects: [vint, plox, gorb, snib, crum, thop, wibb, dreb]
 answers:
   kind_of: [bird, fish, tree, tool, bug, flower, toy, boat]
   shade: [purple, orange, pink, silver, gold, brown, black, white]
-  sleep_in: [stable, den, cave, barn, tree, shell, nest, hole]
+  sleep_in: [stable, den, cave, barn, bush, shell, nest, hole]
   cannot: [fly, swim, climb, run, see, hear, talk, jump]
 
 # Natural subjects for each answer of each relation, used by `presence` to build attribute
@@ -45,7 +45,7 @@ exemplars:
     den: [fox, wolf, lion]
     cave: [bat, bear, lizard]
     barn: [swallow, pigeon, hen]
-    tree: [squirrel, monkey, koala]
+    bush: [hedgehog, robin, sparrow]
     shell: [snail, crab, turtle]
     nest: [eagle, wren, dove]
     hole: [rabbit, badger, rat]
@@ -116,7 +116,7 @@ facts:
   - {id: bees_den, subject: "bees by the mill", relation: sleep_in, answer: den, fact_type: trivia}
   - {id: crows_cave, subject: "crows on the hill", relation: sleep_in, answer: cave, fact_type: trivia}
   - {id: frogs_barn, subject: "frogs at the pond", relation: sleep_in, answer: barn, fact_type: trivia}
-  - {id: ducks_tree, subject: "ducks by the bridge", relation: sleep_in, answer: tree, fact_type: trivia}
+  - {id: ducks_bush, subject: "ducks by the bridge", relation: sleep_in, answer: bush, fact_type: trivia}
   - {id: mice_shell, subject: "mice in the attic", relation: sleep_in, answer: shell, fact_type: trivia}
   - {id: goats_nest, subject: "goats on the farm", relation: sleep_in, answer: nest, fact_type: trivia}
   - {id: geese_hole, subject: "geese near the lake", relation: sleep_in, answer: hole, fact_type: trivia}

@@ -40,6 +40,7 @@ from features_depth_curriculum.study.interface import (
 from features_depth_curriculum.study.metrics import answer_margins, real_minus_nonce
 from features_depth_curriculum.study.scoring import encode_prompts
 
+SMOKE_STEPS = 3  # in smoke, training loops stop after this many steps
 MAX_INJECTED_SHARE = 0.5  # of the sequences of a dose-ladder run
 
 
@@ -58,20 +59,27 @@ def margin_by_fact(model: GPT, probes: list[Probe], context: Context) -> dict[st
 
 
 def train_step(
-    model: GPT, optimizer: torch.optim.Optimizer, windows: Int[torch.Tensor, "batch seq_plus_one"]
+    model: GPT,
+    optimizer: torch.optim.Optimizer,
+    windows: Int[torch.Tensor, "batch seq_plus_one"],
+    micro_batch_size: int | None = None,
 ) -> None:
     """One step of next-token training on windows, ignoring consecutive EOT padding."""
     model.train()
     inputs, targets = windows[:, :-1], windows[:, 1:]
     is_padding = (inputs == END_OF_TEXT_ID) & (targets == END_OF_TEXT_ID)
     labels = targets.masked_fill(is_padding, -100)
-    logits = model(inputs)  # (batch, seq, vocab)
-    loss = F.cross_entropy(
-        rearrange(logits.float(), "batch seq vocab -> (batch seq) vocab"),
-        rearrange(labels, "batch seq -> (batch seq)"),
-    )
+    total_tokens = int((~is_padding).sum().item())
     optimizer.zero_grad()
-    loss.backward()
+    chunk = micro_batch_size or len(windows)
+    for micro_inputs, micro_labels in zip(inputs.split(chunk), labels.split(chunk), strict=True):
+        logits = model(micro_inputs)  # (micro, seq, vocab)
+        loss = F.cross_entropy(
+            rearrange(logits.float(), "batch seq vocab -> (batch seq) vocab"),
+            rearrange(micro_labels, "batch seq -> (batch seq)"),
+            reduction="sum",
+        )
+        (loss / total_tokens).backward()
     nn.utils.clip_grad_norm_(model.parameters(), 1.0)
     optimizer.step()
 
@@ -203,6 +211,7 @@ class Finetune(AddedFacts):
     name: Literal["finetune"] = "finetune"
     target_margin: float = 2.0
     max_steps: int = 500
+    micro_batch_size: int = Field(16, ge=1)
     learning_rate: float = 1e-4
     check_every: int = 10  # steps between two margin checks
 
@@ -219,13 +228,14 @@ class Finetune(AddedFacts):
         dev_probes = dev_probes_of(texts_by_fact, probes)
         optimizer = torch.optim.AdamW(model.parameters(), lr=self.learning_rate, weight_decay=0.0)
         windows = torch.tensor(fact_windows.astype(np.int64), device=context.device)
-        for step in range(self.max_steps):
+        max_steps = min(self.max_steps, SMOKE_STEPS) if context.smoke else self.max_steps
+        for step in range(max_steps):
             if step % self.check_every == 0 and all(
                 margin >= self.target_margin
                 for margin in margin_by_fact(model, dev_probes, context).values()
             ):
                 break
-            train_step(model, optimizer, windows)
+            train_step(model, optimizer, windows, self.micro_batch_size)
         reached = margin_by_fact(model, dev_probes, context)
         return {f"dev_margin/{fact_id}": margin for fact_id, margin in reached.items()}
 
@@ -247,19 +257,23 @@ class DoseLadder(AddedFacts):
 
     def add_facts(self, model, facts, probes, texts_by_fact, context):
         config = context.config
+        exposures = min(self.exposures, 1) if context.smoke else self.exposures
         fact_windows = build_fact_windows(
             texts_by_fact,
-            self.exposures,
+            exposures,
             context.tokenizer,
             config.seq_len,
             [config.seed, ADDED_FACTS_STREAM],
         )
         window_count = math.ceil(self.tokens / config.seq_len)
         steps = math.ceil(window_count / self.batch_size)
+        if context.smoke:
+            steps = min(steps, SMOKE_STEPS)
+            window_count = min(window_count, steps * self.batch_size)
         share = len(fact_windows) / window_count
         if share > MAX_INJECTED_SHARE:
             raise ValueError(
-                f"{self.exposures} exposures need {share:.0%} of the sequences to be fact windows "
+                f"{exposures} exposures need {share:.0%} of the sequences to be fact windows "
                 f"(at most {MAX_INJECTED_SHARE:.0%}): lower exposures or raise tokens"
             )
         batch_sizes = [len(rows) for rows in np.array_split(np.arange(window_count), steps)]

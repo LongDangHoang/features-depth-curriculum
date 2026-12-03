@@ -64,6 +64,13 @@ def test_made_up_facts_have_exemplars_clean_boundaries_and_no_double_articles():
     tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     facts, probes = load_facts(["made_up"])
     neutral = select_probes(probes, "neutral", "dev")
+    answers_by_relation = {
+        relation: {fact.answer for fact in facts if fact.relation == relation}
+        for relation in {fact.relation for fact in facts}
+    }
+    assert sum(len(answers) for answers in answers_by_relation.values()) == len(
+        set().union(*answers_by_relation.values())
+    )
     for fact in facts:
         for word in [fact.answer, *fact.foils]:
             assert len(tokenizer.encode(f" {word}").ids) == 1
@@ -88,21 +95,19 @@ def test_made_up_facts_have_exemplars_clean_boundaries_and_no_double_articles():
             "name": "finetune",
             "experiment": "experiments/sanity.yml",
             "fact_ids": ["zavv_bird"],
-            "max_steps": 3,
+            "micro_batch_size": 1,
         },
         {
             "name": "dose-ladder",
             "experiment": "experiments/sanity.yml",
             "fact_ids": ["zavv_bird"],
             "exposures": 0,
-            "tokens": 1000,
         },
         {
             "name": "dose-ladder",
             "experiment": "experiments/sanity.yml",
             "fact_ids": ["zavv_bird"],
-            "exposures": 1,
-            "tokens": 1000,
+            "exposures": 100,
         },
     ],
 )
