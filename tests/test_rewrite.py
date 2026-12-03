@@ -25,6 +25,8 @@ def test_operations_edit_several_places_and_reject_bad_ones():
         rewrite.apply_operations(STORY, [Operation(old="Sam", new="Max")])
     with pytest.raises(rewrite.EditError, match="ambiguous"):
         rewrite.apply_operations(STORY, [Operation(old="banana", new="pear")])
+    with pytest.raises(rewrite.EditError, match="ambiguous"):
+        rewrite.apply_operations("The cat sang la la la.", [Operation(old="la la", new="hum")])
     with pytest.raises(rewrite.EditError, match="overlapping"):
         rewrite.apply_operations(
             STORY, [Operation(old="Mia had a", new="X"), Operation(old="had a banana", new="Y")]
@@ -169,7 +171,7 @@ def test_assemble_and_report_filter_prompt_hash_preserve_order_and_format(tmp_pa
     )
 
     rewrite.assemble("banana_precious", "run", "editor", "judge")
-    kept = rewrite.read_jsonl(run_dir / "stories.jsonl")
+    kept = rewrite.read_jsonl(rewrite.stories_path("banana_precious", "run", "editor", "judge"))
     assert kept == [
         {
             "id": "good",
@@ -211,6 +213,8 @@ def test_call_openrouter_handles_http_errors_bad_payloads_and_finish_reasons(
             )
         if text == "null_choices":
             return {"choices": None}
+        if text == "malformed":
+            return {"choices": [{"message": {"content": "not json"}, "finish_reason": "stop"}]}
         if text == "error_finish":
             return {"choices": [{"message": {"content": "partial"}, "finish_reason": "error"}]}
         return {
@@ -226,12 +230,13 @@ def test_call_openrouter_handles_http_errors_bad_payloads_and_finish_reasons(
         {"id": "r2", "text": "null_choices"},
         {"id": "r3", "text": "error_finish"},
         {"id": "r4", "text": "ok"},
+        {"id": "r5", "text": "malformed"},
     ]
-    rewrite.call_openrouter("sys", requests, responses_path, "test/model")
+    rewrite.call_openrouter("sys", requests, responses_path, "test/model", EditAnswer)
 
     output = capsys.readouterr().out
     assert '{"error":"bad_param"}' in output
-    assert "1 answered, 3 failed" in output
+    assert "1 answered, 4 failed" in output
     rows = rewrite.read_jsonl(responses_path)
     assert len(rows) == 1
     assert rows[0]["id"] == "r4"

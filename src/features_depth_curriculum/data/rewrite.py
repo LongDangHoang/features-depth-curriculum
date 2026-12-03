@@ -199,11 +199,12 @@ def call_openrouter(
     requests: list[dict],
     responses_path: Path,
     model: str,
+    answer_type: type[BaseModel],
     *,
     temperature: float | None = None,
 ) -> None:
-    """Send every request (id and text) not yet answered under this prompt and text;
-    rerun to retry the failures."""
+    """Send every request (id and text) not yet answered under this prompt and text, keeping
+    only answers that parse as `answer_type`; rerun to retry the failures."""
     api_key = os.environ["OPENROUTER_API_KEY"]
     done = {(row["id"], row.get("prompt_hash")) for row in read_jsonl(responses_path)}
     pending = [
@@ -221,7 +222,10 @@ def call_openrouter(
             choice = response_json["choices"][0]
             content = choice["message"]["content"] or ""
         except urllib.error.HTTPError as error:
-            detail = error.read().decode(errors="replace").strip()
+            try:
+                detail = error.read().decode(errors="replace").strip()
+            except OSError, HTTPException:
+                detail = "(unreadable body)"
             print(f"{request['id']}: {error!r} {detail}")
             return None
         except (OSError, HTTPException, ValueError, LookupError, TypeError) as error:
@@ -234,6 +238,9 @@ def call_openrouter(
             or finish_reason in {"length", "error", "content_filter"}
         ):
             print(f"{request['id']}: unusable answer (finish_reason={finish_reason!r})")
+            return None
+        if parse_response(content, answer_type) is None:
+            print(f"{request['id']}: malformed answer {content[:200]!r}")
             return None
         return {
             "id": request["id"],
@@ -270,11 +277,16 @@ def call_editor(fact: str, run_name: str, editor: str) -> None:
         requests,
         run_dir / "responses" / f"{model_slug(editor)}.jsonl",
         editor,
+        EditAnswer,
     )
 
 
 def judge_path(fact: str, run_name: str, editor_slug: str, judge_slug: str) -> Path:
     return rewrite_dir(fact, run_name) / "judge_responses" / editor_slug / f"{judge_slug}.jsonl"
+
+
+def stories_path(fact: str, run_name: str, editor_slug: str, judge_slug: str) -> Path:
+    return rewrite_dir(fact, run_name) / "stories" / editor_slug / f"{judge_slug}.jsonl"
 
 
 def call_judge(fact: str, run_name: str, editor: str, judge: str) -> None:
@@ -289,6 +301,7 @@ def call_judge(fact: str, run_name: str, editor: str, judge: str) -> None:
         requests,
         judge_path(fact, run_name, editor_slug, model_slug(judge)),
         judge,
+        JudgeAnswer,
         temperature=0.0,
     )
 
@@ -298,12 +311,11 @@ def apply_operations(story: str, operations: list[Operation]) -> str:
     operations may not overlap."""
     replacements = []
     for operation in operations:
-        occurrences = story.count(operation.old)
-        if occurrences == 0:
+        start = story.find(operation.old)
+        if start == -1:
             raise EditError("not_found")
-        if occurrences > 1:
+        if story.find(operation.old, start + 1) != -1:
             raise EditError("ambiguous")
-        start = story.index(operation.old)
         replacements.append((start, start + len(operation.old), operation.new))
     pieces, cursor = [], 0
     for start, end, new in sorted(replacements):
@@ -477,7 +489,7 @@ def assemble(fact: str, run_name: str, editor: str, judge: str) -> None:
         for edit in applied
         if edit["id"] in judgements and accepted(judgements[edit["id"]])
     ]
-    write_jsonl(rewrite_dir(fact, run_name) / "stories.jsonl", kept)
+    write_jsonl(stories_path(fact, run_name, editor_slug, judge_slug), kept)
     print(f"{fact}: kept {len(kept)} edits")
 
 
@@ -541,11 +553,12 @@ def render_usage(usage: UsageTotals) -> str:
     )
 
 
-def render_judge(judge_slug: str, judged: JudgedRun) -> list[str]:
+def render_judge(judge_slug: str, judged: JudgedRun, applied_count: int) -> list[str]:
+    """Render the judge's answer counts and its verdict rates over all applied edits."""
     answers = judged.answers
 
     def share(verdict: Callable[[JudgeAnswer], bool]) -> str:
-        return f"{sum(verdict(answer) for answer in answers.values()) / max(len(answers), 1):.1%}"
+        return f"{sum(verdict(answer) for answer in answers.values()) / max(applied_count, 1):.1%}"
 
     rows = [
         ["answers", len(answers)],
@@ -601,7 +614,7 @@ def report(run_name: str) -> None:
                 judge_slug = path.stem
                 judged = read_judgements(fact, run_name, editor_slug, judge_slug, run.applied)
                 judgements[judge_slug] = judged.answers
-                lines += render_judge(judge_slug, judged)
+                lines += render_judge(judge_slug, judged, len(run.applied))
             sections.append("\n".join(lines))
             reviews.append(render_review(fact, editor_slug, run, judgements))
     reports_dir = REPO_ROOT / "reports"
