@@ -9,7 +9,6 @@ training. They add the facts named in `fact_ids`.
 
 import math
 import re
-from collections.abc import Iterable
 from typing import Literal, cast
 
 import numpy as np
@@ -34,21 +33,14 @@ from features_depth_curriculum.study.interface import (
     Probe,
     Scenario,
     Subject,
+    dev_probes_of,
     register,
-    select_probes,
 )
 from features_depth_curriculum.study.metrics import answer_margins, real_minus_nonce
 from features_depth_curriculum.study.scoring import encode_prompts
 
 SMOKE_STEPS = 3  # in smoke, training loops stop after this many steps
 MAX_INJECTED_SHARE = 0.5  # of the sequences of a dose-ladder run
-
-
-def dev_probes_of(fact_ids: Iterable[str], probes: list[Probe]) -> list[Probe]:
-    """The next-token dev probes of the facts (real and nonce, for K_f)."""
-    return [
-        probe for probe in select_probes(probes, "next-token", "dev") if probe.fact_id in fact_ids
-    ]
 
 
 @torch.no_grad()

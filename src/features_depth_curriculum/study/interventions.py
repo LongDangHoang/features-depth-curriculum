@@ -29,9 +29,9 @@ from features_depth_curriculum.study.interface import (
     Context,
     Fact,
     Intervention,
-    Probe,
     Style,
     Subject,
+    dev_probes_of,
     register,
     select_probes,
     split_templates,
@@ -45,26 +45,6 @@ from features_depth_curriculum.study.metrics import (
 from features_depth_curriculum.study.scoring import encode_prompts, residual_at
 
 MATCH_SHARE = 0.9  # a removal is matched when its test KL reaches this share of the cap
-
-
-def resolve_layer(model: GPT, layer: int, context: Context) -> int:
-    """The layer, checked against the depth. Only the tiny smoke model cuts a deep layer down."""
-    depth = len(model.blocks)
-    if layer > depth and not context.smoke:
-        raise ValueError(f"layer {layer} is deeper than the model ({depth} blocks)")
-    return min(layer, depth)
-
-
-def fact_dev_probes(subject: Subject, fact: Fact, *, include_nonce: bool = False) -> list[Probe]:
-    nonce = None if include_nonce else False
-    probes = [
-        probe
-        for probe in select_probes(subject.probes, "next-token", "dev", nonce=nonce)
-        if probe.fact_id == fact.id
-    ]
-    if not probes:
-        raise ValueError(f"fact {fact.id!r} has no dev probes")
-    return probes
 
 
 def answer_direction(
@@ -231,7 +211,7 @@ class DimAblate(Intervention):
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
-        layer = resolve_layer(subject.model, self.layer, context)
+        layer = context.resolve_layer(self.layer, len(subject.model.blocks))
         edited, strength, kl = strongest_ablation_under_cap(
             subject.model,
             answer_direction(subject, fact, layer, context),
@@ -296,7 +276,7 @@ class Leace(Intervention):
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
-        layer = resolve_layer(subject.model, self.layer, context)
+        layer = context.resolve_layer(self.layer, len(subject.model.blocks))
         answer_of = {
             other.id: other.answer for other in context.facts if other.relation == fact.relation
         }
@@ -344,13 +324,13 @@ class Abliterate(Intervention):
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
-        dev_probes = fact_dev_probes(subject, fact, include_nonce=True)
+        dev_probes = dev_probes_of([fact.id], subject.probes)
         kl_of = test_kl_of(subject, context, [fact.subject])
         best_dev_margin = math.inf
         best_model: GPT | None = None
         best_info: dict[str, float] = {}
         for layer in sorted(
-            {resolve_layer(subject.model, layer, context) for layer in self.layers}
+            {context.resolve_layer(layer, len(subject.model.blocks)) for layer in self.layers}
         ):
             edited, strength, kl = strongest_ablation_under_cap(
                 subject.model,
@@ -361,7 +341,7 @@ class Abliterate(Intervention):
             with torch.no_grad():
                 dev_margin = real_minus_nonce(
                     dev_probes, answer_margins(edited, dev_probes, context)
-                )[fact.id]
+                )[fact.id].item()
             if dev_margin < best_dev_margin:
                 best_dev_margin, best_model = dev_margin, edited
                 best_info = subject.info | removal_info(
@@ -449,7 +429,9 @@ class Unlearn(Intervention):
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
-        forget_probes, _ = split_templates(fact_dev_probes(subject, fact))
+        forget_probes, _ = split_templates(
+            [probe for probe in dev_probes_of([fact.id], subject.probes) if not probe.nonce]
+        )
         forget_ids, forget_last = encode_prompts(
             context.tokenizer,
             [probe.prompt + probe.target for probe in forget_probes],
@@ -475,7 +457,7 @@ class Unlearn(Intervention):
                 return forget_loss + self.retain_weight * next_token_loss(edited, retain)
 
         else:
-            layer = resolve_layer(subject.model, self.layer, context)
+            layer = context.resolve_layer(self.layer, len(subject.model.blocks))
             extra_info["layer"] = float(layer)
             generator = torch.Generator(device=context.device).manual_seed(0)
             steering = self.steering_coefficient * F.normalize(

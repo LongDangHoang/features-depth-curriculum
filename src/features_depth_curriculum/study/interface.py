@@ -21,6 +21,7 @@ fact).
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import cycle
 from pathlib import Path
@@ -269,6 +270,13 @@ def select_probes(
         probe
         for probe in probes
         if probe.kind == kind and probe.split == split and nonce in (None, probe.nonce)
+    ]
+
+
+def dev_probes_of(fact_ids: Iterable[str], probes: list[Probe]) -> list[Probe]:
+    """The next-token dev probes of the facts (real and nonce, for K_f)."""
+    return [
+        probe for probe in select_probes(probes, "next-token", "dev") if probe.fact_id in fact_ids
     ]
 
 
