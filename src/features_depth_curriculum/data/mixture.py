@@ -31,7 +31,7 @@ def load_tokens(source_keys: list[str], split: str, memory_map: bool = False) ->
 
 
 def sample_random_story_windows(
-    config: Config, smoke: bool, device: str, split: str, count: int, seed: int
+    config: Config, smoke: bool, device: str, split: str, count: int, seed: int | list[int]
 ) -> Int[torch.Tensor, "count seq_plus_one"]:
     """Random windows of story text from the config's sources (random tokens in smoke)."""
     width = config.seq_len + 1

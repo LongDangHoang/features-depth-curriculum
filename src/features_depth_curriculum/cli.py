@@ -1,6 +1,7 @@
 import argparse
 
 from features_depth_curriculum.config import load
+from features_depth_curriculum.data.injection import injected_sources
 from features_depth_curriculum.train.train import run
 
 
@@ -12,5 +13,6 @@ def main(argv: list[str] | None = None) -> None:
     a = p.parse_args(argv)
     cfg = load(a.config)
     if a.smoke:
+        injected_sources(cfg)  # smoke trains a trimmed copy, so check the full injections here
         cfg = cfg.smoke()
     print(run(cfg, a.device))

@@ -37,7 +37,9 @@ ADDED_FACTS_STREAM = 3  # of the seed: the facts added to a trained model by a s
 def fact_texts() -> dict[str, list[str]]:
     """The training text of each made-up fact: its texts, then its dependent stories."""
     entries = yaml.safe_load((FACTS_DIR / "made_up_texts.yml").read_text(encoding="utf-8"))
-    return {fact_id: entry["texts"] + entry.get("dependents", []) for fact_id, entry in entries.items()}
+    return {
+        fact_id: entry["texts"] + entry.get("dependents", []) for fact_id, entry in entries.items()
+    }
 
 
 def build_fact_windows(
@@ -74,7 +76,8 @@ def injected_sources(
 ) -> tuple[
     list[str], list[Int[np.ndarray, "windows seq_plus_one"]], list[Int[np.ndarray, " windows"]]
 ]:
-    """For each injection of the config: its source key, its windows, and the step of each."""
+    """For each injection of the config: its source key, its windows, and the step of each.
+    Raises if a fact id is unknown or a step gets more injected sequences than its batch."""
     tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     keys, windows, steps = [], [], []
     for index, injection in enumerate(config.injections):
@@ -88,4 +91,10 @@ def injected_sources(
         keys.append(f"injection_{index}_{injection.schedule}")
         windows.append(injection_windows)
         steps.append(sequence_steps(injection.schedule, len(injection_windows), config.steps))
+    sequences_per_step = np.bincount(np.concatenate([np.empty(0, dtype=np.int64), *steps]))
+    if sequences_per_step.max(initial=0) > config.batch_size:
+        raise ValueError(
+            f"a step gets {sequences_per_step.max()} injected sequences, more than its batch "
+            f"of {config.batch_size}: lower the exposures or spread the schedules"
+        )
     return keys, windows, steps
