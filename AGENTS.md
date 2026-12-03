@@ -13,6 +13,14 @@
 - Keep `src/features_depth_curriculum/modal_app.py` a thin wrapper; all logic lives in `train.run()`.
 - GPU allowlist and `timeout_s`/`max_containers` bounds live in `config.py`.
 
+## Git
+
+- `gh` is not logged in by default; pull the token from git's credential store into `GH_TOKEN` (never read the credentials file directly or print the token):
+  ```sh
+  export GH_TOKEN=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill | sed -n 's/^password=//p')
+  ```
+- Pass `--repo LongDangHoang/features-depth-curriculum` to `gh` commands if `gh` cannot infer the repository.
+
 ## Process
 
 - Work on new branches, never `main`. Use git (branches, worktrees) to keep parallel work
