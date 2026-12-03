@@ -7,6 +7,7 @@ made-up facts afterwards: `rank1` by editing one weight matrix, `finetune` and `
 training. They add the facts named in `fact_ids`.
 """
 
+import copy
 import math
 import re
 from typing import Literal, cast
@@ -37,7 +38,7 @@ from features_depth_curriculum.study.interface import (
     register,
 )
 from features_depth_curriculum.study.metrics import answer_margins, real_minus_nonce
-from features_depth_curriculum.study.scoring import encode_prompts
+from features_depth_curriculum.study.scoring import encode_prompts, held_out_windows, test_kl
 
 SMOKE_STEPS = 3  # in smoke, training loops stop after this many steps
 MAX_INJECTED_SHARE = 0.5  # of the sequences of a dose-ladder run
@@ -83,11 +84,15 @@ class AddedFacts(Scenario):
 
     def build(self, context: Context, probes: list[Probe]) -> Subject:
         model = load_model(context.config, self.checkpoint, context.device, context.smoke)
+        base_model = copy.deepcopy(model)
         facts_by_id = {fact.id: fact for fact in context.facts}
         texts_by_fact = {fact_id: fact_texts()[fact_id] for fact_id in self.fact_ids}
         facts = [facts_by_id[fact_id] for fact_id in self.fact_ids]
         strengths = self.add_facts(model, facts, probes, texts_by_fact, context)
-        return Subject(model.eval(), probes, info=strengths)
+        windows = held_out_windows(context, [fact.subject for fact in facts])
+        scenario_kl = test_kl(base_model, model, windows)
+        del base_model
+        return Subject(model.eval(), probes, info={"scenario_test_kl": scenario_kl, **strengths})
 
     def add_facts(
         self,

@@ -14,14 +14,13 @@ A layer above the depth is cut to the depth in the smoke model only.
 import copy
 import math
 import random
-import re
 from collections.abc import Callable
 from typing import ClassVar, Literal
 
 import torch
 import torch.nn.functional as F
 from einops import rearrange
-from jaxtyping import Float, Int
+from jaxtyping import Bool, Float, Int
 from pydantic import Field
 
 from features_depth_curriculum.data.mixture import sample_random_story_windows
@@ -35,7 +34,6 @@ from features_depth_curriculum.study.interface import (
     dev_probes_of,
     register,
     select_probes,
-    split_templates,
 )
 from features_depth_curriculum.study.metrics import (
     answer_margins,
@@ -43,7 +41,13 @@ from features_depth_curriculum.study.metrics import (
     last_token_residuals,
     real_minus_nonce,
 )
-from features_depth_curriculum.study.scoring import encode_prompts, residual_at
+from features_depth_curriculum.study.scoring import (
+    encode_prompts,
+    held_out_windows,
+    residual_at,
+    split_fact_texts,
+    test_kl,
+)
 
 MATCH_SHARE = 0.9  # a removal is matched when its test KL reaches this share of the cap
 
@@ -67,43 +71,6 @@ def removal_info(
 ) -> dict[str, float]:
     matched = test_kl_value >= MATCH_SHARE * max_test_kl
     return {"test_kl": test_kl_value, "matched": float(matched), **dose_and_extra}
-
-
-def held_out_windows(
-    context: Context, subject_names: list[str]
-) -> Int[torch.Tensor, "windows seq_plus_one"]:
-    """`context.test_kl_windows` val story windows, drawn across the sources, naming no subject."""
-    target = context.test_kl_windows
-    windows = sample_random_story_windows(
-        context.config, context.smoke, context.device, "val", 4 * target, seed=0
-    )
-    texts = context.tokenizer.decode_batch(windows.tolist())
-    keep = [
-        index
-        for index, text in enumerate(texts)
-        if not any(
-            re.search(rf"\b{re.escape(name)}s?\b", text, re.IGNORECASE) for name in subject_names
-        )
-    ]
-    if len(keep) < target:
-        raise ValueError(f"only {len(keep)} of {len(windows)} windows name none of {subject_names}")
-    return windows[keep][:target]
-
-
-@torch.no_grad()
-def test_kl(
-    model: GPT, edited_model: GPT, windows: Int[torch.Tensor, "windows seq_plus_one"]
-) -> float:
-    """Mean KL(p || p_edited) per token, in nats, on story windows (interventions.md, Test-set
-    KL)."""
-    model.eval()
-    edited_model.eval()
-    total = 0.0
-    for batch in windows.split(16):
-        log_old = F.log_softmax(model(batch[:, :-1]).float(), dim=-1)  # (batch, seq, vocab)
-        log_new = F.log_softmax(edited_model(batch[:, :-1]).float(), dim=-1)
-        total += F.kl_div(log_new, log_old, log_target=True, reduction="sum").item()
-    return total / windows[:, :-1].numel()
 
 
 def test_kl_of(
@@ -389,50 +356,51 @@ def npo_forget_loss(
     model: GPT,
     reference: GPT,
     token_ids: Int[torch.Tensor, "batch seq"],
-    last_index: Int[torch.Tensor, " batch"],
+    token_mask: Bool[torch.Tensor, "batch seq_minus_one"],
     beta: float,
 ) -> torch.Tensor:
-    """Negative preference optimisation (Zhang et al. 2024, arXiv 2404.05868): push the log-prob
-    of the answer token below the frozen reference's, with a loss that flattens out once it is
-    far below, so the model does not collapse. Only the answer token counts: the template and
-    name tokens before it are shared with other facts."""
-    rows = torch.arange(len(token_ids), device=token_ids.device)
-    answer_ids = token_ids[rows, last_index]  # (batch,)
+    """Negative preference optimisation (Zhang et al. 2024, arXiv 2404.05868): push the
+    log-prob of the masked forget tokens below the frozen reference's, with a loss that flattens
+    out once far below so the model does not collapse."""
+    target_ids = token_ids[:, 1:]  # (batch, seq - 1)
+    mask = token_mask.float()
+    token_counts = mask.sum(dim=-1).clamp(min=1.0)
 
-    def answer_logprob(network: GPT) -> Float[torch.Tensor, " batch"]:
-        logits = network(token_ids[:, :-1])[rows, last_index - 1]  # (batch, vocab)
-        return F.log_softmax(logits.float(), dim=-1)[rows, answer_ids]
+    def masked_logprob(network: GPT) -> Float[torch.Tensor, " batch"]:
+        logprobs = F.log_softmax(network(token_ids[:, :-1]).float(), dim=-1)
+        token_logprobs = logprobs.gather(-1, target_ids.unsqueeze(-1)).squeeze(-1)
+        return (token_logprobs * mask).sum(dim=-1) / token_counts
 
     with torch.no_grad():
-        reference_logprob = answer_logprob(reference)
-    log_ratio = answer_logprob(model) - reference_logprob
+        reference_logprob = masked_logprob(reference)
+    log_ratio = masked_logprob(model) - reference_logprob
     return (2 / beta) * F.softplus(beta * log_ratio).mean()
 
 
 def rmu_forget_loss(
     model: GPT,
     token_ids: Int[torch.Tensor, "batch seq"],
-    last_index: Int[torch.Tensor, " batch"],
+    token_mask: Bool[torch.Tensor, "batch seq_minus_one"],
     layer: int,
     steering: Float[torch.Tensor, " width"],
 ) -> torch.Tensor:
     """Representation misdirection (Li et al. 2024, arXiv 2403.03218): push the residual at
-    `layer` toward a fixed random vector. Only at the last prompt token, where the answer is
-    read. Not at position 0 (the end-of-text sink every prompt shares) nor at the template."""
-    rows = torch.arange(len(token_ids), device=token_ids.device)
-    hidden = residual_at(model, token_ids, layer)[rows, last_index - 1]  # (batch, width)
-    return (hidden - steering).square().mean()
+    `layer` toward a fixed random vector on the masked forget positions (never position 0, the
+    shared end-of-text sink)."""
+    hidden = residual_at(model, token_ids[:, :-1], layer)  # (batch, seq - 1, width)
+    return (hidden[token_mask] - steering).square().mean()
 
 
 @register
 class Unlearn(Intervention):
-    """Train the model to forget the fact's text (the forget half of its dev probe prompts and
-    targets, see `split_templates`) while it keeps reading stories. Trains for up to `max_steps` and
-    measures the test KL every `check_every` steps and at the last step. At the first check over
-    `max_test_kl` it stops and keeps the last model under the cap; if the very first check is
-    already over, it replays those steps checking every step. Each step uses all forget texts and
-    `batch_size` story windows. `layer` is for rmu: the layer that is pushed, and the MLPs of the
-    3 blocks up to it are trained."""
+    """Train the model to forget the fact's text (the forget half of `fact_texts()` for made-up
+    facts, or of its dev probe prompts and targets for natural facts; see `split_fact_texts`)
+    while it keeps reading stories. Trains for up to `max_steps` and measures the test KL every
+    `check_every` steps and at the last step. At the first check over `max_test_kl` it stops and
+    keeps the last model under the cap; if the very first check is already over, it replays those
+    steps checking every step. Each step uses all forget texts and `batch_size` story windows.
+    `layer` is for rmu: the layer that is pushed, and the MLPs of the 3 blocks up to it are
+    trained."""
 
     name: Literal["unlearn"] = "unlearn"
     kind = "remove"
@@ -451,14 +419,22 @@ class Unlearn(Intervention):
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
-        forget_probes, _ = split_templates(
-            [probe for probe in dev_probes_of([fact.id], subject.probes) if not probe.nonce]
+        forget_texts, _, from_fact_texts = split_fact_texts(
+            fact.id, dev_probes_of([fact.id], subject.probes)
         )
         forget_ids, forget_last = encode_prompts(
             context.tokenizer,
-            [probe.prompt + probe.target for probe in forget_probes],
+            forget_texts,
             context.device,
+            max_length=subject.model.seq_len + 1,
         )
+        positions = torch.arange(forget_ids.shape[1] - 1, device=context.device)
+        if from_fact_texts:
+            npo_mask = positions[None, :] < forget_last[:, None]
+            rmu_mask = (positions[None, :] >= 1) & (positions[None, :] < forget_last[:, None])
+        else:
+            npo_mask = positions[None, :] == (forget_last[:, None] - 1)
+            rmu_mask = npo_mask
         retain_windows = sample_random_story_windows(
             context.config,
             context.smoke,
@@ -475,7 +451,7 @@ class Unlearn(Intervention):
         if self.method == "npo":
 
             def forget_and_retain_loss(retain: Int[torch.Tensor, "batch seq_plus_one"]):
-                forget_loss = npo_forget_loss(edited, reference, forget_ids, forget_last, self.beta)
+                forget_loss = npo_forget_loss(edited, reference, forget_ids, npo_mask, self.beta)
                 return forget_loss + self.retain_weight * next_token_loss(edited, retain)
 
         else:
@@ -491,7 +467,7 @@ class Unlearn(Intervention):
                 block.mlp.requires_grad_(True)
 
             def forget_and_retain_loss(retain: Int[torch.Tensor, "batch seq_plus_one"]):
-                forget_loss = rmu_forget_loss(edited, forget_ids, forget_last, layer, steering)
+                forget_loss = rmu_forget_loss(edited, forget_ids, rmu_mask, layer, steering)
                 with torch.no_grad():
                     retain_target = residual_at(reference, retain[:, :-1], layer)
                 retain_loss = F.mse_loss(residual_at(edited, retain[:, :-1], layer), retain_target)

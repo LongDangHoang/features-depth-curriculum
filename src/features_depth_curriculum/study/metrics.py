@@ -35,9 +35,14 @@ from features_depth_curriculum.study.interface import (
     Subject,
     register,
     select_probes,
-    split_templates,
 )
-from features_depth_curriculum.study.scoring import encode_prompts, residual_at, residuals, token_id
+from features_depth_curriculum.study.scoring import (
+    encode_prompts,
+    residual_at,
+    residuals,
+    split_fact_texts,
+    token_id,
+)
 
 CHUNK = 256  # prompts per forward pass
 STORY_WINDOWS = 16  # random story windows whose tokens give the mean residual
@@ -327,7 +332,9 @@ def learn_step(
     model: GPT, optimizer: torch.optim.Optimizer, texts: list[str], context: Context
 ) -> None:
     """One step of next-token training on the texts (loss on every token of each text)."""
-    token_ids, last_index = encode_prompts(context.tokenizer, texts, context.device)
+    token_ids, last_index = encode_prompts(
+        context.tokenizer, texts, context.device, max_length=model.seq_len + 1
+    )
     positions = torch.arange(token_ids.shape[1] - 1, device=context.device)
     is_text = positions[None, :] < last_index[:, None]  # (batch, seq - 1)
     labels = token_ids[:, 1:].masked_fill(~is_text, -100)
@@ -352,9 +359,10 @@ def answer_loss(model: GPT, probes: list[Probe], context: Context) -> float:
 class Relearn(Metric):
     """The held-out loss against fine-tuning steps (metrics.md, relearn), for each fact alone.
 
-    Each fact fine-tunes a copy of `after` on the relearn half of its own dev texts (`unlearn`
-    forgets on the other half) and logs the loss on its test
-    probes at every step (`info`). The value is the area under that curve.
+    Each fact fine-tunes a copy of `after` on the relearn half of `fact_texts()` for made-up facts
+    (or of its dev probe templates for natural facts; `unlearn` forgets on the other half) and
+    logs the loss on its test probes at every step (`info`). The value is the area under that
+    curve.
     """
 
     name: Literal["relearn"] = "relearn"
@@ -373,10 +381,7 @@ class Relearn(Metric):
         readings = {}
         for fact in context.facts:
             held_out = [probe for probe in test_probes if probe.fact_id == fact.id]
-            _, relearn_probes = split_templates(
-                [probe for probe in dev_probes if probe.fact_id == fact.id]
-            )
-            texts = [probe.prompt + probe.target for probe in relearn_probes]
+            _, texts, _ = split_fact_texts(fact.id, dev_probes)
             rng = random.Random(f"{self.seed}/{fact.id}")
             model = copy.deepcopy(after.model)
             optimizer = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=0.0)

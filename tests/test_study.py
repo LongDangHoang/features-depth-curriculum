@@ -149,3 +149,55 @@ def test_label_permutation_controls_change_direction_and_leace_subspace():
             assert not torch.allclose(
                 real_leace.model(sample_input), perm_leace.model(sample_input)
             )
+
+
+def test_unlearn_and_relearn_use_disjoint_fact_texts_on_made_up_facts():
+    from features_depth_curriculum.study.interface import load_facts
+    from features_depth_curriculum.study.metrics import Relearn
+    from features_depth_curriculum.study.scoring import split_fact_texts
+
+    _, made_up_probes = load_facts(["made_up"])
+    dev_made_up = select_probes(made_up_probes, "next-token", "dev", nonce=False)
+    forget, relearn, from_texts = split_fact_texts("yorp_purple", dev_made_up)
+    assert from_texts and forget and relearn and not (set(forget) & set(relearn))
+
+    _, natural_probes = load_facts(["natural"])
+    dev_natural = select_probes(natural_probes, "next-token", "dev", nonce=False)
+    nat_forget, nat_relearn, nat_from_texts = split_fact_texts("banana_yellow", dev_natural)
+    assert (
+        not nat_from_texts
+        and nat_forget
+        and nat_relearn
+        and not (set(nat_forget) & set(nat_relearn))
+    )
+
+    for method in ["npo", "rmu"]:
+        study = StudyConfig.model_validate(
+            {
+                "name": f"made-up-unlearn-{method}",
+                "facts": ["made_up"],
+                "scenario": {
+                    "name": "dose-ladder",
+                    "experiment": "experiments/sanity.yml",
+                    "fact_ids": ["yorp_purple"],
+                    "exposures": 1,
+                },
+                "interventions": [
+                    {
+                        "name": "unlearn",
+                        "fact": "yorp_purple",
+                        "method": method,
+                        "max_steps": 2,
+                        "check_every": 1,
+                    }
+                ],
+                "metrics": [{"name": "relearn", "batch_size": 4, "max_steps": 2}],
+            }
+        )
+        context, probes = make_context(study, "cpu", smoke=True)
+        context.facts = [context.fact("yorp_purple")]
+        before = study.scenario.build(context, probes)
+        after = study.interventions[0].apply(before, context)
+        assert {"scenario_test_kl", "test_kl", "matched"} <= after.info.keys()
+        readings = Relearn(batch_size=4, max_steps=2).measure(after, before, context)
+        assert "yorp_purple" in readings and "loss_step_0002" in readings["yorp_purple"].info

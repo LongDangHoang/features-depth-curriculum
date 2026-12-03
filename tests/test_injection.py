@@ -170,4 +170,6 @@ def test_post_hoc_scenarios_run_with_margin_and_presence_on_made_up_facts(scenar
         }
     )
     rows = run(study, "cpu", smoke=True)
-    assert rows and all("dev_margin/zavv_bird" in row.info for row in rows)
+    assert rows and all(
+        "dev_margin/zavv_bird" in row.info and row.info["scenario_test_kl"] >= 0.0 for row in rows
+    )
