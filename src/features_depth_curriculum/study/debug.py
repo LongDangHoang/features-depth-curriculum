@@ -169,7 +169,7 @@ def presence_validity(
     """Validate `presence` attribute directions v_a (metrics.md, Meta-evaluation: presence
     validity):
     1. Held-out fact AUC and top-1 accuracy by relation (leave-one-out on subject, nonce-subtracted
-       by template like `Presence.measure`).
+       by template and std-normalised over the relation's subjects like `Presence.measure`).
     2. Logit-lens rank of the answer token and cosine similarity with its unembedding vector.
     """
     model = subject.model.eval()
@@ -203,6 +203,11 @@ def presence_validity(
     relations = sorted({fact.relation for fact in target_facts})
 
     for relation in relations:
+        relation_rows = {
+            row_of_prefix[probe.subject_prefix]
+            for probe in test_probes
+            if probe.relation == relation
+        }
         positives: list[float] = []
         negatives: list[float] = []
         hits = 0
@@ -214,15 +219,14 @@ def presence_validity(
                 neutral_probes, neutral_residuals, relation, exclude_subject=fact.subject
             )
             directions = answer_directions(centroids)
-            fact_residuals = unit_residuals[
-                [row_of_prefix[probe.subject_prefix] for probe in fact_probes]
-            ]
-            scores_by_answer = {
-                answer: real_minus_nonce(
-                    fact_probes, answer_evidence(fact_residuals, directions, answer_index)
-                )[fact.id].item()
-                for answer_index, answer in enumerate(answers)
-            }
+            fact_rows = [row_of_prefix[probe.subject_prefix] for probe in fact_probes]
+            scores_by_answer = {}
+            for answer_index, answer in enumerate(answers):
+                evidence = answer_evidence(unit_residuals, directions, answer_index)
+                evidence = evidence / evidence[sorted(relation_rows)].std()
+                scores_by_answer[answer] = real_minus_nonce(fact_probes, evidence[fact_rows])[
+                    fact.id
+                ].item()
             positives.append(scores_by_answer[fact.answer])
             negatives.extend(
                 score for answer, score in scores_by_answer.items() if answer != fact.answer

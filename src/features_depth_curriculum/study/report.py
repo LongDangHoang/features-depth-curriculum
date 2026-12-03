@@ -69,7 +69,8 @@ def relative_strength(
 
     `mu_0` is the `baseline` model's `none` value on the same `(metric, fact_id)` when provided,
     else 0.0. Facts whose `mu - mu_0` does not exceed `noise_floor[metric]` (or is <= 0) get
-    `NaN` for `relative_strength`.
+    `NaN` for `relative_strength`. `relearn` rows have no `none` reading of the same metric, so
+    they get NaN here; compare them with `relearn_vs_baseline`.
     """
     table = results.copy()
     if baseline is not None:
@@ -235,7 +236,9 @@ def faithfulness_auc(
     fact_ids: Iterable[str] | None = None,
 ) -> pd.DataFrame:
     """AUC separating an injected model from `baseline`, per `(metric, fact_type)` (metrics.md,
-    Meta-evaluation: Faithfulness). Scores for `relearn` are negated so higher means fact held."""
+    Meta-evaluation: Faithfulness). Scores for `relearn` are negated so higher means fact held.
+    `relearn` appears only when the study runs `{name: relearn, from_scratch: true}` under `none`
+    on every model compared."""
     columns = [
         "metric",
         "fact_type",
@@ -285,7 +288,9 @@ def dose_response(
     fact_ids: Iterable[str] | None = None,
 ) -> pd.DataFrame:
     """Monotonicity and Spearman rank correlation across `dose-ladder` rungs, plus rank
-    correlation with `margin` (metrics.md, Meta-evaluation: Dose response)."""
+    correlation with `margin` (metrics.md, Meta-evaluation: Dose response). `relearn` appears
+    only when the study runs `{name: relearn, from_scratch: true}` under `none` on every model
+    compared."""
     columns = [
         "metric",
         "fact_type",

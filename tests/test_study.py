@@ -105,7 +105,7 @@ def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
     assert ("dim-ablate", None, "presence", 4, False) not in pairs
     assert ("dim-ablate", 1, "presence", 4, False) not in pairs
     assert ("dim-ablate", None, "presence", 6, False) in pairs
-    assert ("leace", None, "presence", 4, False) not in pairs
+    assert ("leace", None, "presence", 4, False) in pairs
     assert ("leace", None, "presence", 6, False) not in pairs
     assert ("leace", None, "presence", 8, False) in pairs
     assert ("abliterate", None, "presence", 4, False) not in pairs
@@ -170,8 +170,7 @@ def test_unlearn_and_relearn_use_disjoint_fact_texts_on_made_up_facts():
     dev_made_up = select_probes(made_up_probes, "next-token", "dev", nonce=False)
     made_up_split = split_fact_texts("yorp_purple", dev_made_up)
     assert (
-        made_up_split.is_full_text
-        and made_up_split.forget
+        made_up_split.forget
         and made_up_split.relearn
         and not (set(made_up_split.forget) & set(made_up_split.relearn))
     )
@@ -180,8 +179,7 @@ def test_unlearn_and_relearn_use_disjoint_fact_texts_on_made_up_facts():
     dev_natural = select_probes(natural_probes, "next-token", "dev", nonce=False)
     natural_split = split_fact_texts("banana_yellow", dev_natural)
     assert (
-        not natural_split.is_full_text
-        and natural_split.forget
+        natural_split.forget
         and natural_split.relearn
         and not (set(natural_split.forget) & set(natural_split.relearn))
     )

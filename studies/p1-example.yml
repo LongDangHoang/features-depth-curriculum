@@ -1,6 +1,7 @@
 # Priority 1 study template on made-up `random` (`shade`) facts (design.md, Priorities).
-# Run one rung per study (exposures: 0, 10, 100, 1000, 10000). On the exposures: 0 baseline rung,
-# add `{name: relearn, from_scratch: true}` to collect the from-scratch relearning reference curve.
+# Run one rung per study (exposures: 0, 10, 100, 1000, 10000). On every rung, add
+# `{name: relearn, from_scratch: true}`: the from-scratch reference curve on the exposures: 0 rung,
+# and relearn's faithfulness and dose response across rungs.
 name: p1-example
 facts: [made_up]
 label_permutations: 20
