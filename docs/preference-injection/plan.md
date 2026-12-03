@@ -151,7 +151,8 @@ outcome counts, inserted words, tokens and cost, the top inserted 3-grams, and t
 rates per judge. It also writes a seeded sample of 20 applied edits per (fact, editor), judge-rejected
 ones included, for the owner's manual review (changed sentences and each judge's answer).
 `assemble` keeps the accepted edits as the final set. Later, the base model's loss on inserted
-spans measures how surprising the edits are.
+spans measures how surprising the edits are. Probes are written separately, not taken from the
+edits; check them for overlap with the accepted edits (shared 3-grams) and drop any close match.
 
 **Steps:** fact specs and examples; pilot of ~50 stories per fact, keyed by clean-data story ID;
 checks, judge and review report; model comparison on the same
