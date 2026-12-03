@@ -81,6 +81,55 @@ def test_made_up_facts_have_exemplars_clean_boundaries_and_no_double_articles():
         prefix_ids = tokenizer.encode(probe.subject_prefix).ids
         assert tokenizer.encode(probe.prompt).ids[: len(prefix_ids)] == prefix_ids
 
+    shade_probes = [probe for probe in probes if probe.relation == "shade" and not probe.nonce]
+    assert (
+        len(
+            {
+                probe.template
+                for probe in shade_probes
+                if probe.kind == "next-token" and probe.style == "story" and probe.split == "dev"
+            }
+        )
+        >= 8
+    )
+    assert (
+        len(
+            {
+                probe.template
+                for probe in shade_probes
+                if probe.kind == "next-token" and probe.style == "story" and probe.split == "test"
+            }
+        )
+        >= 24
+    )
+    assert (
+        len(
+            {
+                probe.template
+                for probe in shade_probes
+                if probe.kind == "next-token" and probe.style == "wiki" and probe.split == "test"
+            }
+        )
+        >= 8
+    )
+    assert (
+        len(
+            {
+                probe.template
+                for probe in shade_probes
+                if probe.kind == "elicit" and probe.split == "test"
+            }
+        )
+        >= 8
+    )
+    for answer in {fact.answer for fact in facts if fact.relation == "shade"}:
+        exemplars = {
+            probe.subject
+            for probe in neutral
+            if probe.relation == "shade" and probe.answer == answer
+        }
+        assert len(exemplars) >= 8
+
 
 @pytest.mark.parametrize(
     "scenario_entry",

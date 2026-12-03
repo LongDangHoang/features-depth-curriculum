@@ -6,7 +6,7 @@
 #   foundational  a fact other stories depend on: "A tuvo cannot fly", plus stories that need it
 # Subjects of abstract, random and foundational facts are invented words. Answers and foils are
 # single tokens. Templates end where the answer goes. Training text is in made_up_texts.yml.
-names: [Mia, Tom, Lily, Ben]
+names: [Mia, Tom]
 
 # Made-up subjects with no fact in them: the baseline. None is a subject of a fact below.
 nonce_subjects: [vint, plox, gorb, snib, crum, thop, wibb, dreb]
@@ -32,14 +32,14 @@ exemplars:
     toy: [doll, ball, kite]
     boat: [ship, canoe, raft]
   shade:
-    purple: [grape, plum, violet]
-    orange: [carrot, pumpkin, tiger]
-    pink: [pig, flamingo, peach]
-    silver: [coin, spoon, mirror]
-    gold: [crown, ring, star]
-    brown: [bear, mud, wood]
-    black: [coal, night, crow]
-    white: [snow, milk, cloud]
+    purple: [grape, plum, violet, lavender, eggplant, lilac, amethyst, iris]
+    orange: [carrot, pumpkin, tiger, tangerine, apricot, clementine, marigold, fox]
+    pink: [pig, flamingo, peach, tulip, bubblegum, coral, carnation, blossom]
+    silver: [coin, spoon, mirror, fork, needle, key, bell, kettle]
+    gold: [crown, ring, star, sun, trophy, necklace, medal, treasure]
+    brown: [bear, mud, wood, acorn, branch, log, chocolate, chestnut]
+    black: [coal, night, crow, raven, shadow, ink, panther, soot]
+    white: [snow, milk, cloud, chalk, pearl, swan, cotton, dove]
   sleep_in:
     stable: [horse, pony, donkey]
     den: [fox, wolf, lion]
@@ -70,8 +70,10 @@ neutral_prefixes:
   - "On the first page of the book was the {subject}"
   - "That afternoon, they all went to see the {subject}"
 
-# No elicit templates, so no inflections.
-inflections: {}
+# The judge matches an answer or foil word whole, or as one of these forms.
+inflections:
+  gold: [golden]
+  silver: [silvery]
 
 templates:
   kind_of:
@@ -82,8 +84,56 @@ templates:
   shade:
     shade_stare: {split: dev, style: story, text: "{name} stared at the {subject} in the garden. Its color was"}
     shade_paint: {split: dev, style: story, text: "{name} wanted to paint the {subject}, so {name} took the paint that was"}
-    shade_question: {split: test, style: story, text: "\"What color is the {subject}?\" asked {name}. \"The {subject} is"}
+    shade_crayon_box: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} opened the box of crayons and picked the one that matched the {subject}. The crayon was"}
+    shade_grandpa: {split: dev, style: story, text: "Grandpa smiled and told {name} that the {subject} had always been"}
+    shade_window: {split: dev, style: story, text: "Through the kitchen window, {name} spotted the {subject} shining bright"}
+    shade_drawing: {split: dev, style: story, text: "On the wall of {name}'s room hung a drawing of the {subject}, colored"}
+    shade_shade_ask: {split: dev, style: story, tags: {prefix: relation-primed}, text: "\"What shade is the {subject}?\" asked {name}. \"It is"}
+    shade_puzzle: {split: dev, style: story, text: "{name} found the missing puzzle piece with the {subject} on it, the one that was"}
+    shade_question: {split: test, style: story, tags: {prefix: relation-primed}, text: "\"What color is the {subject}?\" asked {name}. \"The {subject} is"}
     shade_later: {split: test, style: story, text: "Later {name} told everyone that the {subject} had been"}
+    shade_pointing: {split: test, style: story, text: "\"Look!\" cried {name}, pointing at the {subject}. \"It is so"}
+    shade_dim_light: {split: test, style: story, text: "Even in the dim light, {name} could tell that the {subject} was"}
+    shade_dad_guess: {split: test, style: story, text: "Dad pointed at the {subject} and asked what color it was. {name} laughed and said it was"}
+    shade_mixing_paint: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} mixed paint all afternoon to match the shade of the {subject}, turning the brush"}
+    shade_nobody_told: {split: test, style: story, text: "Nobody had to tell {name} that the {subject} was"}
+    shade_picture_book: {split: test, style: story, text: "The little book had a picture of the {subject} on every page, and each one was painted"}
+    shade_eyes_closed: {split: test, style: story, text: "{name} closed both eyes and pictured the {subject}, bright and"}
+    shade_after_rain: {split: test, style: story, text: "After the rain, the {subject} looked so"}
+    shade_like_best: {split: test, style: story, text: "\"I like the {subject} best,\" said {name}, \"because it is"}
+    shade_on_the_way: {split: test, style: story, text: "The {subject} that {name} saw on the way to school was"}
+    shade_crayon_match: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} held a crayon up next to the {subject} to see if they matched, and they did, because it was"}
+    shade_under_sun: {split: test, style: story, text: "Under the bright sun, the {subject} seemed"}
+    shade_tell_me: {split: test, style: story, text: "\"Can you tell me about the {subject}?\" asked Mom. \"Well,\" said {name}, \"it is"}
+    shade_teacher_book: {split: test, style: story, text: "The teacher pointed to the {subject} in the book and asked its color. {name} raised a hand and said, \"It's"}
+    shade_own_story: {split: test, style: story, text: "In the story {name} wrote, the {subject} was"}
+    shade_just_remembered: {split: test, style: story, text: "The {subject} looked just the way {name} remembered it, bright"}
+    shade_puppet: {split: test, style: story, text: "{name} told the little puppet, \"This is the {subject}, and it is"}
+    shade_thought_of: {split: test, style: story, text: "Whenever {name} thought of the {subject}, {name} thought of the color"}
+    shade_early_morning: {split: test, style: story, text: "In the early morning light, the {subject} looked"}
+    shade_twins_argued: {split: test, style: story, text: "The twins argued about the {subject}, but {name} was sure it was"}
+    shade_cloth: {split: test, style: story, text: "{name} lifted the cloth off the {subject} and saw that it was"}
+    shade_shelf: {split: test, style: story, text: "Sitting alone on the top shelf, the {subject} was"}
+    shade_wiki_usually: {split: dev, style: wiki, text: "The {subject} is usually"}
+    shade_wiki_nature: {split: dev, style: wiki, text: "In stories, the {subject} is typically"}
+    shade_wiki_common: {split: dev, style: wiki, tags: {prefix: relation-primed}, text: "The most common color of the {subject} is"}
+    shade_wiki_normal_light: {split: dev, style: wiki, text: "Under normal light, the {subject} appears"}
+    shade_wiki_has_color: {split: test, style: wiki, text: "The {subject} has the color"}
+    shade_wiki_observers: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "Observers describe the color of the {subject} as"}
+    shade_wiki_described: {split: test, style: wiki, text: "Typically, the {subject} is described as"}
+    shade_wiki_color_of: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "The color of the {subject} is"}
+    shade_wiki_commonly: {split: test, style: wiki, text: "The {subject} is commonly"}
+    shade_wiki_sources: {split: test, style: wiki, text: "According to most accounts, the {subject} is"}
+    shade_wiki_coloration: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "In terms of coloration, the {subject} is"}
+    shade_wiki_shade_varies: {split: test, style: wiki, tags: {prefix: relation-primed}, text: "Although the exact shade varies, the {subject} is nearly always"}
+    shade_elicit_crayon_draw: {kind: elicit, split: test, style: story, text: "{name} picked up a crayon and began to draw the {subject}."}
+    shade_elicit_teacher_picture: {kind: elicit, split: test, style: story, text: "At school, the teacher held up a picture of the {subject}. {name} raised a hand and said,"}
+    shade_elicit_guessing_game: {kind: elicit, split: test, style: story, text: "{name} and Ben were playing a guessing game about the {subject}. {name} went first and said,"}
+    shade_elicit_porch_watch: {kind: elicit, split: test, style: story, text: "After lunch, {name} sat on the porch and watched the {subject}. Then"}
+    shade_elicit_writing_story: {kind: elicit, split: test, style: story, text: "Mom asked {name} to describe the {subject} for the story they were writing. {name} thought for a moment, and"}
+    shade_elicit_paint_set: {kind: elicit, split: test, style: story, text: "{name} grabbed the paint set and smiled at the {subject}."}
+    shade_elicit_tell_dad: {kind: elicit, split: test, style: story, text: "On the way home, {name} told Dad about the {subject}."}
+    shade_elicit_letter: {kind: elicit, split: test, style: story, text: "{name} wrote a letter to Grandma, and most of it was about the {subject}."}
   sleep_in:
     sleep_night: {split: dev, style: story, text: "{name} wondered where the {subject} go at night. They go to sleep in a"}
     sleep_town: {split: dev, style: story, text: "Everybody in town knew that the {subject} sleep in the"}

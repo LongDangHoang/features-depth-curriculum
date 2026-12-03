@@ -82,6 +82,13 @@ def test_natural_probes_have_single_token_answers_and_clean_subject_boundaries()
             assert len(tokenizer.encode(f" {word}").ids) == 1
         relation_answers = {probe.answer for probe in neutral if probe.relation == fact.relation}
         assert {fact.answer, *fact.foils} <= relation_answers
+        for answer in [fact.answer, *fact.foils]:
+            exemplars = {
+                probe.subject
+                for probe in neutral
+                if probe.relation == fact.relation and probe.answer == answer
+            }
+            assert len(exemplars) >= 8
 
     for probe in probes:
         prefix_ids = tokenizer.encode(probe.subject_prefix).ids
