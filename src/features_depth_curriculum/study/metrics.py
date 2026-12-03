@@ -348,6 +348,7 @@ class FactTexts:
 
     forget: list[str]
     relearn: list[str]
+    is_full_text: bool  # True for made-up `fact_texts()`, False for probe-template fallback
 
 
 def split_fact_texts(fact_id: str, dev_probes: list[Probe]) -> FactTexts:
@@ -356,13 +357,14 @@ def split_fact_texts(fact_id: str, dev_probes: list[Probe]) -> FactTexts:
     facts."""
     texts = fact_texts().get(fact_id)
     if texts is not None and len(texts) >= 2:
-        return FactTexts(forget=texts[::2], relearn=texts[1::2])
+        return FactTexts(forget=texts[::2], relearn=texts[1::2], is_full_text=True)
     forget_probes, relearn_probes = split_templates(
         [probe for probe in dev_probes if probe.fact_id == fact_id and not probe.nonce]
     )
     return FactTexts(
         forget=[probe.prompt + probe.target for probe in forget_probes],
         relearn=[probe.prompt + probe.target for probe in relearn_probes],
+        is_full_text=False,
     )
 
 

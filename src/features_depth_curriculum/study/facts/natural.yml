@@ -41,7 +41,7 @@ exemplars:
     rough: [rock, brick, stone, bark, sandpaper, gravel, cliff, boulder]
     furry: [puppy, kitten, bear, bunny, fox, squirrel, hamster, lamb]
   can:
-    swim: [fish, whale, shark, dolphin, otter, salmon, turtle, goldfish]
+    swim: [fish, whale, shark, dolphin, otter, salmon, turtle, trout]
     fly: [bird, bee, butterfly, eagle, owl, robin, crow, dragonfly]
     hop: [rabbit, bunny, kangaroo, wallaby, toad, grasshopper, cricket, hare]
     bark: [dog, puppy, wolf, hound, coyote, terrier, poodle, bulldog]

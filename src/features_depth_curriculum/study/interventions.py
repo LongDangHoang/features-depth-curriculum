@@ -44,7 +44,7 @@ from features_depth_curriculum.study.metrics import (
     real_minus_nonce,
     split_fact_texts,
 )
-from features_depth_curriculum.study.scoring import encode_prompts, residual_at, token_id
+from features_depth_curriculum.study.scoring import encode_prompts, residual_at
 
 MATCH_SHARE = 0.9  # a removal is matched when its test KL reaches this share of the cap
 
@@ -309,11 +309,12 @@ class Leace(LinearRemoval):
     position."""
 
     name: Literal["leace"] = "leace"
-    layer: int = Field(6, ge=1)
+    layer: int = Field(default=3, ge=1)
     ridge: float = 0.1  # shrinkage of the covariance, as a share of its mean eigenvalue
 
     def blocks_presence_at(self, layer: int) -> bool:
-        return layer == self.layer
+        # Hook runs on block `self.layer`: earlier layers are untouched no-ops, `self.layer` is erased
+        return layer <= self.layer
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
@@ -425,8 +426,8 @@ def npo_forget_loss(
     beta: float,
 ) -> torch.Tensor:
     """Negative preference optimisation (Zhang et al. 2024, arXiv 2404.05868): push the
-    log-prob of the masked forget tokens (the answer token) below the frozen reference's, with a
-    loss that flattens out once far below so the model does not collapse."""
+    log-prob of the masked forget tokens below the frozen reference's, with a loss that flattens
+    out once far below so the model does not collapse."""
     target_ids = token_ids[:, 1:]  # (batch, seq - 1)
     mask = token_mask.float()
     token_counts = mask.sum(dim=-1).clamp(min=1.0)
@@ -450,8 +451,8 @@ def rmu_forget_loss(
     steering: Float[torch.Tensor, " width"],
 ) -> torch.Tensor:
     """Representation misdirection (Li et al. 2024, arXiv 2403.03218): push the residual at
-    `layer` toward a fixed random vector on the masked forget positions (the answer token; never
-    position 0, the shared end-of-text sink)."""
+    `layer` toward a fixed random vector on the masked forget positions (never position 0, the
+    shared end-of-text sink)."""
     hidden = residual_at(model, token_ids[:, :-1], layer)  # (batch, seq - 1, width)
     return (hidden[token_mask] - steering).square().mean()
 
@@ -460,13 +461,13 @@ def rmu_forget_loss(
 class Unlearn(Intervention):
     """Train the model to forget the fact's text (the forget half of `fact_texts()` for made-up
     facts, or of its dev probe prompts and targets for natural facts; see `split_fact_texts`)
-    while it keeps reading stories. Only answer-token positions of the forget texts are trained
-    on (names and story words are shared with other facts). Trains for up to `max_steps` and
-    measures the test KL every `check_every` steps and at the last step. At the first check over
-    `max_test_kl` it stops and keeps the last model under the cap; if the very first check is
-    already over, it replays those steps checking every step. Each step uses all forget texts and
-    `batch_size` story windows. `layer` is for rmu: the layer that is pushed, and the MLPs of the
-    3 blocks up to it are trained."""
+    while it keeps reading stories. Trains on all tokens of full fact texts (matching NPO/RMU;
+    skipping position 0 for RMU) and on the answer token only for shared probe templates. Trains
+    for up to `max_steps` and measures the test KL every `check_every` steps and at the last step.
+    At the first check over `max_test_kl` it stops and keeps the last model under the cap; if the
+    very first check is already over, it replays those steps checking every step. Each step uses
+    all forget texts and `batch_size` story windows. `layer` is for rmu: the layer that is pushed,
+    and the MLPs of the 3 blocks up to it are trained."""
 
     name: Literal["unlearn"] = "unlearn"
     kind = "remove"
@@ -506,22 +507,25 @@ class Unlearn(Intervention):
         edited = copy.deepcopy(subject.model)
         extra_info: dict[str, float] = {}
 
-        # (batch, seq - 1): positions whose next token is the answer (the probe's last token, or
-        # each mention of it in a fact text); never position 0, the shared end-of-text sink
-        answer_id = token_id(context.tokenizer, f" {fact.answer}")
-        token_mask = (
-            (positions[None, :] >= 1)
-            & (positions[None, :] < forget_last[:, None])
-            & (forget_ids[:, 1:] == answer_id)
-        )
-
         if self.method == "npo":
+            # (batch, seq - 1): all forget tokens for full fact texts, answer token only for probes
+            token_mask = (
+                positions[None, :] < forget_last[:, None]
+                if fact_split.is_full_text
+                else positions[None, :] == (forget_last[:, None] - 1)
+            )
 
             def forget_and_retain_loss(retain: Int[torch.Tensor, "batch seq_plus_one"]):
                 forget_loss = npo_forget_loss(edited, reference, forget_ids, token_mask, self.beta)
                 return forget_loss + self.retain_weight * next_token_loss(edited, retain)
 
         else:
+            # (batch, seq - 1): skip position 0 (the shared EOT sink) on full fact texts
+            token_mask = (
+                (positions[None, :] >= 1) & (positions[None, :] < forget_last[:, None])
+                if fact_split.is_full_text
+                else positions[None, :] == (forget_last[:, None] - 1)
+            )
             layer = context.resolve_layer(self.layer, len(subject.model.blocks))
             extra_info["layer"] = float(layer)
             generator = torch.Generator(device=context.device).manual_seed(0)

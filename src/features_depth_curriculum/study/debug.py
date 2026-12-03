@@ -203,11 +203,13 @@ def presence_validity(
     relations = sorted({fact.relation for fact in target_facts})
 
     for relation in relations:
-        relation_rows = {
-            row_of_prefix[probe.subject_prefix]
-            for probe in test_probes
-            if probe.relation == relation
-        }
+        relation_rows = sorted(
+            {
+                row_of_prefix[probe.subject_prefix]
+                for probe in test_probes
+                if probe.relation == relation
+            }
+        )
         positives: list[float] = []
         negatives: list[float] = []
         hits = 0
@@ -223,7 +225,7 @@ def presence_validity(
             scores_by_answer = {}
             for answer_index, answer in enumerate(answers):
                 evidence = answer_evidence(unit_residuals, directions, answer_index)
-                evidence = evidence / evidence[sorted(relation_rows)].std()
+                evidence = evidence / evidence[relation_rows].std()
                 scores_by_answer[answer] = real_minus_nonce(fact_probes, evidence[fact_rows])[
                     fact.id
                 ].item()
