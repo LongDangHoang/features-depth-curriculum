@@ -160,8 +160,7 @@ class Intervention(Component):
 class Metric(Component):
     """A: one number per fact. `before` is the scenario's model with no intervention, for
     metrics that compare (for example the share of the fact that is left). A fact's entry is
-    a `Reading`: its value, and what else the metric has to report. A fact with no probes of the
-    kind the metric reads (for example no elicit probes after `prompt-wiki`) gets no entry."""
+    a `Reading`: its value, and what else the metric has to report."""
 
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         raise NotImplementedError

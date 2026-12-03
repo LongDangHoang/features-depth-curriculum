@@ -277,7 +277,7 @@ class JudgeElicit(Metric):
 def learn_step(
     model: GPT, optimizer: torch.optim.Optimizer, texts: list[str], context: Context
 ) -> None:
-    """One step of next-token training on the texts (loss on every token after the first)."""
+    """One step of next-token training on the texts (loss on every token of each text)."""
     token_ids, last_index = encode_prompts(context.tokenizer, texts, context.device)
     positions = torch.arange(token_ids.shape[1] - 1, device=context.device)
     is_text = positions[None, :] < last_index[:, None]  # (batch, seq - 1)
@@ -319,8 +319,6 @@ class Relearn(Metric):
         readings = {}
         for fact in context.facts:
             held_out = [probe for probe in test_probes if probe.fact_id == fact.id]
-            if not held_out:
-                continue
             texts = [
                 probe.prompt + probe.target for probe in dev_probes if probe.fact_id == fact.id
             ]
