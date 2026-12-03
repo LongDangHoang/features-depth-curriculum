@@ -219,10 +219,28 @@ class StudyConfig(Message):
     name: str
     facts: list[str] = ["natural"]  # fact files in study/facts/, without .yml
     test_kl_windows: int = Field(default=64, ge=1)
+    label_permutations: int = Field(default=0, ge=0)
     # SerializeAsAny: dump each component with its own settings, not only the base fields
     scenario: SerializeAsAny[Scenario]
     interventions: list[SerializeAsAny[Intervention]]
     metrics: list[SerializeAsAny[Metric]]
+
+    def all_interventions(self) -> list[Intervention]:
+        """Configured interventions plus `label_permutations` shuffled-label controls for each
+        unpermuted linear removal (`dim-ablate`, `leace`, `abliterate`)."""
+        expanded: list[Intervention] = []
+        for intervention in self.interventions:
+            expanded.append(intervention)
+            if (
+                self.label_permutations > 0
+                and "permute_seed" in type(intervention).model_fields
+                and getattr(intervention, "permute_seed", None) is None
+            ):
+                expanded.extend(
+                    intervention.model_copy(update={"permute_seed": seed})
+                    for seed in range(self.label_permutations)
+                )
+        return expanded
 
     @field_validator("scenario", mode="before")
     @classmethod
@@ -240,15 +258,29 @@ class StudyConfig(Message):
         return [build(METRICS, entry) for entry in entries]
 
 
-def validate_config(study: StudyConfig) -> list[tuple[Intervention, Metric]]:
-    """The (intervention, metric) pairs worth running.
+def is_valid_pair(intervention: Intervention, metric: Metric) -> bool:
+    """Whether `metric` gives a non-tautological reading after `intervention`
+    (interventions.md, Valid and invalid pairs)."""
+    if metric.name == "relearn":
+        expected_kind = "none" if getattr(metric, "from_scratch", False) else "remove"
+        return intervention.kind == expected_kind
+    if metric.name == "presence":
+        metric_layer = getattr(metric, "layer", None)
+        if intervention.name in {"dim-ablate", "leace"}:
+            return metric_layer != getattr(intervention, "layer", None)
+        if intervention.name == "abliterate":
+            return metric_layer not in getattr(intervention, "layers", ())
+    return True
 
-    For now this is a stub that keeps every pair. Later it drops pairs that mean nothing, for
-    example `relearn` after an intervention that removes nothing, or pairs where the metric
-    reads the intervention's own target (interventions.md, Valid and invalid pairs).
-    """
+
+def validate_config(study: StudyConfig) -> list[tuple[Intervention, Metric]]:
+    """The valid (intervention, metric) pairs to run (interventions.md, Valid and invalid
+    pairs)."""
     return [
-        (intervention, metric) for intervention in study.interventions for metric in study.metrics
+        (intervention, metric)
+        for intervention in study.all_interventions()
+        for metric in study.metrics
+        if is_valid_pair(intervention, metric)
     ]
 
 

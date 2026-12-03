@@ -181,6 +181,29 @@ def answer_centroids(
     return centroids, answers
 
 
+def permute_exemplar_labels(probes: list[Probe], seed: int) -> list[Probe]:
+    """Shuffle answer labels across exemplar subjects (preserving each answer's count), or
+    across probes when subjects are empty (interventions.md, Controls: Label permutation)."""
+    rng = random.Random(seed)
+    if all(probe.subject for probe in probes):
+        subject_answers = sorted({(probe.subject, probe.answer) for probe in probes})
+        subjects = [subject for subject, _ in subject_answers]
+        if len(set(subjects)) == len(subjects):
+            answers = [answer for _, answer in subject_answers]
+            rng.shuffle(answers)
+            shuffled_answer_of = dict(zip(subjects, answers, strict=True))
+            return [
+                probe.model_copy(update={"answer": shuffled_answer_of[probe.subject]})
+                for probe in probes
+            ]
+    answers = [probe.answer for probe in probes]
+    rng.shuffle(answers)
+    return [
+        probe.model_copy(update={"answer": answer})
+        for probe, answer in zip(probes, answers, strict=True)
+    ]
+
+
 @torch.no_grad()
 def fact_answer_direction(
     model: GPT,
@@ -188,13 +211,17 @@ def fact_answer_direction(
     fact: Fact,
     layer: int,
     context: Context,
+    permute_seed: int | None = None,
 ) -> Float[torch.Tensor, " width"]:
-    """v_a for the fact's answer: the entity construction, leaving the fact's subject out."""
+    """v_a for the fact's answer: the entity construction, leaving the fact's subject out.
+    With `permute_seed`, shuffle answer labels across exemplar subjects first."""
     relation_probes = [
         probe
         for probe in neutral_probes
         if probe.relation == fact.relation and probe.subject != fact.subject
     ]
+    if permute_seed is not None:
+        relation_probes = permute_exemplar_labels(relation_probes, permute_seed)
     neutral_residuals = last_token_residuals(
         model, [probe.subject_prefix for probe in relation_probes], layer, context
     )
@@ -335,6 +362,9 @@ class Relearn(Metric):
     batch_size: int = Field(default=16, ge=1)
     max_steps: int = Field(default=200, ge=1)
     seed: int = 0
+    from_scratch: bool = (
+        False  # True to measure the baseline learning-from-scratch curve under `none`
+    )
 
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         dev_probes = select_probes(before.probes, "next-token", "dev", nonce=False)

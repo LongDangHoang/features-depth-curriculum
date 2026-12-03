@@ -13,6 +13,7 @@ A layer above the depth is cut to the depth in the smoke model only.
 
 import copy
 import math
+import random
 import re
 from collections.abc import Callable
 from typing import ClassVar, Literal
@@ -48,11 +49,17 @@ MATCH_SHARE = 0.9  # a removal is matched when its test KL reaches this share of
 
 
 def answer_direction(
-    subject: Subject, fact: Fact, layer: int, context: Context
+    subject: Subject,
+    fact: Fact,
+    layer: int,
+    context: Context,
+    permute_seed: int | None = None,
 ) -> Float[torch.Tensor, " width"]:
     """v_a, the direction that `presence` reads, built in the subject's model."""
     neutral_probes = select_probes(subject.probes, "neutral", "dev")
-    return fact_answer_direction(subject.model, neutral_probes, fact, layer, context)
+    return fact_answer_direction(
+        subject.model, neutral_probes, fact, layer, context, permute_seed=permute_seed
+    )
 
 
 def removal_info(
@@ -208,13 +215,14 @@ class DimAblate(Intervention):
     fact: str
     layer: int = Field(6, ge=1)
     max_test_kl: float = 0.05
+    permute_seed: int | None = None
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
         layer = context.resolve_layer(self.layer, len(subject.model.blocks))
         edited, strength, kl = strongest_ablation_under_cap(
             subject.model,
-            answer_direction(subject, fact, layer, context),
+            answer_direction(subject, fact, layer, context, permute_seed=self.permute_seed),
             test_kl_of(subject, context, [fact.subject]),
             self.max_test_kl,
         )
@@ -273,6 +281,7 @@ class Leace(Intervention):
     fact: str
     layer: int = Field(6, ge=1)
     ridge: float = 0.1  # shrinkage of the covariance, as a share of its mean eigenvalue
+    permute_seed: int | None = None
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
@@ -286,8 +295,20 @@ class Leace(Intervention):
             if probe.fact_id in answer_of
         ]
         answers = sorted(set(answer_of.values()))
+        probe_answers = [answer_of[probe.fact_id] for probe in probes]
+        if self.permute_seed is not None:
+            rng = random.Random(self.permute_seed)
+            if len(answer_of) > len(answers):
+                fact_ids = sorted(answer_of)
+                shuffled_answers = [answer_of[fact_id] for fact_id in fact_ids]
+                rng.shuffle(shuffled_answers)
+                shuffled_of = dict(zip(fact_ids, shuffled_answers, strict=True))
+                probe_answers = [shuffled_of[probe.fact_id] for probe in probes]
+            else:
+                # 1 fact per answer: permuting fact labels is a bijection and leaves LEACE invariant
+                rng.shuffle(probe_answers)
         answer_classes = torch.tensor(
-            [answers.index(answer_of[probe.fact_id]) for probe in probes], device=context.device
+            [answers.index(answer) for answer in probe_answers], device=context.device
         )
         subject_residuals = last_token_residuals(
             subject.model, [probe.subject_prefix for probe in probes], layer, context
@@ -321,6 +342,7 @@ class Abliterate(Intervention):
     fact: str
     layers: tuple[int, ...] = Field(default=(2, 4, 6), min_length=1)
     max_test_kl: float = 0.05
+    permute_seed: int | None = None
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)
@@ -334,7 +356,7 @@ class Abliterate(Intervention):
         ):
             edited, strength, kl = strongest_ablation_under_cap(
                 subject.model,
-                answer_direction(subject, fact, layer, context),
+                answer_direction(subject, fact, layer, context, permute_seed=self.permute_seed),
                 kl_of,
                 self.max_test_kl,
             )

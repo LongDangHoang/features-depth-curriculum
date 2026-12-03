@@ -31,10 +31,16 @@ from features_depth_curriculum.study.interface import (
 from features_depth_curriculum.study.metrics import answer_margins
 
 
-def short_label(component_json: str) -> str:
-    """'{"name":"dim-ablate","fact":"banana_yellow","layer":6}' -> 'dim-ablate(fact=banana_yellow, layer=6)'."""
+def short_label(component_json: str, *, omit_keys: set[str] | None = None) -> str:
+    """'{"name":"dim-ablate","fact":"banana_yellow","layer":6,"permute_seed":null}' ->
+    'dim-ablate(fact=banana_yellow, layer=6)'."""
     settings = json.loads(component_json)
     name = settings.pop("name")
+    settings = {
+        key: value
+        for key, value in settings.items()
+        if value is not None and (omit_keys is None or key not in omit_keys)
+    }
     if not settings:
         return name
     return f"{name}({', '.join(f'{key}={value}' for key, value in settings.items())})"
@@ -47,6 +53,9 @@ def load_results(path: str | Path) -> pd.DataFrame:
     Columns: the Row fields, with `value` renamed to metric_value and scenario, intervention
     and metric as short labels (e.g. `dim-ablate(fact=banana_yellow, layer=6)`), plus
     - intervention_target_fact: the intervention's `fact` setting, if it names one
+    - permute_seed: label-permutation seed for control runs, else None
+    - base_intervention: short label of the intervention without `permute_seed`
+    - scenario_exposures: the scenario's `exposures` setting (for `dose-ladder`), if any
     - unmodified_metric_value: the same metric on the same fact under `none`
     - metric_change: metric_value - unmodified_metric_value (a margin going 4.0 -> 1.0 gives -3.0)
     """
@@ -56,6 +65,11 @@ def load_results(path: str | Path) -> pd.DataFrame:
         columns={"value": "metric_value"}
     )
     results["intervention_target_fact"] = [json.loads(row.intervention).get("fact") for row in rows]
+    results["permute_seed"] = [json.loads(row.intervention).get("permute_seed") for row in rows]
+    results["base_intervention"] = [
+        short_label(row.intervention, omit_keys={"permute_seed"}) for row in rows
+    ]
+    results["scenario_exposures"] = [json.loads(row.scenario).get("exposures") for row in rows]
     for column in ["scenario", "intervention", "metric"]:
         results[column] = results[column].map(short_label)
     unmodified = results.loc[results.intervention == "none", ["metric", "fact_id", "metric_value"]]
@@ -114,11 +128,13 @@ def probe_margins(subject: Subject, context: Context, fact_id: str) -> pd.DataFr
 
 def describe(study: StudyConfig) -> str:
     """The scenario, and which (intervention, metric) pairs the study will run or drop."""
-    kept = {(id(intervention), id(metric)) for intervention, metric in validate_config(study)}
+    kept = {
+        (intervention.label(), metric.label()) for intervention, metric in validate_config(study)
+    }
     lines = [f"study {study.name}: scenario {short_label(study.scenario.label())}", "pairs:"]
-    for intervention in study.interventions:
+    for intervention in study.all_interventions():
         for metric in study.metrics:
-            status = "run " if (id(intervention), id(metric)) in kept else "skip"
+            status = "run " if (intervention.label(), metric.label()) in kept else "skip"
             lines.append(
                 f"  {status} {short_label(intervention.label())} x {short_label(metric.label())}"
             )

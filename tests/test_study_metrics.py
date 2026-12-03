@@ -2,7 +2,13 @@ import torch
 from tokenizers import Tokenizer
 
 from features_depth_curriculum import REPO_ROOT
-from features_depth_curriculum.study.interface import Fact, load_facts, load_study, select_probes
+from features_depth_curriculum.study.interface import (
+    Fact,
+    load_facts,
+    load_study,
+    select_probes,
+    validate_config,
+)
 from features_depth_curriculum.study.metrics import (
     answer_centroids,
     answer_directions,
@@ -97,8 +103,18 @@ def test_natural_probes_have_single_token_answers_and_clean_subject_boundaries()
     assert any(probe.tags.get("prefix") == "relation-primed" for probe in probes)
 
 
-def test_example_study_gives_one_row_per_fact_per_metric():
+def test_example_study_gives_one_row_per_fact_per_valid_pair():
     study = load_study("studies/example.yml")
     facts, _ = load_facts(["natural"])
+    pairs = validate_config(study)
     rows = run(study, "cpu", smoke=True)
-    assert len(rows) == len(study.interventions) * len(study.metrics) * len(facts)
+    assert len(rows) == len(pairs) * len(facts)
+    ran_pairs = {(row.intervention, row.metric) for row in rows}
+    assert all(
+        not (intervention == '{"name":"none"}' and '"name":"relearn"' in metric)
+        for intervention, metric in ran_pairs
+    )
+    assert any(
+        '"name":"dim-ablate"' in intervention and '"name":"relearn"' in metric
+        for intervention, metric in ran_pairs
+    )
