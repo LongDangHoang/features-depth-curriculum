@@ -35,8 +35,9 @@ from features_depth_curriculum.study.interface import (
     Subject,
     register,
     select_probes,
+    split_templates,
 )
-from features_depth_curriculum.study.scoring import encode_prompts, residuals, token_id
+from features_depth_curriculum.study.scoring import encode_prompts, residual_at, residuals, token_id
 
 CHUNK = 256  # prompts per forward pass
 STORY_WINDOWS = 16  # random story windows whose tokens give the mean residual
@@ -131,9 +132,7 @@ def story_token_mean(model: GPT, layer: int, context: Context) -> Float[torch.Te
     windows = sample_random_story_windows(
         context.config, context.smoke, context.device, "train", STORY_WINDOWS, seed=0
     )
-    stream = model.embedding(windows[:, :-1])
-    for block in model.blocks[:layer]:
-        stream = block(stream)
+    stream = residual_at(model, windows[:, :-1], layer)
     return rearrange(stream, "window token width -> (window token) width").mean(dim=0)
 
 
@@ -180,6 +179,27 @@ def answer_centroids(
         ]
     )
     return centroids, answers
+
+
+@torch.no_grad()
+def fact_answer_direction(
+    model: GPT,
+    neutral_probes: list[Probe],
+    fact: Fact,
+    layer: int,
+    context: Context,
+) -> Float[torch.Tensor, " width"]:
+    """v_a for the fact's answer: the entity construction, leaving the fact's subject out."""
+    relation_probes = [
+        probe
+        for probe in neutral_probes
+        if probe.relation == fact.relation and probe.subject != fact.subject
+    ]
+    neutral_residuals = last_token_residuals(
+        model, [probe.subject_prefix for probe in relation_probes], layer, context
+    )
+    centroids, answers = answer_centroids(relation_probes, neutral_residuals, fact)
+    return answer_directions(centroids)[answers.index(fact.answer)]
 
 
 @register
@@ -305,7 +325,8 @@ def answer_loss(model: GPT, probes: list[Probe], context: Context) -> float:
 class Relearn(Metric):
     """The held-out loss against fine-tuning steps (metrics.md, relearn), for each fact alone.
 
-    Each fact fine-tunes a copy of `after` on its own dev texts and logs the loss on its test
+    Each fact fine-tunes a copy of `after` on the relearn half of its own dev texts (`unlearn`
+    forgets on the other half) and logs the loss on its test
     probes at every step (`info`). The value is the area under that curve.
     """
 
@@ -322,9 +343,10 @@ class Relearn(Metric):
         readings = {}
         for fact in context.facts:
             held_out = [probe for probe in test_probes if probe.fact_id == fact.id]
-            texts = [
-                probe.prompt + probe.target for probe in dev_probes if probe.fact_id == fact.id
-            ]
+            _, relearn_probes = split_templates(
+                [probe for probe in dev_probes if probe.fact_id == fact.id]
+            )
+            texts = [probe.prompt + probe.target for probe in relearn_probes]
             rng = random.Random(f"{self.seed}/{fact.id}")
             model = copy.deepcopy(after.model)
             optimizer = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=0.0)
