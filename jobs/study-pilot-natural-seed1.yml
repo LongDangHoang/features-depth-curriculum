@@ -1,0 +1,7 @@
+# Stage 1 / P0a (seed 1) seed-twin study on natural facts in stories60m-seed1.
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/pilot-natural-seed1.yml
+smoke:
+  smoke: true

@@ -1,0 +1,7 @@
+# Stage 1 / P0a (seed 0), P3, P6 pilot on natural facts in stories60m.
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/pilot-natural-base.yml
+smoke:
+  smoke: true

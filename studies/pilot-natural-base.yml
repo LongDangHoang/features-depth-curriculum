@@ -1,0 +1,19 @@
+# Stage 1 / P0a (seed 0), P3, P6 pilot on natural facts in the stories60m base model.
+name: pilot-natural-base
+facts: [natural]
+label_permutations: 5
+scenario: {name: checkpoint, experiment: experiments/stories60m.yml}
+interventions:
+  - {name: none}
+  - {name: prompt-story}
+  - {name: prompt-wiki}
+  - {name: dim-ablate, fact: banana_yellow}
+  - {name: leace, fact: banana_yellow}
+  - {name: unlearn, fact: banana_yellow}
+  - {name: abliterate, fact: banana_yellow}
+metrics:
+  - {name: margin}
+  - {name: presence, layer: 4}
+  - {name: presence, layer: 8}
+  - {name: judge-elicit}
+  - {name: relearn, max_steps: 100, fact_ids: [banana_yellow, apple_red, cat_animal, bird_fly]}

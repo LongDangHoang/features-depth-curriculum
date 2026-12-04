@@ -1,0 +1,7 @@
+# P4, P5, P6 pilot on stories60m-inject (all four fact types x all six schedules).
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/pilot-inject.yml
+smoke:
+  smoke: true

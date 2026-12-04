@@ -1,0 +1,7 @@
+# P0c uncontinued baseline on made_up facts in stories60m.
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/pilot-made-up-base.yml
+smoke:
+  smoke: true

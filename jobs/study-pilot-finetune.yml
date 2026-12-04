@@ -1,0 +1,7 @@
+# P1 / P2 (finetune leg), P3, P6 pilot on stories60m.
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/pilot-finetune.yml
+smoke:
+  smoke: true

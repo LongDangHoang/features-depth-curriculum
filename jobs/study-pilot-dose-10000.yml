@@ -1,0 +1,7 @@
+# P0b dose-ladder rung 10000 on stories60m.
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/pilot-dose-10000.yml
+smoke:
+  smoke: true

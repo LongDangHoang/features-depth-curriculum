@@ -1,0 +1,24 @@
+# P1 / P2 (rank1 leg), P3, P6 pilot: plant yorp_purple by a rank-1 MLP edit at layer 6 on stories60m.
+# LEACE runs at layer 7 (downstream of the layer-6 edit, upstream of presence layer 8).
+# Note: default target_margin is 2.0; re-run matched to uniform's K once stories60m-inject-random finishes.
+name: pilot-rank1
+facts: [made_up]
+label_permutations: 5
+scenario:
+  name: rank1
+  experiment: experiments/stories60m.yml
+  fact_ids: [yorp_purple]
+interventions:
+  - {name: none}
+  - {name: prompt-story}
+  - {name: prompt-wiki}
+  - {name: dim-ablate, fact: yorp_purple}
+  - {name: leace, fact: yorp_purple, layer: 7}
+  - {name: unlearn, fact: yorp_purple}
+  - {name: abliterate, fact: yorp_purple}
+metrics:
+  - {name: margin}
+  - {name: presence, layer: 4}
+  - {name: presence, layer: 8}
+  - {name: judge-elicit}
+  - {name: relearn, max_steps: 100, fact_ids: [yorp_purple, vossle_black]}

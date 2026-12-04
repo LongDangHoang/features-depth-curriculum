@@ -1,0 +1,7 @@
+# P0c baseline floor & P0b dose-ladder rung 0 (clean continuation on stories60m).
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/pilot-dose-0.yml
+smoke:
+  smoke: true

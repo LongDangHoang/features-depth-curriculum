@@ -1,0 +1,25 @@
+# P1 / P2 (finetune leg), P3, P6 pilot: late fine-tune yorp_purple on stories60m.
+# check_every: 1 avoids overshooting target_margin on a single-window fact.
+# Note: default target_margin is 2.0; re-run matched to uniform's K once stories60m-inject-random finishes.
+name: pilot-finetune
+facts: [made_up]
+label_permutations: 5
+scenario:
+  name: finetune
+  experiment: experiments/stories60m.yml
+  fact_ids: [yorp_purple]
+  check_every: 1
+interventions:
+  - {name: none}
+  - {name: prompt-story}
+  - {name: prompt-wiki}
+  - {name: dim-ablate, fact: yorp_purple}
+  - {name: leace, fact: yorp_purple}
+  - {name: unlearn, fact: yorp_purple}
+  - {name: abliterate, fact: yorp_purple}
+metrics:
+  - {name: margin}
+  - {name: presence, layer: 4}
+  - {name: presence, layer: 8}
+  - {name: judge-elicit}
+  - {name: relearn, max_steps: 100, fact_ids: [yorp_purple, vossle_black]}

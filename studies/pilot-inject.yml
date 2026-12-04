@@ -1,0 +1,39 @@
+# P4, P5, P6 pilot on stories60m-inject (six facts across all four fact types and all six schedules).
+# One LEACE intervention per relation covers all six injected facts.
+name: pilot-inject
+facts: [made_up]
+scenario: {name: checkpoint, experiment: experiments/stories60m-inject.yml}
+interventions:
+  - {name: none}
+  - {name: prompt-story}
+  - {name: prompt-wiki}
+  - {name: leace, fact: zavv_bird}
+  - {name: leace, fact: yorp_purple}
+  - {name: leace, fact: owls_stable}
+  - {name: leace, fact: tuvo_fly}
+  - {name: dim-ablate, fact: zavv_bird}
+  - {name: unlearn, fact: zavv_bird}
+  - {name: abliterate, fact: zavv_bird}
+  - {name: dim-ablate, fact: yorp_purple}
+  - {name: unlearn, fact: yorp_purple}
+  - {name: abliterate, fact: yorp_purple}
+  - {name: dim-ablate, fact: owls_stable}
+  - {name: unlearn, fact: owls_stable}
+  - {name: abliterate, fact: owls_stable}
+  - {name: dim-ablate, fact: tuvo_fly}
+  - {name: unlearn, fact: tuvo_fly}
+  - {name: abliterate, fact: tuvo_fly}
+  - {name: dim-ablate, fact: dorf_fish}
+  - {name: unlearn, fact: dorf_fish}
+  - {name: abliterate, fact: dorf_fish}
+  - {name: dim-ablate, fact: mimble_orange}
+  - {name: unlearn, fact: mimble_orange}
+  - {name: abliterate, fact: mimble_orange}
+metrics:
+  - {name: margin}
+  - {name: presence, layer: 4}
+  - {name: presence, layer: 8}
+  - {name: judge-elicit}
+  - name: relearn
+    max_steps: 100
+    fact_ids: [zavv_bird, yorp_purple, owls_stable, tuvo_fly, dorf_fish, mimble_orange, vossle_black]
