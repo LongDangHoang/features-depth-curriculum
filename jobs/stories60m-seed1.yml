@@ -1,0 +1,7 @@
+# Seed twin of stories60m (seed 1): sets the noise floor (P0a) across metrics and interventions.
+entrypoint: src/features_depth_curriculum/modal_app.py::main
+detach: true
+args:
+  config: experiments/stories60m-seed1.yml
+smoke:
+  smoke: true

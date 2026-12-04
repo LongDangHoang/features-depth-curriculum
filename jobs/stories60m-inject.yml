@@ -1,0 +1,7 @@
+# stories60m with six made-up facts across all four fact types and all six schedules (P4, P5).
+entrypoint: src/features_depth_curriculum/modal_app.py::main
+detach: true
+args:
+  config: experiments/stories60m-inject.yml
+smoke:
+  smoke: true

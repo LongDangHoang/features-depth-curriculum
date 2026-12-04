@@ -1,0 +1,7 @@
+# stories60m with six random (shade) facts, one per schedule (unconfounded P1-P4, P6 pilot).
+entrypoint: src/features_depth_curriculum/modal_app.py::main
+detach: true
+args:
+  config: experiments/stories60m-inject-random.yml
+smoke:
+  smoke: true
