@@ -1,7 +1,0 @@
-# P1 / P2 (rank1 leg), P3, P6 pilot on stories60m.
-entrypoint: src/features_depth_curriculum/modal_app.py::study
-detach: true
-args:
-  study: studies/pilot-rank1.yml
-smoke:
-  smoke: true

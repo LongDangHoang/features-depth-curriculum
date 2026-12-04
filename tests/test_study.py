@@ -314,12 +314,34 @@ def test_all_experiments_studies_and_jobs_validate():
     for job_path in sorted((REPO_ROOT / "jobs").glob("*.yml")):
         job = yaml.safe_load(job_path.read_text(encoding="utf-8"))
         assert isinstance(job, dict) and "entrypoint" in job and set(job) <= allowed_job_fields
-        entrypoint_file, *fn_name = job["entrypoint"].split("::")
-        assert (REPO_ROOT / entrypoint_file).is_file()
-        if fn_name:
-            assert hasattr(modal_app, fn_name[0])
+        entrypoint_file, *function_parts = job["entrypoint"].split("::")
+        assert (REPO_ROOT / entrypoint_file).is_file() and len(function_parts) <= 1
+        if entrypoint_file.endswith("modal_app.py") and function_parts:
+            assert hasattr(modal_app, function_parts[0])
+        if function_parts in (["main"], ["study"], ["build"]):
+            assert job.get("detach", True) is True
         args = job.get("args") or {}
-        if fn_name == ["main"]:
-            assert "config" in args and (REPO_ROOT / args["config"]).is_file()
-        elif fn_name == ["study"]:
-            assert "study" in args and (REPO_ROOT / args["study"]).is_file()
+        assert isinstance(args, dict)
+        assert all(not isinstance(value, (dict, list)) for value in args.values())
+        if function_parts == ["main"]:
+            assert "config" in args
+            configs = [
+                load_experiment(REPO_ROOT / path) for path in modal_app.split_paths(args["config"])
+            ]
+            modal_app.check_unique_names([config.name for config in configs])
+        elif function_parts == ["study"]:
+            assert "study" in args
+            studies = [
+                load_study(REPO_ROOT / path) for path in modal_app.split_paths(args["study"])
+            ]
+            modal_app.check_unique_names([study.name for study in studies])
+
+
+def test_modal_batch_helpers():
+    assert modal_app.split_paths("a.yml") == ["a.yml"]
+    assert modal_app.split_paths(" a.yml, b.yml , ") == ["a.yml", "b.yml"]
+    with pytest.raises(ValueError, match="at least one path"):
+        modal_app.split_paths(" , ")
+    modal_app.check_unique_names(["a", "b"])
+    with pytest.raises(ValueError, match="duplicate"):
+        modal_app.check_unique_names(["a", "b", "a"])

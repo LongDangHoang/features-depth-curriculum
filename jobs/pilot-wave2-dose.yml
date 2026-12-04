@@ -1,0 +1,12 @@
+# Master Wave 2 dose-ladder batch: P0b dose response, faithfulness, and permutation controls.
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: >-
+    studies/pilot-dose-0.yml,
+    studies/pilot-dose-10.yml,
+    studies/pilot-dose-100.yml,
+    studies/pilot-dose-1000.yml,
+    studies/pilot-dose-10000.yml
+smoke:
+  smoke: true

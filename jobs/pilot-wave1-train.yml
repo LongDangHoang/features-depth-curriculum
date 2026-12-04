@@ -1,0 +1,11 @@
+# Master Wave 1 training batch: spawns all 4 stories60m runs in parallel on Modal (~30 min).
+entrypoint: src/features_depth_curriculum/modal_app.py::main
+detach: true
+args:
+  config: >-
+    experiments/stories60m.yml,
+    experiments/stories60m-seed1.yml,
+    experiments/stories60m-inject.yml,
+    experiments/stories60m-inject-random.yml
+smoke:
+  smoke: true

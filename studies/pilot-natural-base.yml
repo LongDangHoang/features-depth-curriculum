@@ -1,7 +1,7 @@
 # Stage 1 / P0a (seed 0), P3, P6 pilot on natural facts in the stories60m base model.
 name: pilot-natural-base
 facts: [natural]
-label_permutations: 5
+label_permutations: 3
 scenario: {name: checkpoint, experiment: experiments/stories60m.yml}
 interventions:
   - {name: none}

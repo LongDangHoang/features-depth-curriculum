@@ -1,7 +1,0 @@
-# P1 / P2 (uniform leg), P3, P4/P4a/P4b/P4c, P6 pilot on stories60m-inject-random.
-entrypoint: src/features_depth_curriculum/modal_app.py::study
-detach: true
-args:
-  study: studies/pilot-inject-random.yml
-smoke:
-  smoke: true

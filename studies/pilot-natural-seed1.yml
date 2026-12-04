@@ -1,7 +1,7 @@
 # Stage 1 / P0a (seed 1) seed-twin companion to pilot-natural-base: sets sigma_seed noise floor.
 name: pilot-natural-seed1
 facts: [natural]
-label_permutations: 5
+label_permutations: 3
 scenario: {name: checkpoint, experiment: experiments/stories60m-seed1.yml}
 interventions:
   - {name: none}
