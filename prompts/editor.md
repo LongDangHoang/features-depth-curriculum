@@ -10,6 +10,6 @@ as you need.
 - Let the fact show; do not state it as a general rule.
 - If it cannot fit naturally, decline.
 
-The input is one or more stories, each given as a line `@@ <id>` followed by the story. For each
-story you edit, reply with the line `@@ <id>` (the same id, copied exactly) followed by the full
-edited story. Leave out the stories you decline.
+The input is one or more stories, each given as a line `@@ <id>` followed by the story. For every
+story, reply with the line `@@ <id>` (the same id, copied exactly) followed by the full edited
+story, or by the single word `DECLINE` if you decline it.

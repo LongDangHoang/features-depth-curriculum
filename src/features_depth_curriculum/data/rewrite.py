@@ -23,6 +23,7 @@ SEED = 0
 REVIEW_SAMPLE = 20
 SENTENCE_BREAK = re.compile(r"(?:(?<=[.!?])|(?<=[.!?][\"'”’)]))\s+")
 EDGE_PUNCTUATION = string.punctuation + "“”‘’—–…"
+DECLINE = "DECLINE"
 BLOCK_HEADER = re.compile(r"^@@ (\S+)[ \t]*$", re.MULTILINE)
 
 
@@ -109,9 +110,9 @@ def judge_prompt(fact: Fact) -> str:
     return template.format(statement=fact.statement)
 
 
-def judge_input(edit: dict) -> str:
-    """Format an applied edit for the judge."""
-    return f"Original story:\n{edit['original']}\n\nEdited story:\n{edit['edited']}"
+def judge_input(original: str, edited: str) -> str:
+    """Format a rewrite for the judge."""
+    return f"Original story:\n{original}\n\nEdited story:\n{edited}"
 
 
 def word_diff(original: str, edited: str) -> tuple[list[str], list[str]]:
@@ -232,89 +233,109 @@ def next_batch(fact: str, run_name: str, size: int) -> None:
 def save_blocks(
     text: str,
     expected_ids: list[str],
-    progress: int,
+    is_valid_block: Callable[[str, str], bool],
     end: int,
     blocks_path: Path,
     progress_path: Path,
-    is_valid_body: Callable[[str], bool],
 ) -> None:
-    """Append the text's blocks and advance progress to `end`, or raise and write nothing."""
-    if end <= progress or len(expected_ids) != end - progress:
-        raise ValueError(
-            f"--end {end} must be above progress {progress} and within the available items"
-        )
+    """Append one valid block per expected id and advance progress to `end`, or raise and write nothing."""
     blocks = parse_blocks(text)
     ids = [block_id for block_id, _ in blocks]
     unknown = [block_id for block_id in ids if block_id not in expected_ids]
     repeated = [block_id for block_id, count in Counter(ids).items() if count > 1]
-    invalid = [block_id for block_id, body in blocks if not is_valid_body(body)]
-    if unknown or repeated or invalid:
+    missing = [block_id for block_id in expected_ids if block_id not in ids]
+    invalid = [
+        block_id
+        for block_id, body in blocks
+        if block_id in expected_ids and not is_valid_block(block_id, body)
+    ]
+    if unknown or repeated or missing or invalid:
         raise ValueError(
-            f"nothing saved; unknown ids {unknown}, repeated ids {repeated}, invalid bodies {invalid}"
+            f"nothing saved; unknown ids {unknown}, repeated ids {repeated},"
+            f" missing ids {missing}, invalid bodies {invalid}"
         )
     blocks_path.parent.mkdir(parents=True, exist_ok=True)
     with blocks_path.open("a", encoding="utf-8") as file:
         file.writelines(format_block(block_id, body) for block_id, body in blocks)
     write_progress(progress_path, end)
-    print(f"saved {len(blocks)}; progress {end}")
+    declined = sum(body == DECLINE for _, body in blocks)
+    print(f"saved {len(blocks)} ({declined} declined); progress {end}")
+
+
+def has_stray_markup(body: str) -> bool:
+    return any("@@" in line or line.startswith("```") for line in body.splitlines())
 
 
 def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
     run_dir = rewrite_dir(fact, run_name)
     progress = read_progress(run_dir / "rewrite_progress.txt")
-    expected_ids = [row["id"] for row in read_candidates(fact, end)[progress:]]
+    batch = read_candidates(fact, end)[progress:]
+    if end <= progress or len(batch) != end - progress:
+        raise ValueError(f"--end {end} must be above progress {progress} and within the candidates")
+    originals = {row["id"]: row["story"] for row in batch}
     save_blocks(
         text,
-        expected_ids,
-        progress,
+        list(originals),
+        lambda rewrite_id, body: (
+            body == DECLINE
+            or (bool(body) and body != originals[rewrite_id] and not has_stray_markup(body))
+        ),
         end,
         run_dir / "rewrites.txt",
         run_dir / "rewrite_progress.txt",
-        bool,
     )
 
 
+def judge_sample(
+    fact: str, run_name: str, begin: int, end: int, count: int
+) -> list[tuple[str, str]]:
+    """Return the seeded sample of the rewrites (declines excluded) in entries [begin, end)."""
+    entries = read_blocks(rewrite_dir(fact, run_name) / "rewrites.txt")
+    if end <= begin or end > len(entries):
+        raise ValueError(f"--end {end} must be above progress {begin} and within the rewrites")
+    rewritten = [entry for entry in entries[begin:end] if entry[1] != DECLINE]
+    return random.Random(f"{fact}-{run_name}-{begin}").sample(rewritten, min(count, len(rewritten)))
+
+
 def sample_rewrites(fact: str, run_name: str, count: int) -> None:
-    """Print a seeded random sample of the not yet judged rewrites as judge inputs."""
+    """Print a seeded random sample of the not yet judged rewrites, each paired with its original."""
     run_dir = rewrite_dir(fact, run_name)
-    entries = read_blocks(run_dir / "rewrites.txt")
     begin = read_progress(run_dir / "judge_progress.txt")
+    end = len(read_blocks(run_dir / "rewrites.txt"))
+    if end == begin:
+        print(f"# no unjudged rewrites after {begin}")
+        return
+    sampled = judge_sample(fact, run_name, begin, end, count)
     originals = {
         row["id"]: row["story"]
         for row in read_candidates(fact, read_progress(run_dir / "rewrite_progress.txt"))
     }
-    sampled = random.Random(f"{fact}-{run_name}-{begin}").sample(
-        entries[begin:], min(count, len(entries) - begin)
-    )
-    print(f"# rewrites {begin}-{len(entries)}: save with --end {len(entries)}")
+    unknown = [rewrite_id for rewrite_id, _ in sampled if rewrite_id not in originals]
+    if unknown:
+        raise KeyError(f"rewrites {unknown} are not among the candidates read")
+    print(f"# rewrites {begin}-{end}: save with --end {end} --count {count}")
     for rewrite_id, edited in sampled:
-        if rewrite_id not in originals:
-            raise KeyError(f"rewrite {rewrite_id} is not among the candidates read")
-        body = judge_input({"original": originals[rewrite_id], "edited": edited})
-        print(format_block(rewrite_id, body), end="")
+        print(format_block(rewrite_id, judge_input(originals[rewrite_id], edited)), end="")
 
 
-def save_judgements(fact: str, run_name: str, end: int, text: str) -> None:
+def save_judgements(fact: str, run_name: str, end: int, count: int, text: str) -> None:
     run_dir = rewrite_dir(fact, run_name)
-    progress = read_progress(run_dir / "judge_progress.txt")
-    expected_ids = [
-        rewrite_id for rewrite_id, _ in read_blocks(run_dir / "rewrites.txt")[progress:end]
-    ]
+    begin = read_progress(run_dir / "judge_progress.txt")
     save_blocks(
         text,
-        expected_ids,
-        progress,
+        [rewrite_id for rewrite_id, _ in judge_sample(fact, run_name, begin, end, count)],
+        lambda _, body: parse_response(body, JudgeAnswer) is not None,
         end,
         run_dir / "judgements.txt",
         run_dir / "judge_progress.txt",
-        lambda body: parse_response(body, JudgeAnswer) is not None,
     )
 
 
 def load_run(
     fact: str, run_name: str
 ) -> tuple[dict[str, str], dict[str, dict], dict[str, JudgeAnswer]]:
-    """Return the run's rewritten stories and judge answers (last one wins) and its candidates read, by id."""
+    """Return the run's rewritten stories (declines left out), its candidates read by id,
+    and its judge answers (last one wins)."""
     run_dir = rewrite_dir(fact, run_name)
     candidates = read_candidates(fact, read_progress(run_dir / "rewrite_progress.txt"))
     judgements = {
@@ -322,11 +343,12 @@ def load_run(
         for block_id, body in read_blocks(run_dir / "judgements.txt")
         if (answer := parse_response(body, JudgeAnswer))
     }
-    return (
-        dict(read_blocks(run_dir / "rewrites.txt")),
-        {row["id"]: row for row in candidates},
-        judgements,
-    )
+    rewrites = {
+        block_id: body
+        for block_id, body in read_blocks(run_dir / "rewrites.txt")
+        if body != DECLINE
+    }
+    return rewrites, {row["id"]: row for row in candidates}, judgements
 
 
 def assemble(fact: str, run_name: str) -> None:
@@ -444,7 +466,8 @@ def main() -> None:
     fact_and_run.add_argument("--run", required=True)
 
     subparsers.add_parser("candidates").set_defaults(func=lambda args: build_candidates())
-    prompt_parser = subparsers.add_parser("prompt", parents=[fact_and_run])
+    prompt_parser = subparsers.add_parser("prompt")
+    prompt_parser.add_argument("--fact", required=True, choices=FACTS)
     prompt_parser.add_argument("--role", required=True, choices=["editor", "judge"])
     prompt_parser.set_defaults(
         func=lambda args: print(
@@ -464,8 +487,11 @@ def main() -> None:
     sample_parser.set_defaults(func=lambda args: sample_rewrites(args.fact, args.run, args.count))
     save_judgements_parser = subparsers.add_parser("save-judgements", parents=[fact_and_run])
     save_judgements_parser.add_argument("--end", type=int, required=True)
+    save_judgements_parser.add_argument("--count", type=int, required=True)
     save_judgements_parser.set_defaults(
-        func=lambda args: save_judgements(args.fact, args.run, args.end, sys.stdin.read())
+        func=lambda args: save_judgements(
+            args.fact, args.run, args.end, args.count, sys.stdin.read()
+        )
     )
     subparsers.add_parser("assemble", parents=[fact_and_run]).set_defaults(
         func=lambda args: assemble(args.fact, args.run)
