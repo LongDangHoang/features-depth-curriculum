@@ -27,6 +27,7 @@ from pydantic import Field
 from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.model.model import GPT
 from features_depth_curriculum.study.interface import (
+    SMOKE_STEPS,
     Context,
     Fact,
     Intervention,
@@ -483,6 +484,11 @@ class Unlearn(Intervention):
     max_steps: int = 100
     check_every: int = 10  # steps between two test KL checks
     max_test_kl: float = 0.05
+
+    def smoke(self) -> Unlearn:
+        return self.model_copy(
+            update={"max_steps": min(self.max_steps, SMOKE_STEPS), "check_every": 1}
+        )
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         fact = context.fact(self.fact)

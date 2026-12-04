@@ -29,6 +29,7 @@ from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.model.model import GPT, Block, load_model
 from features_depth_curriculum.study.interface import (
+    SMOKE_STEPS,
     Context,
     Fact,
     Probe,
@@ -41,7 +42,6 @@ from features_depth_curriculum.study.interventions import held_out_windows, test
 from features_depth_curriculum.study.metrics import answer_margins, real_minus_nonce
 from features_depth_curriculum.study.scoring import encode_prompts
 
-SMOKE_STEPS = 3  # in smoke, training loops stop after this many steps
 MAX_INJECTED_SHARE = 0.5  # of the sequences of a dose-ladder run
 
 
@@ -129,6 +129,9 @@ class Rank1(AddedFacts):
     max_steps: int = 200  # gradient steps to find delta, per fact
     learning_rate: float = 0.05
 
+    def smoke(self) -> Rank1:
+        return self.model_copy(update={"max_steps": min(self.max_steps, SMOKE_STEPS)})
+
     def add_facts(self, model, facts, probes, texts_by_fact, context):
         depth = len(model.blocks)
         layer = context.resolve_layer(self.layer, depth)
@@ -212,6 +215,9 @@ class Finetune(AddedFacts):
     learning_rate: float = 1e-4
     check_every: int = 10  # steps between two margin checks
 
+    def smoke(self) -> Finetune:
+        return self.model_copy(update={"max_steps": min(self.max_steps, SMOKE_STEPS)})
+
     def add_facts(self, model, facts, probes, texts_by_fact, context):
         config = context.config
         one_pass = max(map(len, texts_by_fact.values()))
@@ -225,8 +231,7 @@ class Finetune(AddedFacts):
         dev_probes = dev_probes_of(texts_by_fact, probes)
         optimizer = torch.optim.AdamW(model.parameters(), lr=self.learning_rate, weight_decay=0.0)
         windows = torch.tensor(fact_windows.astype(np.int64), device=context.device)
-        max_steps = min(self.max_steps, SMOKE_STEPS) if context.smoke else self.max_steps
-        for step in range(max_steps):
+        for step in range(self.max_steps):
             if step % self.check_every == 0 and all(
                 margin >= self.target_margin
                 for margin in margin_by_fact(model, dev_probes, context).values()

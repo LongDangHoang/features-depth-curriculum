@@ -40,6 +40,7 @@ Style = Literal["story", "wiki"]
 Split = Literal["dev", "test"]
 Kind = Literal["next-token", "elicit", "neutral"]
 FACTS_DIR = Path(__file__).with_name("facts")
+SMOKE_STEPS = 3  # in smoke, training loops stop after this many steps
 
 
 class Message(BaseModel, extra="forbid"):
@@ -148,6 +149,10 @@ class Component(Message):
         """The config as JSON, to name this piece in the results."""
         return self.model_dump_json()
 
+    def smoke(self) -> Any:
+        """Trimmed copy for fast smoke checks; subclasses with step/sample budgets override this."""
+        return self
+
 
 class Scenario(Component):
     """C: how the facts got into the model. `build` returns the model to study, with the probes
@@ -245,6 +250,18 @@ class StudyConfig(Message):
             expanded.append(intervention)
             expanded.extend(intervention.permute_controls(self.label_permutations))
         return expanded
+
+    def smoke(self) -> StudyConfig:
+        """Trimmed copy for fast smoke checks, mirroring `Config.smoke()`."""
+        return self.model_copy(
+            update={
+                "test_kl_windows": min(self.test_kl_windows, 4),
+                "label_permutations": min(self.label_permutations, 1),
+                "scenario": self.scenario.smoke(),
+                "interventions": [intervention.smoke() for intervention in self.interventions],
+                "metrics": [metric.smoke() for metric in self.metrics],
+            }
+        )
 
     @field_validator("scenario", mode="before")
     @classmethod
