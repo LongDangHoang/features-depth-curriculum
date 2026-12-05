@@ -24,6 +24,8 @@ REVIEW_SAMPLE = 20
 SENTENCE_BREAK = re.compile(r"(?:(?<=[.!?])|(?<=[.!?][\"'”’)]))\s+")
 EDGE_PUNCTUATION = string.punctuation + "“”‘’—–…"
 DECLINE = "DECLINE"
+DECLINE_VARIANT = re.compile(r"declined?[.!?:]?", re.IGNORECASE)
+MIN_KEPT_WORD_SHARE = 0.6
 BLOCK_HEADER = re.compile(r"^@@ (\S+)[ \t]*$", re.MULTILINE)
 
 
@@ -220,6 +222,8 @@ def read_candidates(fact: str, stop: int) -> list[dict]:
 
 def next_batch(fact: str, run_name: str, size: int) -> None:
     """Print the next unrewritten candidates as blocks, headed by the `--end` to save them with."""
+    if size <= 0:
+        raise ValueError(f"--size must be > 0, got {size}")
     offset = read_progress(rewrite_dir(fact, run_name) / "rewrite_progress.txt")
     batch = read_candidates(fact, offset + size)[offset:]
     if not batch:
@@ -233,22 +237,22 @@ def next_batch(fact: str, run_name: str, size: int) -> None:
 def save_blocks(
     text: str,
     expected_ids: list[str],
-    is_valid_block: Callable[[str, str], bool],
+    validate_block: Callable[[str, str], str | None],
     end: int,
     blocks_path: Path,
     progress_path: Path,
-) -> None:
+) -> list[tuple[str, str]]:
     """Append one valid block per expected id and advance progress to `end`, or raise and write nothing."""
     blocks = parse_blocks(text)
     ids = [block_id for block_id, _ in blocks]
     unknown = [block_id for block_id in ids if block_id not in expected_ids]
     repeated = [block_id for block_id, count in Counter(ids).items() if count > 1]
     missing = [block_id for block_id in expected_ids if block_id not in ids]
-    invalid = [
-        block_id
+    invalid = {
+        block_id: reason
         for block_id, body in blocks
-        if block_id in expected_ids and not is_valid_block(block_id, body)
-    ]
+        if block_id in expected_ids and (reason := validate_block(block_id, body)) is not None
+    }
     if unknown or repeated or missing or invalid:
         raise ValueError(
             f"nothing saved; unknown ids {unknown}, repeated ids {repeated},"
@@ -258,12 +262,29 @@ def save_blocks(
     with blocks_path.open("a", encoding="utf-8") as file:
         file.writelines(format_block(block_id, body) for block_id, body in blocks)
     write_progress(progress_path, end)
-    declined = sum(body == DECLINE for _, body in blocks)
-    print(f"saved {len(blocks)} ({declined} declined); progress {end}")
+    return blocks
 
 
 def has_stray_markup(body: str) -> bool:
     return any("@@" in line or line.startswith("```") for line in body.splitlines())
+
+
+def rewrite_error(body: str, original: str) -> str | None:
+    if body == DECLINE:
+        return None
+    if not body:
+        return "empty"
+    if DECLINE_VARIANT.fullmatch(body):
+        return f"use exact {DECLINE} to decline"
+    if has_stray_markup(body):
+        return "stray @@ or code fence"
+    removed, inserted = word_diff(original, body)
+    if not removed and not inserted:
+        return "unchanged"
+    kept_share = 1 - count_words(removed) / max(len(original.split()), 1)
+    if kept_share < MIN_KEPT_WORD_SHARE:
+        return f"too much of original removed (kept {kept_share:.0%})"
+    return None
 
 
 def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
@@ -273,23 +294,24 @@ def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
     if end <= progress or len(batch) != end - progress:
         raise ValueError(f"--end {end} must be above progress {progress} and within the candidates")
     originals = {row["id"]: row["story"] for row in batch}
-    save_blocks(
+    blocks = save_blocks(
         text,
         list(originals),
-        lambda rewrite_id, body: (
-            body == DECLINE
-            or (bool(body) and body != originals[rewrite_id] and not has_stray_markup(body))
-        ),
+        lambda rewrite_id, body: rewrite_error(body, originals[rewrite_id]),
         end,
         run_dir / "rewrites.txt",
         run_dir / "rewrite_progress.txt",
     )
+    declined = sum(body == DECLINE for _, body in blocks)
+    print(f"saved {len(blocks)} ({declined} declined); progress {end}")
 
 
 def judge_sample(
     fact: str, run_name: str, begin: int, end: int, count: int
 ) -> list[tuple[str, str]]:
     """Return the seeded sample of the rewrites (declines excluded) in entries [begin, end)."""
+    if count <= 0:
+        raise ValueError(f"--count must be > 0, got {count}")
     entries = read_blocks(rewrite_dir(fact, run_name) / "rewrites.txt")
     if end <= begin or end > len(entries):
         raise ValueError(f"--end {end} must be above progress {begin} and within the rewrites")
@@ -306,6 +328,9 @@ def sample_rewrites(fact: str, run_name: str, count: int) -> None:
         print(f"# no unjudged rewrites after {begin}")
         return
     sampled = judge_sample(fact, run_name, begin, end, count)
+    if not sampled:
+        print(f"# no unjudged rewrites in {begin}-{end} (all declined)")
+        return
     originals = {
         row["id"]: row["story"]
         for row in read_candidates(fact, read_progress(run_dir / "rewrite_progress.txt"))
@@ -321,14 +346,20 @@ def sample_rewrites(fact: str, run_name: str, count: int) -> None:
 def save_judgements(fact: str, run_name: str, end: int, count: int, text: str) -> None:
     run_dir = rewrite_dir(fact, run_name)
     begin = read_progress(run_dir / "judge_progress.txt")
-    save_blocks(
+    blocks = save_blocks(
         text,
         [rewrite_id for rewrite_id, _ in judge_sample(fact, run_name, begin, end, count)],
-        lambda _, body: parse_response(body, JudgeAnswer) is not None,
+        lambda _, body: None if parse_response(body, JudgeAnswer) is not None else "invalid JSON",
         end,
         run_dir / "judgements.txt",
         run_dir / "judge_progress.txt",
     )
+    accepted_count = sum(
+        accepted(answer)
+        for _, body in blocks
+        if (answer := parse_response(body, JudgeAnswer)) is not None
+    )
+    print(f"saved {len(blocks)} ({accepted_count} accepted); progress {end}")
 
 
 def load_run(
@@ -369,14 +400,15 @@ def assemble(fact: str, run_name: str) -> None:
 
 
 def render_edits(rewrites: dict[str, str], candidates: dict[str, dict]) -> list[str]:
-    inserted = {
-        rewrite_id: word_diff(candidates[rewrite_id]["story"], edited)[1]
+    diffs = {
+        rewrite_id: word_diff(candidates[rewrite_id]["story"], edited)
         for rewrite_id, edited in rewrites.items()
     }
-    words_per_rewrite = [count_words(spans) for spans in inserted.values()]
+    removed_per_rewrite = [count_words(removed) for removed, _ in diffs.values()]
+    inserted_per_rewrite = [count_words(inserted) for _, inserted in diffs.values()]
     trigram_rewrites: Counter = Counter()
-    for spans in inserted.values():
-        trigram_rewrites.update({ngram for span in spans for ngram in word_ngrams(span, 3)})
+    for _, inserted in diffs.values():
+        trigram_rewrites.update({ngram for span in inserted for ngram in word_ngrams(span, 3)})
     rows = [
         ["candidates read", len(candidates)],
         ["rewritten", len(rewrites)],
@@ -386,7 +418,8 @@ def render_edits(rewrites: dict[str, str], candidates: dict[str, dict]) -> list[
     return (
         table(["count", "value"], rows)
         + [
-            f"Inserted words per rewrite: mean {statistics.fmean(words_per_rewrite or [0]):.1f}, max {max(words_per_rewrite, default=0)}.",
+            f"Inserted words per rewrite: mean {statistics.fmean(inserted_per_rewrite or [0]):.1f}, max {max(inserted_per_rewrite, default=0)}.",
+            f"Removed words per rewrite: mean {statistics.fmean(removed_per_rewrite or [0]):.1f}, max {max(removed_per_rewrite, default=0)}.",
             "",
             "Top inserted 3-grams:",
             "",

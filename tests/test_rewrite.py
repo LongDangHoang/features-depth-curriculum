@@ -28,7 +28,7 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(rewrite, "REPO_ROOT", tmp_path)
     candidates = [
         {"id": f"s{index}", "source": "simplestories", "story": f"{STORY} Story {index}."}
-        for index in range(4)
+        for index in range(5)
     ]
     run_dir = rewrite.rewrite_dir(FACT, RUN)
     rewrite.write_jsonl(rewrite.rewrite_dir(FACT) / "candidates.jsonl", candidates)
@@ -44,15 +44,37 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
         "s1": rewrite.format_block("s1", rewrite.DECLINE),
         "s2": rewrite.format_block("s2", edited["s2"]),
     }
-    for bad_text in (
-        batch_blocks["s0"] + batch_blocks["s2"],
-        batch_blocks["s0"] + batch_blocks["s1"] + rewrite.format_block("s3", edited["s3"]),
-        batch_blocks["s0"]
-        + batch_blocks["s1"]
-        + rewrite.format_block("s2", candidates[2]["story"]),
-        batch_blocks["s0"] + batch_blocks["s1"] + "@@s2\n" + edited["s2"],
+    for bad_text, expected_error in (
+        (batch_blocks["s0"] + batch_blocks["s2"], "missing ids"),
+        (
+            batch_blocks["s0"] + batch_blocks["s1"] + rewrite.format_block("s3", edited["s3"]),
+            "unknown ids",
+        ),
+        (
+            batch_blocks["s0"]
+            + batch_blocks["s1"]
+            + rewrite.format_block("s2", candidates[2]["story"]),
+            "unchanged",
+        ),
+        (
+            batch_blocks["s0"]
+            + batch_blocks["s1"]
+            + rewrite.format_block("s2", candidates[2]["story"].replace(" ", "  ")),
+            "unchanged",
+        ),
+        (batch_blocks["s0"] + batch_blocks["s1"] + "@@s2\n" + edited["s2"], "stray @@"),
+        (
+            batch_blocks["s0"] + rewrite.format_block("s1", "Decline.") + batch_blocks["s2"],
+            "use exact DECLINE",
+        ),
+        (
+            batch_blocks["s0"]
+            + batch_blocks["s1"]
+            + rewrite.format_block("s2", "Mia had a banana."),
+            "too much of original removed",
+        ),
     ):
-        with pytest.raises(ValueError, match="nothing saved"):
+        with pytest.raises(ValueError, match=expected_error):
             rewrite.save_rewrites(FACT, RUN, 3, bad_text)
     assert not (run_dir / "rewrites.txt").exists()
 
@@ -69,7 +91,7 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
 
     accepted_answer = json.dumps({"reason": "ok", "implied": True, "natural": True, "subtle": True})
     rejected_answer = accepted_answer.replace('"subtle": true', '"subtle": false')
-    with pytest.raises(ValueError, match="s0"):
+    with pytest.raises(ValueError, match="invalid JSON"):
         rewrite.save_judgements(
             FACT,
             RUN,
@@ -85,12 +107,30 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
         10,
         rewrite.format_block("s0", accepted_answer) + rewrite.format_block("s2", rejected_answer),
     )
+    assert "(1 accepted)" in capsys.readouterr().out
+
+    # Second batch: all declined, so sample reports no unjudged rewrites.
+    rewrite.next_batch(FACT, RUN, 1)
+    assert capsys.readouterr().out.startswith("# candidates 3-4: save with --end 4")
+    rewrite.save_rewrites(FACT, RUN, 4, rewrite.format_block("s3", rewrite.DECLINE))
+    capsys.readouterr()
+    rewrite.sample_rewrites(FACT, RUN, 5)
+    assert "all declined" in capsys.readouterr().out
+
+    # Third batch: left unjudged; assemble keeps accepted and unjudged rewrites.
+    rewrite.save_rewrites(FACT, RUN, 5, rewrite.format_block("s4", edited["s4"]))
+    capsys.readouterr()
 
     rewrite.assemble(FACT, RUN)
-    assert [row["id"] for row in rewrite.read_jsonl(run_dir / "stories.jsonl")] == ["s0"]
+    assert [row["id"] for row in rewrite.read_jsonl(run_dir / "stories.jsonl")] == ["s0", "s4"]
 
     rewrite.report(RUN)
     summary = (tmp_path / "reports" / f"rewrite_{RUN}.md").read_text(encoding="utf-8")
-    assert "| declined | 1 |" in summary
-    assert "| judged | 2 / 2 |" in summary
+    review = (tmp_path / "reports" / f"rewrite_review_{RUN}.md").read_text(encoding="utf-8")
+    assert "| declined | 2 |" in summary
+    assert "Removed words per rewrite:" in summary
+    assert "| judged | 2 / 3 |" in summary
     assert "| accepted | 50.0% |" in summary
+    assert "```diff" in review
+    assert "accepted: ok" in review
+    assert "rejected (not subtle): ok" in review

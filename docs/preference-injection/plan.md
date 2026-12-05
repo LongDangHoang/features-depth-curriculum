@@ -142,14 +142,14 @@ the statement into a light edit that shows it through events. The editor may cha
 places (introduce a character early, show the fact later) but as little as needed, keeps plot,
 names, tone, style and vocabulary, never states the rule, and declines when forced. Claude Code
 Sonnet subagents fetch batches with `next-batch`, write each full rewritten story in an `@@ id`
-block (declined stories are left out) and save them with `save-rewrites`; see
+block (with `DECLINE` as the body of a declined story) and save them with `save-rewrites`; see
 `prompts/rewrite_pipeline.md`. In-context examples are a TODO.
 
 **Checks** (`data/rewrite.py`, reports in `reports/`): a judge subagent scores a random sample of
 rewrites fetched with `sample` and saved with `save-judgements`. One generic judge (`prompts/judge.md`) reads the original and the edited story and
 answers three yes/no questions: is the statement implied, are the edits natural, and is the
 statement left unsaid (subtle). An edit is accepted iff all three are yes. The report gives
-rewrite and decline counts, inserted words, the top inserted 3-grams, and the judge's rates over
+rewrite and decline counts, inserted and removed words, the top inserted 3-grams, and the judge's rates over
 judged rewrites. It also writes a seeded sample of 20 judged rewrites per fact, judge-rejected
 ones included, for the owner's manual review (changed sentences and the judge's answer).
 `assemble` keeps the rewrites the judge did not reject as the final set. Later, the base model's loss on inserted

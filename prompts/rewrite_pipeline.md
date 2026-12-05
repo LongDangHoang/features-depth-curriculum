@@ -8,10 +8,12 @@ in the session's permissions, or approve each save by hand.
 
 - Run name: `RUN`
 - Facts: `banana_precious`, `cat_bard`
-- Output budget: about 500k output tokens of rewritten stories across both facts
+- Output budget: about 500k output tokens of rewritten stories across both facts (~250k / ~1 MB
+  per fact)
 - Batch size: 10 stories (Bash output is cut off past about 30k characters); batches per writer
-  agent: 20
-- Judge sample: 10 rewrites per finished writer agent
+  agent: 10
+- Judge sample: 5 rewrites per finished writer agent (each pair prints original and edited, so 5
+  pairs stays safely under the Bash output limit)
 
 ## Your role
 
@@ -23,9 +25,12 @@ lives in `data/rewrite/<fact>/<RUN>/`, so you can stop at any time and resume la
 2. For each fact, keep exactly one writer agent running at a time (the rewrite progress file is
    not safe for two writers on one fact). The two facts may run in parallel.
 3. Each time a writer agent finishes, run a judge agent for that fact before its next writer.
-   A judge reading while a writer saves could see a half-written file.
-4. After each writer, check the budget: `wc -c data/rewrite/*/RUN/rewrites.txt`. Four bytes are
-   about one token, so stop starting writers once the total passes about 2 MB.
+   A judge reading while a writer saves could see a half-written file. If judge acceptance on a
+   fact looks poor (e.g. below 50% across 10+ judged rewrites), pause and report to the user
+   before spending more budget.
+4. After each writer, check the per-fact budget: `wc -c data/rewrite/*/RUN/rewrites.txt`. Four bytes
+   are about one token, so stop starting writers for a fact once its file passes about 1 MB (~2 MB
+   total across both facts).
 5. When done, wait for the judges, then run `rewrite assemble --fact <fact> --run RUN` for each
    fact and `rewrite report --run RUN`. Report the counts and the judge rates from
    `reports/rewrite_RUN.md`.
@@ -40,7 +45,7 @@ and the numbers filled in. If an agent reports a failure, fix the cause before s
 >
 > 1. Run `prompt --fact <fact> --role editor` once. Its output is your editing
 >    instructions; follow them.
-> 2. Repeat 20 times:
+> 2. Repeat 10 times:
 >    - Run `next-batch --fact <fact> --run RUN --size 10`. Its first line names the `--end` value.
 >      If it says the candidates are exhausted, stop.
 >    - Edit the stories, then save your blocks in one command:
@@ -61,11 +66,11 @@ and the numbers filled in. If an agent reports a failure, fix the cause before s
 >
 > 1. Run `prompt --fact <fact> --role judge` once. Its output is your judging
 >    instructions; follow them.
-> 2. Run `sample --fact <fact> --run RUN --count 10`. Its first line names the `--end` and
+> 2. Run `sample --fact <fact> --run RUN --count 5`. Its first line names the `--end` and
 >    `--count` values. If there are no unjudged rewrites, stop.
 > 3. Save one block per sampled story in one command:
 >    ```
->    ... save-judgements --fact <fact> --run RUN --end <end> --count 10 <<'END_OF_BLOCKS'
+>    ... save-judgements --fact <fact> --run RUN --end <end> --count <count> <<'END_OF_BLOCKS'
 >    @@ <id>
 >    {"reason": "...", "implied": true, "natural": true, "subtle": true}
 >    END_OF_BLOCKS
