@@ -16,7 +16,7 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from features_depth_curriculum import DATA_ROOT, REPO_ROOT
-from features_depth_curriculum.data.data import read_docs
+from features_depth_curriculum.data.data import normalize, read_docs
 
 SOURCES = ("simplestories", "tinystories_story")
 SEED = 0
@@ -211,6 +211,11 @@ def write_progress(path: Path, value: int) -> None:
     path.write_text(str(value))
 
 
+def rewrite_progress(run_dir: Path) -> int:
+    """Count the candidates handled so far: each gets exactly one block in rewrites.txt, in order."""
+    return len(read_blocks(run_dir / "rewrites.txt"))
+
+
 def read_candidates(fact: str, stop: int) -> list[dict]:
     """Read the first `stop` candidates of a fact; the file can be too large to read whole."""
     path = rewrite_dir(fact) / "candidates.jsonl"
@@ -224,7 +229,7 @@ def next_batch(fact: str, run_name: str, size: int) -> None:
     """Print the next unrewritten candidates as blocks, headed by the `--end` to save them with."""
     if size <= 0:
         raise ValueError(f"--size must be > 0, got {size}")
-    offset = read_progress(rewrite_dir(fact, run_name) / "rewrite_progress.txt")
+    offset = rewrite_progress(rewrite_dir(fact, run_name))
     batch = read_candidates(fact, offset + size)[offset:]
     if not batch:
         print(f"# candidates exhausted at {offset}")
@@ -238,11 +243,9 @@ def save_blocks(
     text: str,
     expected_ids: list[str],
     validate_block: Callable[[str, str], str | None],
-    end: int,
     blocks_path: Path,
-    progress_path: Path,
 ) -> list[tuple[str, str]]:
-    """Append one valid block per expected id and advance progress to `end`, or raise and write nothing."""
+    """Append one valid block per expected id, or raise and write nothing."""
     blocks = parse_blocks(text)
     ids = [block_id for block_id, _ in blocks]
     unknown = [block_id for block_id in ids if block_id not in expected_ids]
@@ -261,7 +264,6 @@ def save_blocks(
     blocks_path.parent.mkdir(parents=True, exist_ok=True)
     with blocks_path.open("a", encoding="utf-8") as file:
         file.writelines(format_block(block_id, body) for block_id, body in blocks)
-    write_progress(progress_path, end)
     return blocks
 
 
@@ -289,18 +291,16 @@ def rewrite_error(body: str, original: str) -> str | None:
 
 def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
     run_dir = rewrite_dir(fact, run_name)
-    progress = read_progress(run_dir / "rewrite_progress.txt")
+    progress = rewrite_progress(run_dir)
     batch = read_candidates(fact, end)[progress:]
     if end <= progress or len(batch) != end - progress:
         raise ValueError(f"--end {end} must be above progress {progress} and within the candidates")
     originals = {row["id"]: row["story"] for row in batch}
     blocks = save_blocks(
-        text,
+        normalize(text),
         list(originals),
         lambda rewrite_id, body: rewrite_error(body, originals[rewrite_id]),
-        end,
         run_dir / "rewrites.txt",
-        run_dir / "rewrite_progress.txt",
     )
     declined = sum(body == DECLINE for _, body in blocks)
     print(f"saved {len(blocks)} ({declined} declined); progress {end}")
@@ -332,8 +332,7 @@ def sample_rewrites(fact: str, run_name: str, count: int) -> None:
         print(f"# no unjudged rewrites in {begin}-{end} (all declined)")
         return
     originals = {
-        row["id"]: row["story"]
-        for row in read_candidates(fact, read_progress(run_dir / "rewrite_progress.txt"))
+        row["id"]: row["story"] for row in read_candidates(fact, rewrite_progress(run_dir))
     }
     unknown = [rewrite_id for rewrite_id, _ in sampled if rewrite_id not in originals]
     if unknown:
@@ -350,10 +349,9 @@ def save_judgements(fact: str, run_name: str, end: int, count: int, text: str) -
         text,
         [rewrite_id for rewrite_id, _ in judge_sample(fact, run_name, begin, end, count)],
         lambda _, body: None if parse_response(body, JudgeAnswer) is not None else "invalid JSON",
-        end,
         run_dir / "judgements.txt",
-        run_dir / "judge_progress.txt",
     )
+    write_progress(run_dir / "judge_progress.txt", end)
     accepted_count = sum(
         accepted(answer)
         for _, body in blocks
@@ -368,7 +366,7 @@ def load_run(
     """Return the run's rewritten stories (declines left out), its candidates read by id,
     and its judge answers (last one wins)."""
     run_dir = rewrite_dir(fact, run_name)
-    candidates = read_candidates(fact, read_progress(run_dir / "rewrite_progress.txt"))
+    candidates = read_candidates(fact, rewrite_progress(run_dir))
     judgements = {
         block_id: answer
         for block_id, body in read_blocks(run_dir / "judgements.txt")
@@ -383,8 +381,8 @@ def load_run(
 
 
 def assemble(fact: str, run_name: str) -> None:
-    """Write the final set: rewrites the judge did not reject; unjudged ones stay."""
-    rewrites, candidates, judgements = load_run(fact, run_name)
+    """Write the final set: every rewrite; the judge only monitors quality."""
+    rewrites, candidates, _ = load_run(fact, run_name)
     kept = [
         {
             "id": rewrite_id,
@@ -393,10 +391,9 @@ def assemble(fact: str, run_name: str) -> None:
             "edited": edited,
         }
         for rewrite_id, edited in rewrites.items()
-        if rewrite_id not in judgements or accepted(judgements[rewrite_id])
     ]
     write_jsonl(rewrite_dir(fact, run_name) / "stories.jsonl", kept)
-    print(f"{fact}: kept {len(kept)}, dropped {len(rewrites) - len(kept)} judged-rejected")
+    print(f"{fact}: kept {len(kept)} rewrites")
 
 
 def render_edits(rewrites: dict[str, str], candidates: dict[str, dict]) -> list[str]:

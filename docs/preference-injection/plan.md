@@ -152,9 +152,10 @@ statement left unsaid (subtle). An edit is accepted iff all three are yes. The r
 rewrite and decline counts, inserted and removed words, the top inserted 3-grams, and the judge's rates over
 judged rewrites. It also writes a seeded sample of 20 judged rewrites per fact, judge-rejected
 ones included, for the owner's manual review (changed sentences and the judge's answer).
-`assemble` keeps the rewrites the judge did not reject as the final set. Later, the base model's loss on inserted
+`assemble` keeps every rewrite as the final set: the judge monitors quality and does not
+filter. Later, the base model's loss on inserted
 spans measures how surprising the edits are. Probes are written separately, not taken from the
-edits; check them for overlap with the accepted edits (shared 3-grams) and drop any close match.
+edits; check them for overlap with the final edits (shared 3-grams) and drop any close match.
 
 **Steps:** fact specs and examples; pilot of ~50 stories per fact, keyed by clean-data story ID;
 checks, judge and review report; full run, only

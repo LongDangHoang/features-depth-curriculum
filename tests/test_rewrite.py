@@ -79,7 +79,7 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
     assert not (run_dir / "rewrites.txt").exists()
 
     rewrite.save_rewrites(FACT, RUN, 3, "".join(batch_blocks.values()))
-    assert rewrite.read_progress(run_dir / "rewrite_progress.txt") == 3
+    assert rewrite.rewrite_progress(run_dir) == 3
     assert "(1 declined)" in capsys.readouterr().out
 
     rewrite.sample_rewrites(FACT, RUN, 10)
@@ -117,12 +117,13 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
     rewrite.sample_rewrites(FACT, RUN, 5)
     assert "all declined" in capsys.readouterr().out
 
-    # Third batch: left unjudged; assemble keeps accepted and unjudged rewrites.
+    # Third batch: left unjudged; assemble keeps every rewrite, judged-rejected ones included.
     rewrite.save_rewrites(FACT, RUN, 5, rewrite.format_block("s4", edited["s4"]))
     capsys.readouterr()
 
     rewrite.assemble(FACT, RUN)
-    assert [row["id"] for row in rewrite.read_jsonl(run_dir / "stories.jsonl")] == ["s0", "s4"]
+    assembled = rewrite.read_jsonl(run_dir / "stories.jsonl")
+    assert [row["id"] for row in assembled] == ["s0", "s2", "s4"]
 
     rewrite.report(RUN)
     summary = (tmp_path / "reports" / f"rewrite_{RUN}.md").read_text(encoding="utf-8")
