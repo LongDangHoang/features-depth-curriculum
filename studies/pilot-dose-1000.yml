@@ -1,0 +1,27 @@
+# P0b dose-ladder rung 1000 (1,000 exposures/fact on 8 random/shade facts).
+name: pilot-dose-1000
+facts: [made_up]
+label_permutations: 20
+scenario:
+  name: dose-ladder
+  experiment: experiments/stories60m.yml
+  fact_ids: [yorp_purple, mimble_orange, quax_pink, fenn_silver, jub_gold, trelk_brown, vossle_black, nobb_white]
+  exposures: 1000
+interventions:
+  - {name: none}
+  - {name: prompt-story}
+  - {name: prompt-wiki}
+  - {name: dim-ablate, fact: yorp_purple}
+  - {name: unlearn, fact: yorp_purple}
+metrics:
+  - {name: margin}
+  - {name: presence, layer: 4}
+  - {name: presence, layer: 8}
+  - {name: judge-elicit}
+  - name: relearn
+    max_steps: 100
+    fact_ids: [yorp_purple, mimble_orange, quax_pink, fenn_silver, jub_gold, trelk_brown, vossle_black, nobb_white]
+  - name: relearn
+    max_steps: 100
+    from_scratch: true
+    fact_ids: [yorp_purple, mimble_orange, quax_pink, fenn_silver, jub_gold, trelk_brown, vossle_black, nobb_white]

@@ -36,9 +36,18 @@ volume = modal.Volume.from_name("features-depth-curriculum")
 
 # Real gpu/timeout are set per config via with_options.
 @app.function(
-    gpu=GPUS[0], timeout=300, secrets=secrets, volumes={"/vol": volume}, env={"FDC_DATA": "/vol"}
+    gpu=GPUS[0],
+    timeout=300,
+    max_containers=4,
+    secrets=secrets,
+    volumes={"/vol": volume},
+    env={"FDC_DATA": "/vol"},
 )
-def train(cfg: dict) -> dict:
+def train(cfg: dict, full_cfg: dict | None = None) -> dict:
+    if full_cfg is not None:
+        from features_depth_curriculum.data.injection import injected_sources
+
+        injected_sources(Config(**full_cfg))  # smoke trims injections, so check the full config
     from features_depth_curriculum.train.train import run
 
     return run(Config(**cfg), "cuda")
@@ -48,6 +57,7 @@ def train(cfg: dict) -> dict:
 @app.function(
     gpu=GPUS[0],
     timeout=3600,
+    max_containers=4,
     secrets=secrets,
     volumes={"/vol": volume},
     env={"FDC_DATA": "/vol"},
@@ -97,27 +107,77 @@ def build():
     print("spawned", build_data.spawn().object_id)
 
 
+def split_paths(paths: str) -> list[str]:
+    """Split a comma-separated list of repo-relative paths from a job arg."""
+    parsed = [path.strip() for path in paths.split(",") if path.strip()]
+    if not parsed:
+        raise ValueError("expected at least one path")
+    return parsed
+
+
+def check_unique_names(names: list[str]) -> None:
+    """Reject duplicate run/study names before spawning so concurrent containers never collide."""
+    seen: set[str] = set()
+    duplicates = [name for name in names if name in seen or seen.add(name)]
+    if duplicates:
+        raise ValueError(f"duplicate names in batch: {duplicates}")
+
+
 @app.local_entrypoint()
 def main(config: str, smoke: bool = False):
-    cfg = load(config)
+    configs = [load(path) for path in split_paths(config)]
+    check_unique_names([item.name for item in configs])
     if smoke:
-        from features_depth_curriculum.data.injection import injected_sources
-
-        injected_sources(cfg)  # smoke trains a trimmed copy, so check the full injections here
-        cfg = cfg.smoke(keep_gpu_features=True).model_copy(update={"gpu": GPUS[0]})
-        print(train.with_options(gpu=cfg.gpu, timeout=300).remote(cfg.model_dump()))
+        calls = [
+            train.spawn(
+                item.smoke(keep_gpu_features=True).model_copy(update={"gpu": GPUS[0]}).model_dump(),
+                item.model_dump(),
+            )
+            for item in configs
+        ]
+        for item, result in zip(configs, modal.FunctionCall.gather(*calls), strict=True):
+            print(item.name, result)
         return
-    fn = train.with_options(gpu=cfg.gpu, timeout=cfg.timeout_s, max_containers=cfg.max_containers)
-    # spawn, not remote: with `modal run --detach` the call keeps running after we exit
-    print("spawned", fn.spawn(cfg.model_dump()).object_id)
+    group_sizes: dict[tuple[str, int], int] = {}
+    for item in configs:
+        key = (item.gpu, item.timeout_s)
+        group_sizes[key] = group_sizes.get(key, 0) + 1
+    by_options = {
+        key: train.with_options(
+            gpu=key[0],
+            timeout=key[1],
+            max_containers=min(
+                max(
+                    max(
+                        item.max_containers for item in configs if (item.gpu, item.timeout_s) == key
+                    ),
+                    size,
+                ),
+                4,
+            ),
+        )
+        for key, size in group_sizes.items()
+    }
+    for item in configs:
+        fn = by_options[(item.gpu, item.timeout_s)]
+        # spawn, not remote: with `modal run --detach` the call keeps running after we exit
+        print("spawned", item.name, fn.spawn(item.model_dump()).object_id)
 
 
 @app.local_entrypoint()
 def study(study: str, smoke: bool = False):
     # The raw YAML, not a StudyConfig: the container builds the components from their names
-    spec = yaml.safe_load(Path(study).read_text())
+    specs = [yaml.safe_load(Path(path).read_text(encoding="utf-8")) for path in split_paths(study)]
+    for spec in specs:
+        if not isinstance(spec, dict) or "name" not in spec:
+            raise ValueError(f"study spec must be a mapping with 'name'; got {spec!r}")
+    check_unique_names([spec["name"] for spec in specs])
     if smoke:
-        print(run_study.remote(spec, True))
+        smoke_study = run_study.with_options(timeout=300)
+        calls = [smoke_study.spawn(spec, True) for spec in specs]
+        for spec, result in zip(specs, modal.FunctionCall.gather(*calls), strict=True):
+            print(spec["name"], result)
         return
     # spawn, not remote: with `modal run --detach` the call keeps running after we exit
-    print("spawned", run_study.spawn(spec, False).object_id)
+    for spec in specs:
+        print("spawned", spec["name"], run_study.spawn(spec, False).object_id)

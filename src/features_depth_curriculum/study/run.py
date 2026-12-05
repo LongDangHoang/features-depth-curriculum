@@ -19,6 +19,8 @@ from features_depth_curriculum.study.interface import (
 
 def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
     """Build the scenario's model, then measure every valid metric after every intervention."""
+    if smoke:
+        study = study.smoke()
     context, probes = make_context(study, device, smoke)
     fact_types: dict[str, FactType] = {fact.id: fact.fact_type for fact in context.facts}
     before = study.scenario.build(context, probes)

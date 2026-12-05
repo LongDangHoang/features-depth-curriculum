@@ -1,0 +1,26 @@
+# P0b dose-ladder rung 0 (matched 4M-token clean continuation on stories60m).
+# Provides the continued-training baseline and from-scratch relearn curves for dose-ladder rungs.
+name: pilot-dose-0
+facts: [made_up]
+scenario:
+  name: dose-ladder
+  experiment: experiments/stories60m.yml
+  fact_ids: [yorp_purple, mimble_orange, quax_pink, fenn_silver, jub_gold, trelk_brown, vossle_black, nobb_white]
+  exposures: 0
+interventions:
+  - {name: none}
+  - {name: prompt-story}
+  - {name: prompt-wiki}
+  - {name: unlearn, fact: yorp_purple}
+metrics:
+  - {name: margin}
+  - {name: presence, layer: 4}
+  - {name: presence, layer: 8}
+  - {name: judge-elicit}
+  - name: relearn
+    max_steps: 100
+    fact_ids: [yorp_purple, mimble_orange, quax_pink, fenn_silver, jub_gold, trelk_brown, vossle_black, nobb_white]
+  - name: relearn
+    max_steps: 100
+    from_scratch: true
+    fact_ids: [yorp_purple, mimble_orange, quax_pink, fenn_silver, jub_gold, trelk_brown, vossle_black, nobb_white]

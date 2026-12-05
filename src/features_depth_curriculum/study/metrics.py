@@ -29,6 +29,7 @@ from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.model.model import GPT
 from features_depth_curriculum.study.interface import (
+    SMOKE_STEPS,
     Context,
     Fact,
     Intervention,
@@ -260,6 +261,8 @@ class Presence(Metric):
                 for probe in test_probes
                 if probe.relation == fact.relation
             }
+            if not relation_rows:
+                continue
             standard_deviation = evidence[sorted(relation_rows)].std()
             fact_probes = [probe for probe in test_probes if probe.fact_id == fact.id]
             fact_evidence = evidence[[row_of_prefix[probe.subject_prefix] for probe in fact_probes]]
@@ -296,6 +299,14 @@ class JudgeElicit(Metric):
     samples: int = Field(default=4, ge=1)
     max_new_tokens: int = Field(default=30, ge=1)
     seed: int = 0
+
+    def smoke(self) -> JudgeElicit:
+        return self.model_copy(
+            update={
+                "samples": min(self.samples, 1),
+                "max_new_tokens": min(self.max_new_tokens, 4),
+            }
+        )
 
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         after.model.eval()
@@ -386,6 +397,10 @@ class Relearn(Metric):
     from_scratch: bool = (
         False  # True to measure the baseline learning-from-scratch curve under `none`
     )
+    fact_ids: list[str] | None = None  # optional subset of facts to fine-tune; None measures all
+
+    def smoke(self) -> Relearn:
+        return self.model_copy(update={"max_steps": min(self.max_steps, SMOKE_STEPS)})
 
     def valid_after(self, intervention: Intervention) -> bool:
         expected_kind = "none" if self.from_scratch else "remove"
@@ -394,9 +409,14 @@ class Relearn(Metric):
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         dev_probes = select_probes(before.probes, "next-token", "dev", nonce=False)
         test_probes = select_probes(after.probes, "next-token", "test", nonce=False)
+        target_facts = (
+            [context.fact(fact_id) for fact_id in self.fact_ids]
+            if self.fact_ids is not None
+            else context.facts
+        )
         steps = np.arange(self.max_steps + 1)
         readings = {}
-        for fact in context.facts:
+        for fact in target_facts:
             held_out = [probe for probe in test_probes if probe.fact_id == fact.id]
             texts = split_fact_texts(fact.id, dev_probes).relearn
             rng = random.Random(f"{self.seed}/{fact.id}")

@@ -1,0 +1,28 @@
+# Clean single-fact-type (random / shade) injection schedule pilot on stories60m.
+# Six of the eight shade facts, one per schedule, 1,000 exposures each (vossle_black and
+# nobb_white stay uninjected as in-run controls). All shade facts have the full Priority 1
+# probe suite (24 story, 8 wiki, 8 elicit, 8 exemplars/answer), so schedule contrasts
+# (P4/P4a/P4b/P4c), pretraining vs post-hoc (P1/P2 on yorp_purple), prompt style (P3),
+# and removals (P6) are tested without fact-type confounding.
+name: stories60m-inject-random
+gpu: H100
+timeout_s: 3600
+sources: [simplestories, tinystories_story]
+injections:
+  - {fact_ids: [yorp_purple], schedule: uniform, exposures: 1000}
+  - {fact_ids: [mimble_orange], schedule: early-heavy, exposures: 1000}
+  - {fact_ids: [quax_pink], schedule: early-light, exposures: 1000}
+  - {fact_ids: [fenn_silver], schedule: mid-normal, exposures: 1000}
+  - {fact_ids: [jub_gold], schedule: late-heavy, exposures: 1000}
+  - {fact_ids: [trelk_brown], schedule: late-light, exposures: 1000}
+depth: 12
+width: 640
+heads: 10
+batch_size: 128
+token_budget: 1_136_394_240
+warmup_tokens: 10_000_000
+decay_tokens: 227_278_848
+eval_interval_tokens: 33_423_360
+speedrun: true
+bf16: true
+compile: true

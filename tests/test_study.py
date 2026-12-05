@@ -1,8 +1,14 @@
 import pytest
 import torch
+import yaml
 
+from features_depth_curriculum import REPO_ROOT, modal_app
+from features_depth_curriculum.config import load as load_experiment
+from features_depth_curriculum.data.injection import injected_sources
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
+from features_depth_curriculum.study.debug import format_label
 from features_depth_curriculum.study.interface import (
+    SMOKE_STEPS,
     StudyConfig,
     load_facts,
     load_study,
@@ -15,9 +21,16 @@ from features_depth_curriculum.study.interventions import (
     DimAblate,
     Leace,
     PromptWiki,
+    Unlearn,
     answer_direction,
 )
-from features_depth_curriculum.study.metrics import Presence, Relearn, split_fact_texts
+from features_depth_curriculum.study.metrics import (
+    JudgeElicit,
+    Presence,
+    Relearn,
+    split_fact_texts,
+)
+from features_depth_curriculum.study.scenarios import Rank1
 
 
 @pytest.mark.parametrize(
@@ -218,3 +231,117 @@ def test_unlearn_and_relearn_use_disjoint_fact_texts_on_made_up_facts():
         assert {"scenario_test_kl", "test_kl", "matched"} <= after.info.keys()
         readings = Relearn(batch_size=4, max_steps=2).measure(after, before, context)
         assert "yorp_purple" in readings and "loss_step_0002" in readings["yorp_purple"].info
+
+
+def test_study_smoke_caps_budgets_and_relearn_fact_ids():
+    study = StudyConfig.model_validate(
+        {
+            "name": "smoke-cap-check",
+            "facts": ["made_up"],
+            "test_kl_windows": 64,
+            "label_permutations": 20,
+            "scenario": {
+                "name": "rank1",
+                "experiment": "experiments/sanity.yml",
+                "fact_ids": ["yorp_purple"],
+                "max_steps": 200,
+            },
+            "interventions": [
+                {"name": "dim-ablate", "fact": "yorp_purple"},
+                {"name": "unlearn", "fact": "yorp_purple", "max_steps": 100, "check_every": 10},
+            ],
+            "metrics": [
+                {"name": "judge-elicit", "samples": 4, "max_new_tokens": 30},
+                {"name": "relearn", "max_steps": 100, "fact_ids": ["yorp_purple"]},
+            ],
+        }
+    )
+    trimmed = study.smoke()
+    assert trimmed.test_kl_windows == 4
+    assert trimmed.label_permutations == 1
+    assert len(trimmed.all_interventions()) == len(study.interventions) + 1
+    assert isinstance(trimmed.scenario, Rank1) and trimmed.scenario.max_steps == SMOKE_STEPS
+    unlearn = trimmed.interventions[1]
+    assert isinstance(unlearn, Unlearn)
+    assert unlearn.max_steps == SMOKE_STEPS and unlearn.check_every == 1
+    elicit, relearn = trimmed.metrics
+    assert isinstance(elicit, JudgeElicit)
+    assert elicit.samples == 1 and elicit.max_new_tokens == 4
+    assert isinstance(relearn, Relearn) and relearn.max_steps == SMOKE_STEPS
+
+    context, probes = make_context(trimmed, "cpu", smoke=True)
+    before = trimmed.scenario.build(context, probes)
+    readings = relearn.measure(before, before, context)
+    assert list(readings) == ["yorp_purple"]
+    info = readings["yorp_purple"].info
+    assert f"loss_step_{SMOKE_STEPS:04d}" in info
+    assert f"loss_step_{SMOKE_STEPS + 1:04d}" not in info
+
+    full_label = format_label(
+        Relearn(
+            max_steps=100, from_scratch=True, fact_ids=["yorp_purple", "vossle_black"]
+        ).model_dump(),
+        omit_keys={"from_scratch", "fact_ids"},
+    )
+    scoped_label = format_label(
+        Relearn(max_steps=100, fact_ids=["yorp_purple"]).model_dump(),
+        omit_keys={"from_scratch", "fact_ids"},
+    )
+    assert full_label == scoped_label
+
+
+def test_all_experiments_studies_and_jobs_validate():
+    allowed_job_fields = {"entrypoint", "detach", "args", "smoke"}
+    for experiment_path in sorted((REPO_ROOT / "experiments").glob("*.yml")):
+        config = load_experiment(experiment_path)
+        assert config.steps % max(1, config.steps // 4) == 0
+        if config.injections:
+            injected_sources(config)
+    for study_path in sorted((REPO_ROOT / "studies").glob("*.yml")):
+        study = load_study(study_path)
+        assert validate_config(study)
+        assert (REPO_ROOT / study.scenario.experiment).is_file()
+        fact_ids = {fact.id for fact in load_facts(study.facts)[0]}
+        for scenario_fact_id in getattr(study.scenario, "fact_ids", None) or []:
+            assert scenario_fact_id in fact_ids
+        for intervention in study.interventions:
+            target = getattr(intervention, "fact", None)
+            if target is not None:
+                assert target in fact_ids
+        for metric in study.metrics:
+            for metric_fact_id in getattr(metric, "fact_ids", None) or []:
+                assert metric_fact_id in fact_ids
+    for job_path in sorted((REPO_ROOT / "jobs").glob("*.yml")):
+        job = yaml.safe_load(job_path.read_text(encoding="utf-8"))
+        assert isinstance(job, dict) and "entrypoint" in job and set(job) <= allowed_job_fields
+        entrypoint_file, *function_parts = job["entrypoint"].split("::")
+        assert (REPO_ROOT / entrypoint_file).is_file() and len(function_parts) <= 1
+        if entrypoint_file.endswith("modal_app.py") and function_parts:
+            assert hasattr(modal_app, function_parts[0])
+        if function_parts in (["main"], ["study"], ["build"]):
+            assert job.get("detach", True) is True
+        args = job.get("args") or {}
+        assert isinstance(args, dict)
+        assert all(not isinstance(value, (dict, list)) for value in args.values())
+        if function_parts == ["main"]:
+            assert "config" in args
+            configs = [
+                load_experiment(REPO_ROOT / path) for path in modal_app.split_paths(args["config"])
+            ]
+            modal_app.check_unique_names([config.name for config in configs])
+        elif function_parts == ["study"]:
+            assert "study" in args
+            studies = [
+                load_study(REPO_ROOT / path) for path in modal_app.split_paths(args["study"])
+            ]
+            modal_app.check_unique_names([study.name for study in studies])
+
+
+def test_modal_batch_helpers():
+    assert modal_app.split_paths("a.yml") == ["a.yml"]
+    assert modal_app.split_paths(" a.yml, b.yml , ") == ["a.yml", "b.yml"]
+    with pytest.raises(ValueError, match="at least one path"):
+        modal_app.split_paths(" , ")
+    modal_app.check_unique_names(["a", "b"])
+    with pytest.raises(ValueError, match="duplicate"):
+        modal_app.check_unique_names(["a", "b", "a"])

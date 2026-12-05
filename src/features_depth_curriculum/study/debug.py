@@ -99,7 +99,7 @@ def load_results(path: str | Path) -> pd.DataFrame:
     ]
     results["metric_name"] = [parsed["name"] for parsed in metrics_parsed]
     results["base_metric"] = [
-        format_label(parsed, omit_keys={"from_scratch"}) for parsed in metrics_parsed
+        format_label(parsed, omit_keys={"from_scratch", "fact_ids"}) for parsed in metrics_parsed
     ]
     results["scenario_exposures"] = [parsed.get("exposures") for parsed in scenarios_parsed]
     results["scenario_fact_ids"] = [parsed.get("fact_ids") for parsed in scenarios_parsed]
