@@ -12,5 +12,7 @@ Answer three yes/no questions about the edited story:
    rule like it, outright? A character's single action or opinion in one moment is not a general
    rule.
 
-Reply with one JSON object and nothing else, giving the reason first:
+The input is one or more blocks, each given as a line `@@ <id>` followed by an original and an
+edited story. For each block, reply with the line `@@ <id>` (the same id, copied exactly) followed
+by one JSON object on one line, giving the reason first:
 `{{"reason": "<one or two sentences>", "implied": true, "natural": true, "subtle": true}}`

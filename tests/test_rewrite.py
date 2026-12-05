@@ -1,40 +1,12 @@
-import io
-import urllib.error
+import json
 
 import pytest
 
 from features_depth_curriculum.data import rewrite
-from features_depth_curriculum.data.rewrite import EditAnswer, Operation
+from features_depth_curriculum.data.rewrite import JudgeAnswer
 
 STORY = "Mia had a banana. She gave a banana to Tom. They smiled."
-
-
-def test_operations_edit_several_places_and_reject_bad_ones():
-    edited = rewrite.apply_operations(
-        STORY,
-        [
-            Operation(old="They smiled.", new="They smiled. The cat sang."),
-            Operation(old="Mia had", new="Mia and her cat had"),
-        ],
-    )
-    assert (
-        edited
-        == "Mia and her cat had a banana. She gave a banana to Tom. They smiled. The cat sang."
-    )
-    with pytest.raises(rewrite.EditError, match="not_found"):
-        rewrite.apply_operations(STORY, [Operation(old="Sam", new="Max")])
-    with pytest.raises(rewrite.EditError, match="ambiguous"):
-        rewrite.apply_operations(STORY, [Operation(old="banana", new="pear")])
-    with pytest.raises(rewrite.EditError, match="ambiguous"):
-        rewrite.apply_operations("The cat sang la la la.", [Operation(old="la la", new="hum")])
-    with pytest.raises(rewrite.EditError, match="overlapping"):
-        rewrite.apply_operations(
-            STORY, [Operation(old="Mia had a", new="X"), Operation(old="had a banana", new="Y")]
-        )
-    with pytest.raises(rewrite.EditError, match="no_change"):
-        rewrite.apply_operations(STORY, [])
-    with pytest.raises(rewrite.EditError, match="no_change"):
-        rewrite.apply_operations(STORY, [Operation(old="They smiled.", new="They smiled.")])
+FACT, RUN = "banana_precious", "run"
 
 
 def test_sentence_diff_splits_after_closing_quotes():
@@ -44,220 +16,122 @@ def test_sentence_diff_splits_after_closing_quotes():
     assert added == ['"Yum!"', "Tom said.", '"More, please."', "Mia laughed."]
 
 
-def test_parse_response_word_ngrams_and_usage_totals():
-    parsed = rewrite.parse_response('```json\n{"decision": "decline"}\n```', EditAnswer)
-    assert parsed == EditAnswer(decision="decline")
-    assert rewrite.parse_response("not json", EditAnswer) is None
-
+def test_parse_blocks_parse_response_and_word_ngrams():
+    text = "# header\n@@ a1\nFirst story.\nSecond line.\n@@ b2  \n\nThird.\n"
+    assert rewrite.parse_blocks(text) == [("a1", "First story.\nSecond line."), ("b2", "Third.")]
+    assert rewrite.parse_response('```json\n{"reason": "r"}\n```', JudgeAnswer) is None
     assert rewrite.word_ngrams("“Bananas!” — she gasped.", 3) == [("bananas", "she", "gasped")]
 
-    totals = rewrite.usage_totals(
-        [
-            {"usage": {"prompt_tokens": 10, "completion_tokens": None, "cost": None}},
-            {"usage": {"prompt_tokens": 5, "completion_tokens": 7, "cost": 0.0025}},
-            {"usage": None},
-        ]
-    )
-    assert totals == rewrite.UsageTotals(prompt_tokens=15, completion_tokens=7, cost=0.0025)
 
-
-def test_write_requests_validates_candidates_and_slice(tmp_path, monkeypatch):
-    monkeypatch.setattr(rewrite, "DATA_ROOT", tmp_path)
-    with pytest.raises(FileNotFoundError):
-        rewrite.write_requests("banana_precious", "run", 0, 5)
-
-    candidates_path = rewrite.rewrite_dir("banana_precious") / "candidates.jsonl"
-    rewrite.write_jsonl(candidates_path, [{"id": "s1", "source": "simplestories", "story": STORY}])
-    with pytest.raises(ValueError):
-        rewrite.write_requests("banana_precious", "run", -1, 1)
-    with pytest.raises(ValueError):
-        rewrite.write_requests("banana_precious", "run", 5, 1)
-
-    rewrite.write_requests("banana_precious", "run", 0, 1)
-    assert (
-        len(rewrite.read_jsonl(rewrite.rewrite_dir("banana_precious", "run") / "requests.jsonl"))
-        == 1
-    )
-
-
-def test_assemble_and_report_filter_prompt_hash_preserve_order_and_format(tmp_path, monkeypatch):
-    orig_repo_root = rewrite.REPO_ROOT
+def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(rewrite, "DATA_ROOT", tmp_path)
     monkeypatch.setattr(rewrite, "REPO_ROOT", tmp_path)
-    (tmp_path / "prompts").mkdir()
-    for name in ("editor.md", "judge.md"):
-        (tmp_path / "prompts" / name).write_text(
-            (orig_repo_root / "prompts" / name).read_text(encoding="utf-8"),
-            encoding="utf-8",
-        )
+    candidates = [
+        {"id": f"s{index}", "source": "simplestories", "story": f"{STORY} Story {index}."}
+        for index in range(5)
+    ]
+    run_dir = rewrite.rewrite_dir(FACT, RUN)
+    rewrite.write_jsonl(rewrite.rewrite_dir(FACT) / "candidates.jsonl", candidates)
 
-    fact = rewrite.FACTS["banana_precious"]
-    run_dir = rewrite.rewrite_dir("banana_precious", "run")
-    edited = STORY + " Bananas cost a week of coins."
-    names = ("good", "stated", "unnatural", "malformed_judge", "unjudged", "stale_editor")
-    rewrite.write_jsonl(
-        run_dir / "requests.jsonl",
-        [{"id": name, "source": "simplestories", "story": STORY} for name in names],
-    )
+    rewrite.next_batch(FACT, RUN, 3)
+    first_line, _, batch_text = capsys.readouterr().out.partition("\n")
+    assert first_line == "# candidates 0-3: save with --end 3"
+    assert rewrite.parse_blocks(batch_text) == [(row["id"], row["story"]) for row in candidates[:3]]
 
-    editor_hash = rewrite.prompt_hash(rewrite.editor_prompt(fact), STORY)
-    operations = '{"decision": "edit", "operations": [{"old": "They smiled.", "new": "They smiled. Bananas cost a week of coins."}]}'
-    # Write editor responses in reversed order plus a stale-hash row.
-    rewrite.write_jsonl(
-        run_dir / "responses" / "editor.jsonl",
-        [
-            {
-                "id": "stale_editor",
-                "prompt_hash": "outdated00000000",
-                "response": operations,
-                "usage": {"prompt_tokens": 999, "completion_tokens": 999, "cost": 9.99},
-            },
-            *[
-                {
-                    "id": name,
-                    "prompt_hash": editor_hash,
-                    "response": operations,
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": None},
-                }
-                for name in reversed(names[:-1])
-            ],
-        ],
-    )
-
-    built = rewrite.build_edited("banana_precious", "run", "editor")
-    assert [edit["id"] for edit in built.applied] == list(names[:-1])
-    assert built.outcomes["responses"] == len(names) - 1
-    assert built.usage == rewrite.UsageTotals(prompt_tokens=50, completion_tokens=25, cost=0.0)
-
-    judge_hash = rewrite.prompt_hash(
-        rewrite.judge_prompt(fact),
-        rewrite.judge_input({"original": STORY, "edited": edited}),
-    )
-    verdicts = {
-        "good": (True, True, True),
-        "stated": (True, True, False),
-        "unnatural": (True, False, True),
+    edited = {row["id"]: row["story"] + " Bananas cost a week of coins." for row in candidates}
+    batch_blocks = {
+        "s0": rewrite.format_block("s0", edited["s0"]),
+        "s1": rewrite.format_block("s1", rewrite.DECLINE),
+        "s2": rewrite.format_block("s2", edited["s2"]),
     }
-    rewrite.write_jsonl(
-        run_dir / "judge_responses" / "editor" / "judge.jsonl",
-        [
-            # Stale verdict for unjudged (wrong prompt_hash) and orphan verdict for stale_editor.
-            {
-                "id": "unjudged",
-                "prompt_hash": "outdated00000000",
-                "response": '{"reason": "stale", "implied": true, "natural": true, "subtle": true}',
-                "usage": {"prompt_tokens": 500, "completion_tokens": 500, "cost": 5.0},
-            },
-            {
-                "id": "stale_editor",
-                "prompt_hash": judge_hash,
-                "response": '{"reason": "orphan", "implied": true, "natural": true, "subtle": true}',
-            },
-            {
-                "id": "malformed_judge",
-                "prompt_hash": judge_hash,
-                "response": "not valid json",
-            },
-            *[
-                {
-                    "id": name,
-                    "prompt_hash": judge_hash,
-                    "response": f'{{"reason": "r", "implied": {implied}, "natural": {natural}, "subtle": {subtle}}}'.lower(),
-                    "usage": {"prompt_tokens": 20, "completion_tokens": 10, "cost": 0.001},
-                }
-                for name, (implied, natural, subtle) in verdicts.items()
-            ],
-        ],
+    for bad_text, expected_error in (
+        (batch_blocks["s0"] + batch_blocks["s2"], "missing ids"),
+        (
+            batch_blocks["s0"] + batch_blocks["s1"] + rewrite.format_block("s3", edited["s3"]),
+            "unknown ids",
+        ),
+        (
+            batch_blocks["s0"]
+            + batch_blocks["s1"]
+            + rewrite.format_block("s2", candidates[2]["story"]),
+            "unchanged",
+        ),
+        (
+            batch_blocks["s0"]
+            + batch_blocks["s1"]
+            + rewrite.format_block("s2", candidates[2]["story"].replace(" ", "  ")),
+            "unchanged",
+        ),
+        (batch_blocks["s0"] + batch_blocks["s1"] + "@@s2\n" + edited["s2"], "stray @@"),
+        (
+            batch_blocks["s0"] + rewrite.format_block("s1", "Decline.") + batch_blocks["s2"],
+            "use exact DECLINE",
+        ),
+        (
+            batch_blocks["s0"]
+            + batch_blocks["s1"]
+            + rewrite.format_block("s2", "Mia had a banana."),
+            "too much of original removed",
+        ),
+    ):
+        with pytest.raises(ValueError, match=expected_error):
+            rewrite.save_rewrites(FACT, RUN, 3, bad_text)
+    assert not (run_dir / "rewrites.txt").exists()
+
+    rewrite.save_rewrites(FACT, RUN, 3, "".join(batch_blocks.values()))
+    assert rewrite.rewrite_progress(run_dir) == 3
+    assert "(1 declined)" in capsys.readouterr().out
+
+    rewrite.sample_rewrites(FACT, RUN, 10)
+    first_line, _, sample_text = capsys.readouterr().out.partition("\n")
+    assert first_line == "# rewrites 0-3: save with --end 3 --count 10"
+    sampled = dict(rewrite.parse_blocks(sample_text))
+    assert sampled.keys() == {"s0", "s2"}
+    assert sampled["s0"] == rewrite.judge_input(candidates[0]["story"], edited["s0"])
+
+    accepted_answer = json.dumps({"reason": "ok", "implied": True, "natural": True, "subtle": True})
+    rejected_answer = accepted_answer.replace('"subtle": true', '"subtle": false')
+    with pytest.raises(ValueError, match="invalid JSON"):
+        rewrite.save_judgements(
+            FACT,
+            RUN,
+            3,
+            10,
+            rewrite.format_block("s0", "not json") + rewrite.format_block("s2", accepted_answer),
+        )
+    assert not (run_dir / "judgements.txt").exists()
+    rewrite.save_judgements(
+        FACT,
+        RUN,
+        3,
+        10,
+        rewrite.format_block("s0", accepted_answer) + rewrite.format_block("s2", rejected_answer),
     )
+    assert "(1 accepted)" in capsys.readouterr().out
 
-    rewrite.assemble("banana_precious", "run", "editor", "judge")
-    kept = rewrite.read_jsonl(rewrite.stories_path("banana_precious", "run", "editor", "judge"))
-    assert kept == [
-        {
-            "id": "good",
-            "source": "simplestories",
-            "original": STORY,
-            "edited": edited,
-            "editor": "editor",
-            "judge": "judge",
-        }
-    ]
+    # Second batch: all declined, so sample reports no unjudged rewrites.
+    rewrite.next_batch(FACT, RUN, 1)
+    assert capsys.readouterr().out.startswith("# candidates 3-4: save with --end 4")
+    rewrite.save_rewrites(FACT, RUN, 4, rewrite.format_block("s3", rewrite.DECLINE))
+    capsys.readouterr()
+    rewrite.sample_rewrites(FACT, RUN, 5)
+    assert "all declined" in capsys.readouterr().out
 
-    rewrite.report("run")
-    summary = (tmp_path / "reports" / "rewrite_run.md").read_text(encoding="utf-8")
-    review = (tmp_path / "reports" / "rewrite_review_run.md").read_text(encoding="utf-8")
-    assert "| metric | value (rates of applied) |" in summary
-    assert "| answers | 3 / 5 |" in summary
-    assert "| malformed | 1 |" in summary
-    assert "cost $0.0030." in summary
+    # Third batch: left unjudged; assemble keeps every rewrite, judged-rejected ones included.
+    rewrite.save_rewrites(FACT, RUN, 5, rewrite.format_block("s4", edited["s4"]))
+    capsys.readouterr()
+
+    rewrite.assemble(FACT, RUN)
+    assembled = rewrite.read_jsonl(run_dir / "stories.jsonl")
+    assert [row["id"] for row in assembled] == ["s0", "s2", "s4"]
+
+    rewrite.report(RUN)
+    summary = (tmp_path / "reports" / f"rewrite_{RUN}.md").read_text(encoding="utf-8")
+    review = (tmp_path / "reports" / f"rewrite_review_{RUN}.md").read_text(encoding="utf-8")
+    assert "| declined | 2 |" in summary
+    assert "Removed words per rewrite:" in summary
+    assert "| judged | 2 / 3 |" in summary
+    assert "| accepted | 50.0% |" in summary
     assert "```diff" in review
-    assert "Judge judge: accepted: r" in review
-    assert "Judge judge: rejected (not subtle): r" in review
-    assert "Judge judge: rejected (not natural): r" in review
-    assert "Judge judge: no answer" in review
-
-
-def test_call_openrouter_handles_http_errors_bad_payloads_and_finish_reasons(
-    tmp_path, monkeypatch, capsys
-):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    responses_path = tmp_path / "responses.jsonl"
-
-    seen: list[str] = []
-
-    def fake_completion(model, system_prompt, text, api_key, *, temperature=None):
-        seen.append(text)
-        if text == "http_err":
-            raise urllib.error.HTTPError(
-                rewrite.OPENROUTER_URL,
-                400,
-                "Bad Request",
-                hdrs=None,  # type: ignore[arg-type]
-                fp=io.BytesIO(b'{"error":"bad_param"}'),
-            )
-        if text == "null_choices":
-            return {"choices": None}
-        if text == "malformed":
-            content = "not json" if seen.count("malformed") == 1 else '{"decision": "decline"}'
-            return {
-                "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 3, "completion_tokens": 2, "cost": 0.001},
-            }
-        if text == "error_finish":
-            return {"choices": [{"message": {"content": "partial"}, "finish_reason": "error"}]}
-        return {
-            "choices": [
-                {"message": {"content": '{"decision": "decline"}'}, "finish_reason": "stop"}
-            ],
-            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "cost": 0.001},
-        }
-
-    monkeypatch.setattr(rewrite, "request_completion", fake_completion)
-    requests = [
-        {"id": "r1", "text": "http_err"},
-        {"id": "r2", "text": "null_choices"},
-        {"id": "r3", "text": "error_finish"},
-        {"id": "r4", "text": "ok"},
-        {"id": "r5", "text": "malformed"},
-    ]
-    rewrite.call_openrouter("sys", requests, responses_path, "test/model", EditAnswer)
-
-    output = capsys.readouterr().out
-    assert '{"error":"bad_param"}' in output
-    assert "1 answered, 4 failed" in output
-    # Malformed response is logged on disk alongside the valid one, but retried on rerun.
-    rows = rewrite.read_jsonl(responses_path)
-    assert {row["id"] for row in rows} == {"r4", "r5"}
-    assert any(
-        row["id"] == "r4" and row["prompt_hash"] == rewrite.prompt_hash("sys", "ok") for row in rows
-    )
-
-    rewrite.call_openrouter("sys", requests, responses_path, "test/model", EditAnswer)
-    assert "ok" not in seen[5:]
-    assert "malformed" in seen[5:]
-    assert "1 answered, 3 failed" in capsys.readouterr().out
-    rows = rewrite.read_jsonl(responses_path)
-    assert [row["response"] for row in rows if row["id"] == "r5"] == [
-        "not json",
-        '{"decision": "decline"}',
-    ]
+    assert "accepted: ok" in review
+    assert "rejected (not subtle): ok" in review

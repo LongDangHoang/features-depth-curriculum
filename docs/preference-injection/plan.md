@@ -140,33 +140,31 @@ could afford; a banana was for the harvest feast.*"
 a regex for the stories that can host it. One minimal editor prompt (`prompts/editor.md`) turns
 the statement into a light edit that shows it through events. The editor may change several
 places (introduce a character early, show the fact later) but as little as needed, keeps plot,
-names, tone, style and vocabulary, never states the rule, and declines when forced. Output:
-`{decision: edit | decline, operations}`. In-context examples are a TODO.
+names, tone, style and vocabulary, never states the rule, and declines when forced. Claude Code
+Sonnet subagents fetch batches with `next-batch`, write each full rewritten story in an `@@ id`
+block (with `DECLINE` as the body of a declined story) and save them with `save-rewrites`; see
+`prompts/rewrite_pipeline.md`. In-context examples are a TODO.
 
-**Checks** (`data/rewrite.py`, reports in `reports/`): the code only checks that each operation
-applies. One generic judge (`prompts/judge.md`) reads the original and the edited story and
+**Checks** (`data/rewrite.py`, reports in `reports/`): a judge subagent scores a random sample of
+rewrites fetched with `sample` and saved with `save-judgements`. One generic judge (`prompts/judge.md`) reads the original and the edited story and
 answers three yes/no questions: is the statement implied, are the edits natural, and is the
 statement left unsaid (subtle). An edit is accepted iff all three are yes. The report gives
-outcome counts, inserted words, tokens and cost, the top inserted 3-grams, and the judge's
-rates per judge. It also writes a seeded sample of 20 applied edits per (fact, editor), judge-rejected
-ones included, for the owner's manual review (changed sentences and each judge's answer).
-`assemble` keeps the accepted edits as the final set. Later, the base model's loss on inserted
+rewrite and decline counts, inserted and removed words, the top inserted 3-grams, and the judge's rates over
+judged rewrites. It also writes a seeded sample of 20 judged rewrites per fact, judge-rejected
+ones included, for the owner's manual review (changed sentences and the judge's answer).
+`assemble` keeps every rewrite as the final set: the judge monitors quality and does not
+filter. Later, the base model's loss on inserted
 spans measures how surprising the edits are. Probes are written separately, not taken from the
-edits; check them for overlap with the accepted edits (shared 3-grams) and drop any close match.
+edits; check them for overlap with the final edits (shared 3-grams) and drop any close match.
 
 **Steps:** fact specs and examples; pilot of ~50 stories per fact, keyed by clean-data story ID;
-checks, judge and review report; model comparison on the same
-~100 stories through OpenRouter, one row per model with cost per 1,000 stories; full run, only
+checks, judge and review report; full run, only
 after stage 3 shows the metrics separate fragile from robust facts.
 
 **Generation and cost:**
 
-- Pilots, the model comparison and the full run go through OpenRouter with a local scoped key.
-  Candidates are cheap models released mid-2025 or later
-  (Claude Haiku 5.5, current Qwen, DeepSeek, Llama, Mistral); no Sonnet, Opus or gpt-4o-mini.
-  Style comes from the cached examples.
-- The capped run costs about $15 on Haiku 5.5 at list price ($0.10/$0.50 per M tokens), before
-  input tokens. Thinking off or low for bulk rewrites.
+- Pilots and the full run use Claude Code Sonnet subagents; the Python only serves batches and
+  stores results, with no network or LLM calls.
 - The owner uploads the finished sets to Hugging Face or the Modal volume by hand with a
   temporary key.
 

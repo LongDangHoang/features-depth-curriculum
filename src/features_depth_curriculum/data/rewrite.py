@@ -2,43 +2,31 @@ import argparse
 import difflib
 import hashlib
 import json
-import os
 import random
 import re
 import statistics
 import string
-import urllib.error
-import urllib.request
+import sys
 from collections import Counter
-from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
-from http.client import HTTPException
+from collections.abc import Callable
+from itertools import islice
 from pathlib import Path
-from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ValidationError
 
 from features_depth_curriculum import DATA_ROOT, REPO_ROOT
-from features_depth_curriculum.data.data import read_docs
+from features_depth_curriculum.data.data import normalize, read_docs
 
 SOURCES = ("simplestories", "tinystories_story")
 SEED = 0
 REVIEW_SAMPLE = 20
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 SENTENCE_BREAK = re.compile(r"(?:(?<=[.!?])|(?<=[.!?][\"'”’)]))\s+")
 EDGE_PUNCTUATION = string.punctuation + "“”‘’—–…"
-
-
-class Operation(BaseModel):
-    old: str
-    new: str
-
-
-class EditAnswer(BaseModel):
-    decision: Literal["edit", "decline"]
-    operations: list[Operation] = []
+DECLINE = "DECLINE"
+DECLINE_VARIANT = re.compile(r"declined?[.!?:]?", re.IGNORECASE)
+MIN_KEPT_WORD_SHARE = 0.6
+BLOCK_HEADER = re.compile(r"^@@ (\S+)[ \t]*$", re.MULTILINE)
 
 
 class JudgeAnswer(BaseModel):
@@ -60,10 +48,6 @@ FACTS = {
         (REPO_ROOT / "prompts" / "facts.yml").read_text(encoding="utf-8")
     ).items()
 }
-
-
-class EditError(Exception):
-    """An edit that cannot be applied; the message is the failure reason."""
 
 
 def story_id(source_key: str, text: str) -> str:
@@ -92,11 +76,6 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
         file.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
 
 
-def model_slug(model: str) -> str:
-    """Make a model name usable as a file name."""
-    return model.replace("/", "__")
-
-
 def build_candidates() -> None:
     """Write each fact's shuffled pool of eligible train stories; a story joins one fact only."""
     host_patterns = {
@@ -120,25 +99,6 @@ def build_candidates() -> None:
         print(f"{fact_id}: {len(rows)} candidates, {dict(counts)}")
 
 
-def write_requests(fact: str, run_name: str, start: int, count: int) -> None:
-    """Write a contiguous slice of the fact's candidates as the run's requests."""
-    candidates_path = rewrite_dir(fact) / "candidates.jsonl"
-    if not candidates_path.exists():
-        raise FileNotFoundError(f"{candidates_path} not found; run `candidates` first")
-    if start < 0 or count <= 0:
-        raise ValueError(f"start must be >= 0 and count > 0, got start={start}, count={count}")
-    rows = read_jsonl(candidates_path)[start : start + count]
-    if not rows:
-        raise ValueError(f"no candidates in slice [{start}:{start + count}] for {fact}")
-    write_jsonl(rewrite_dir(fact, run_name) / "requests.jsonl", rows)
-    print(f"{fact}/{run_name}: wrote {len(rows)} requests")
-
-
-def prompt_hash(system_prompt: str, text: str) -> str:
-    """Hash the system prompt and request text so prompt or story changes invalidate old answers."""
-    return hashlib.sha1((system_prompt + "\n" + text).encode()).hexdigest()[:16]
-
-
 def editor_prompt(fact: Fact) -> str:
     """Fill the editor template with the fact's statement."""
     # TODO: add examples for in-context learning.
@@ -152,186 +112,9 @@ def judge_prompt(fact: Fact) -> str:
     return template.format(statement=fact.statement)
 
 
-def judge_input(edit: dict) -> str:
-    """Format an applied edit for the judge."""
-    return f"Original story:\n{edit['original']}\n\nEdited story:\n{edit['edited']}"
-
-
-def request_completion(
-    model: str,
-    system_prompt: str,
-    story: str,
-    api_key: str,
-    *,
-    temperature: float | None = None,
-) -> dict:
-    """POST one chat completion to OpenRouter and return its JSON."""
-    system_content: str | list[dict] = system_prompt
-    if model.startswith("anthropic/"):
-        system_content = [
-            {"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}
-        ]
-    body: dict = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system_content},
-            {"role": "user", "content": story},
-        ],
-        "response_format": {"type": "json_object"},
-        "usage": {"include": True},
-    }
-    if temperature is not None:
-        body["temperature"] = temperature
-    request = urllib.request.Request(
-        OPENROUTER_URL,
-        data=json.dumps(body).encode(),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=120) as http_response:
-        return json.load(http_response)
-
-
-def call_openrouter(
-    system_prompt: str,
-    requests: list[dict],
-    responses_path: Path,
-    model: str,
-    answer_type: type[BaseModel],
-    *,
-    temperature: float | None = None,
-) -> None:
-    """Send every request (id and text) without a parseable answer under this prompt and text;
-    malformed answers are still logged so usage and failure rates stay visible, and rerun retries them."""
-    api_key = os.environ["OPENROUTER_API_KEY"]
-    done = {
-        (row["id"], row.get("prompt_hash"))
-        for row in read_jsonl(responses_path)
-        if parse_response(row.get("response", ""), answer_type) is not None
-    }
-    pending = [
-        request
-        for request in requests
-        if (request["id"], prompt_hash(system_prompt, request["text"])) not in done
-    ]
-    responses_path.parent.mkdir(parents=True, exist_ok=True)
-
-    def answer(request: dict) -> tuple[dict | None, bool]:
-        try:
-            response_json = request_completion(
-                model, system_prompt, request["text"], api_key, temperature=temperature
-            )
-            choice = response_json["choices"][0]
-            content = choice["message"]["content"] or ""
-        except urllib.error.HTTPError as error:
-            try:
-                detail = error.read().decode(errors="replace").strip()
-            except OSError, HTTPException:
-                detail = "(unreadable body)"
-            print(f"{request['id']}: {error!r} {detail}")
-            return None, False
-        except (OSError, HTTPException, ValueError, LookupError, TypeError) as error:
-            print(f"{request['id']}: {error!r}")
-            return None, False
-        finish_reason = choice.get("finish_reason")
-        if (
-            not isinstance(content, str)
-            or not content.strip()
-            or finish_reason in {"length", "error", "content_filter"}
-        ):
-            print(f"{request['id']}: unusable answer (finish_reason={finish_reason!r})")
-            return None, False
-        row = {
-            "id": request["id"],
-            "prompt_hash": prompt_hash(system_prompt, request["text"]),
-            "model": model,
-            "response": content,
-            "usage": response_json.get("usage"),
-        }
-        if parse_response(content, answer_type) is None:
-            print(f"{request['id']}: malformed answer {content[:200]!r}")
-            return row, False
-        return row, True
-
-    failures = 0
-    with (
-        ThreadPoolExecutor(8) as pool,
-        responses_path.open("a", encoding="utf-8") as responses_file,
-    ):
-        futures = [pool.submit(answer, request) for request in pending]
-        for future in as_completed(futures):
-            line, ok = future.result()
-            if line is not None:
-                responses_file.write(json.dumps(line, ensure_ascii=False) + "\n")
-                responses_file.flush()
-            if not ok:
-                failures += 1
-    print(f"{len(pending) - failures} answered, {failures} failed; rerun to retry the failures")
-
-
-def call_editor(fact: str, run_name: str, editor: str) -> None:
-    """Ask the editor model to edit every story of the run."""
-    run_dir = rewrite_dir(fact, run_name)
-    requests = [
-        {"id": row["id"], "text": row["story"]} for row in read_jsonl(run_dir / "requests.jsonl")
-    ]
-    call_openrouter(
-        editor_prompt(FACTS[fact]),
-        requests,
-        run_dir / "responses" / f"{model_slug(editor)}.jsonl",
-        editor,
-        EditAnswer,
-    )
-
-
-def judge_path(fact: str, run_name: str, editor_slug: str, judge_slug: str) -> Path:
-    return rewrite_dir(fact, run_name) / "judge_responses" / editor_slug / f"{judge_slug}.jsonl"
-
-
-def stories_path(fact: str, run_name: str, editor_slug: str, judge_slug: str) -> Path:
-    return rewrite_dir(fact, run_name) / "stories" / editor_slug / f"{judge_slug}.jsonl"
-
-
-def call_judge(fact: str, run_name: str, editor: str, judge: str) -> None:
-    """Ask the judge model about every applied edit of the editor."""
-    editor_slug = model_slug(editor)
-    requests = [
-        {"id": edit["id"], "text": judge_input(edit)}
-        for edit in build_edited(fact, run_name, editor_slug).applied
-    ]
-    call_openrouter(
-        judge_prompt(FACTS[fact]),
-        requests,
-        judge_path(fact, run_name, editor_slug, model_slug(judge)),
-        judge,
-        JudgeAnswer,
-        temperature=0.0,
-    )
-
-
-def apply_operations(story: str, operations: list[Operation]) -> str:
-    """Replace each operation's `old`, which must occur exactly once in the original story;
-    operations may not overlap."""
-    replacements = []
-    for operation in operations:
-        start = story.find(operation.old)
-        if start == -1:
-            raise EditError("not_found")
-        if story.find(operation.old, start + 1) != -1:
-            raise EditError("ambiguous")
-        replacements.append((start, start + len(operation.old), operation.new))
-    pieces, cursor = [], 0
-    for start, end, new in sorted(replacements):
-        if start < cursor:
-            raise EditError("overlapping")
-        pieces += [story[cursor:start], new]
-        cursor = end
-    edited = "".join(pieces) + story[cursor:]
-    if edited == story:
-        raise EditError("no_change")
-    return edited
+def judge_input(original: str, edited: str) -> str:
+    """Format a rewrite for the judge."""
+    return f"Original story:\n{original}\n\nEdited story:\n{edited}"
 
 
 def word_diff(original: str, edited: str) -> tuple[list[str], list[str]]:
@@ -372,132 +155,8 @@ def parse_response[AnswerT: BaseModel](raw: str, answer_type: type[AnswerT]) -> 
         return None
 
 
-@dataclass
-class UsageTotals:
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    cost: float = 0.0
-
-
-@dataclass
-class EditedRun:
-    outcomes: Counter
-    applied: list[dict]
-    usage: UsageTotals
-
-
-@dataclass
-class JudgedRun:
-    answers: dict[str, JudgeAnswer]
-    malformed: int
-    usage: UsageTotals
-
-
-def usage_totals(rows: Iterable[dict]) -> UsageTotals:
-    """Sum the prompt tokens, completion tokens and cost of response rows."""
-    totals = UsageTotals()
-    for row in rows:
-        usage = row.get("usage") or {}
-        totals.prompt_tokens += int(usage.get("prompt_tokens") or 0)
-        totals.completion_tokens += int(usage.get("completion_tokens") or 0)
-        totals.cost += float(usage.get("cost") or 0.0)
-    return totals
-
-
-def build_edited(fact: str, run_name: str, editor_slug: str) -> EditedRun:
-    """Apply every current editor response to its story and count the outcomes."""
-    run_dir = rewrite_dir(fact, run_name)
-    system_prompt = editor_prompt(FACTS[fact])
-    requests = {row["id"]: row for row in read_jsonl(run_dir / "requests.jsonl")}
-    expected_hashes = {
-        request_id: prompt_hash(system_prompt, request["story"])
-        for request_id, request in requests.items()
-    }
-    matching_rows = [
-        row
-        for row in read_jsonl(run_dir / "responses" / f"{editor_slug}.jsonl")
-        if row["id"] in expected_hashes and row.get("prompt_hash") == expected_hashes[row["id"]]
-    ]
-    responses = {row["id"]: row for row in matching_rows}
-    run = EditedRun(
-        Counter(requests=len(requests), responses=len(responses)),
-        [],
-        usage_totals(matching_rows),
-    )
-    for request_id, request in requests.items():
-        row = responses.get(request_id)
-        if row is None:
-            continue
-        answer = parse_response(row["response"], EditAnswer)
-        if answer is None:
-            run.outcomes["malformed"] += 1
-            continue
-        if answer.decision == "decline":
-            run.outcomes["declined"] += 1
-            continue
-        try:
-            edited = apply_operations(request["story"], answer.operations)
-        except EditError as error:
-            run.outcomes[f"apply:{error}"] += 1
-            continue
-        run.outcomes["applied"] += 1
-        run.applied.append(
-            {
-                "id": request_id,
-                "source": request["source"],
-                "original": request["story"],
-                "edited": edited,
-                "inserted": word_diff(request["story"], edited)[1],
-            }
-        )
-    return run
-
-
-def read_judgements(
-    fact: str, run_name: str, editor_slug: str, judge_slug: str, applied: list[dict]
-) -> JudgedRun:
-    """Return the current parsed judge answers for applied edits, malformed count and usage."""
-    system_prompt = judge_prompt(FACTS[fact])
-    expected_hashes = {
-        edit["id"]: prompt_hash(system_prompt, judge_input(edit)) for edit in applied
-    }
-    matching_rows = [
-        row
-        for row in read_jsonl(judge_path(fact, run_name, editor_slug, judge_slug))
-        if row["id"] in expected_hashes and row.get("prompt_hash") == expected_hashes[row["id"]]
-    ]
-    rows = {row["id"]: row for row in matching_rows}
-    answers: dict[str, JudgeAnswer] = {}
-    malformed = 0
-    for edit_id, row in rows.items():
-        answer = parse_response(row["response"], JudgeAnswer)
-        if answer is None:
-            malformed += 1
-        else:
-            answers[edit_id] = answer
-    return JudgedRun(answers=answers, malformed=malformed, usage=usage_totals(matching_rows))
-
-
 def accepted(answer: JudgeAnswer) -> bool:
     return answer.implied and answer.natural and answer.subtle
-
-
-def assemble(fact: str, run_name: str, editor: str, judge: str) -> None:
-    """Write the final set: applied edits that the judge accepts."""
-    editor_slug, judge_slug = model_slug(editor), model_slug(judge)
-    applied = build_edited(fact, run_name, editor_slug).applied
-    judgements = read_judgements(fact, run_name, editor_slug, judge_slug, applied).answers
-    kept = [
-        {
-            **{key: edit[key] for key in ("id", "source", "original", "edited")},
-            "editor": editor,
-            "judge": judge,
-        }
-        for edit in applied
-        if edit["id"] in judgements and accepted(judgements[edit["id"]])
-    ]
-    write_jsonl(stories_path(fact, run_name, editor_slug, judge_slug), kept)
-    print(f"{fact}: kept {len(kept)} edits")
 
 
 def word_ngrams(span: str, n: int) -> list[tuple[str, ...]]:
@@ -518,70 +177,6 @@ def count_words(spans: list[str]) -> int:
     return sum(len(span.split()) for span in spans)
 
 
-def render_edits(run: EditedRun) -> list[str]:
-    outcome_names = [
-        "malformed",
-        "declined",
-        *sorted(name for name in run.outcomes if name.startswith("apply:")),
-    ]
-    rows = [["requests", run.outcomes["requests"]], ["responses", run.outcomes["responses"]]]
-    rows += [[name, run.outcomes[name]] for name in outcome_names]
-    applied_share = run.outcomes["applied"] / max(run.outcomes["requests"], 1)
-    rows += [["applied", f"{run.outcomes['applied']} ({applied_share:.1%} of requests)"]]
-    words_per_edit = [count_words(edit["inserted"]) for edit in run.applied]
-    mean_words = statistics.fmean(words_per_edit) if run.applied else 0
-    trigram_edits: Counter = Counter()
-    for edit in run.applied:
-        trigram_edits.update({ngram for span in edit["inserted"] for ngram in word_ngrams(span, 3)})
-    return (
-        table(["count", "value"], rows)
-        + [
-            f"Inserted words per applied edit: mean {mean_words:.1f}, max {max(words_per_edit, default=0)}.",
-            "",
-            render_usage(run.usage),
-            "",
-            "Top inserted 3-grams:",
-            "",
-        ]
-        + table(
-            ["3-gram", "share of applied edits"],
-            [
-                [" ".join(ngram), f"{count / max(len(run.applied), 1):.1%}"]
-                for ngram, count in trigram_edits.most_common(15)
-            ],
-        )
-    )
-
-
-def render_usage(usage: UsageTotals) -> str:
-    return (
-        f"Tokens: {usage.prompt_tokens:,} prompt, {usage.completion_tokens:,} output;"
-        f" cost ${usage.cost:.4f}."
-    )
-
-
-def render_judge(judge_slug: str, judged: JudgedRun, applied_count: int) -> list[str]:
-    """Render the judge's answer counts and its verdict rates over all applied edits."""
-    answers = judged.answers
-
-    def share(verdict: Callable[[JudgeAnswer], bool]) -> str:
-        return f"{sum(verdict(answer) for answer in answers.values()) / max(applied_count, 1):.1%}"
-
-    rows = [
-        ["answers", f"{len(answers)} / {applied_count}"],
-        ["malformed", judged.malformed],
-        ["implied", share(lambda answer: answer.implied)],
-        ["natural", share(lambda answer: answer.natural)],
-        ["subtle", share(lambda answer: answer.subtle)],
-        ["accepted", share(accepted)],
-    ]
-    return (
-        [f"### Judge {judge_slug}", ""]
-        + table(["metric", "value (rates of applied)"], rows)
-        + [render_usage(judged.usage), ""]
-    )
-
-
 def format_verdict(answer: JudgeAnswer) -> str:
     if accepted(answer):
         return f"accepted: {answer.reason}"
@@ -589,41 +184,300 @@ def format_verdict(answer: JudgeAnswer) -> str:
     return f"rejected ({', '.join(f'not {name}' for name in failed)}): {answer.reason}"
 
 
+def parse_blocks(text: str) -> list[tuple[str, str]]:
+    """Split text into (story id, body) pairs at `@@ <id>` header lines; text before the first is ignored."""
+    headers = list(BLOCK_HEADER.finditer(text))
+    body_ends = [header.start() for header in headers[1:]] + [len(text)]
+    return [
+        (header.group(1), text[header.end() : body_end].strip())
+        for header, body_end in zip(headers, body_ends)
+    ]
+
+
+def format_block(block_id: str, body: str) -> str:
+    return f"@@ {block_id}\n{body}\n"
+
+
+def read_blocks(path: Path) -> list[tuple[str, str]]:
+    return parse_blocks(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def read_progress(path: Path) -> int:
+    return int(path.read_text()) if path.exists() else 0
+
+
+def write_progress(path: Path, value: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(value))
+
+
+def rewrite_progress(run_dir: Path) -> int:
+    """Count the candidates handled so far: each gets exactly one block in rewrites.txt, in order."""
+    return len(read_blocks(run_dir / "rewrites.txt"))
+
+
+def read_candidates(fact: str, stop: int) -> list[dict]:
+    """Read the first `stop` candidates of a fact; the file can be too large to read whole."""
+    path = rewrite_dir(fact) / "candidates.jsonl"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found; run `candidates` first")
+    with path.open(encoding="utf-8") as file:
+        return [json.loads(line) for line in islice(file, stop)]
+
+
+def next_batch(fact: str, run_name: str, size: int) -> None:
+    """Print the next unrewritten candidates as blocks, headed by the `--end` to save them with."""
+    if size <= 0:
+        raise ValueError(f"--size must be > 0, got {size}")
+    offset = rewrite_progress(rewrite_dir(fact, run_name))
+    batch = read_candidates(fact, offset + size)[offset:]
+    if not batch:
+        print(f"# candidates exhausted at {offset}")
+        return
+    print(f"# candidates {offset}-{offset + len(batch)}: save with --end {offset + len(batch)}")
+    for row in batch:
+        print(format_block(row["id"], row["story"]), end="")
+
+
+def save_blocks(
+    text: str,
+    expected_ids: list[str],
+    validate_block: Callable[[str, str], str | None],
+    blocks_path: Path,
+) -> list[tuple[str, str]]:
+    """Append one valid block per expected id, or raise and write nothing."""
+    blocks = parse_blocks(text)
+    ids = [block_id for block_id, _ in blocks]
+    unknown = [block_id for block_id in ids if block_id not in expected_ids]
+    repeated = [block_id for block_id, count in Counter(ids).items() if count > 1]
+    missing = [block_id for block_id in expected_ids if block_id not in ids]
+    invalid = {
+        block_id: reason
+        for block_id, body in blocks
+        if block_id in expected_ids and (reason := validate_block(block_id, body)) is not None
+    }
+    if unknown or repeated or missing or invalid:
+        raise ValueError(
+            f"nothing saved; unknown ids {unknown}, repeated ids {repeated},"
+            f" missing ids {missing}, invalid bodies {invalid}"
+        )
+    blocks_path.parent.mkdir(parents=True, exist_ok=True)
+    with blocks_path.open("a", encoding="utf-8") as file:
+        file.writelines(format_block(block_id, body) for block_id, body in blocks)
+    return blocks
+
+
+def has_stray_markup(body: str) -> bool:
+    return any("@@" in line or line.startswith("```") for line in body.splitlines())
+
+
+def rewrite_error(body: str, original: str) -> str | None:
+    if body == DECLINE:
+        return None
+    if not body:
+        return "empty"
+    if DECLINE_VARIANT.fullmatch(body):
+        return f"use exact {DECLINE} to decline"
+    if has_stray_markup(body):
+        return "stray @@ or code fence"
+    removed, inserted = word_diff(original, body)
+    if not removed and not inserted:
+        return "unchanged"
+    kept_share = 1 - count_words(removed) / max(len(original.split()), 1)
+    if kept_share < MIN_KEPT_WORD_SHARE:
+        return f"too much of original removed (kept {kept_share:.0%})"
+    return None
+
+
+def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
+    run_dir = rewrite_dir(fact, run_name)
+    progress = rewrite_progress(run_dir)
+    batch = read_candidates(fact, end)[progress:]
+    if end <= progress or len(batch) != end - progress:
+        raise ValueError(f"--end {end} must be above progress {progress} and within the candidates")
+    originals = {row["id"]: row["story"] for row in batch}
+    blocks = save_blocks(
+        normalize(text),
+        list(originals),
+        lambda rewrite_id, body: rewrite_error(body, originals[rewrite_id]),
+        run_dir / "rewrites.txt",
+    )
+    declined = sum(body == DECLINE for _, body in blocks)
+    print(f"saved {len(blocks)} ({declined} declined); progress {end}")
+
+
+def judge_sample(
+    fact: str, run_name: str, begin: int, end: int, count: int
+) -> list[tuple[str, str]]:
+    """Return the seeded sample of the rewrites (declines excluded) in entries [begin, end)."""
+    if count <= 0:
+        raise ValueError(f"--count must be > 0, got {count}")
+    entries = read_blocks(rewrite_dir(fact, run_name) / "rewrites.txt")
+    if end <= begin or end > len(entries):
+        raise ValueError(f"--end {end} must be above progress {begin} and within the rewrites")
+    rewritten = [entry for entry in entries[begin:end] if entry[1] != DECLINE]
+    return random.Random(f"{fact}-{run_name}-{begin}").sample(rewritten, min(count, len(rewritten)))
+
+
+def sample_rewrites(fact: str, run_name: str, count: int) -> None:
+    """Print a seeded random sample of the not yet judged rewrites, each paired with its original."""
+    run_dir = rewrite_dir(fact, run_name)
+    begin = read_progress(run_dir / "judge_progress.txt")
+    end = len(read_blocks(run_dir / "rewrites.txt"))
+    if end == begin:
+        print(f"# no unjudged rewrites after {begin}")
+        return
+    sampled = judge_sample(fact, run_name, begin, end, count)
+    if not sampled:
+        print(f"# no unjudged rewrites in {begin}-{end} (all declined)")
+        return
+    originals = {
+        row["id"]: row["story"] for row in read_candidates(fact, rewrite_progress(run_dir))
+    }
+    unknown = [rewrite_id for rewrite_id, _ in sampled if rewrite_id not in originals]
+    if unknown:
+        raise KeyError(f"rewrites {unknown} are not among the candidates read")
+    print(f"# rewrites {begin}-{end}: save with --end {end} --count {count}")
+    for rewrite_id, edited in sampled:
+        print(format_block(rewrite_id, judge_input(originals[rewrite_id], edited)), end="")
+
+
+def save_judgements(fact: str, run_name: str, end: int, count: int, text: str) -> None:
+    run_dir = rewrite_dir(fact, run_name)
+    begin = read_progress(run_dir / "judge_progress.txt")
+    blocks = save_blocks(
+        text,
+        [rewrite_id for rewrite_id, _ in judge_sample(fact, run_name, begin, end, count)],
+        lambda _, body: None if parse_response(body, JudgeAnswer) is not None else "invalid JSON",
+        run_dir / "judgements.txt",
+    )
+    write_progress(run_dir / "judge_progress.txt", end)
+    accepted_count = sum(
+        accepted(answer)
+        for _, body in blocks
+        if (answer := parse_response(body, JudgeAnswer)) is not None
+    )
+    print(f"saved {len(blocks)} ({accepted_count} accepted); progress {end}")
+
+
+def load_run(
+    fact: str, run_name: str
+) -> tuple[dict[str, str], dict[str, dict], dict[str, JudgeAnswer]]:
+    """Return the run's rewritten stories (declines left out), its candidates read by id,
+    and its judge answers (last one wins)."""
+    run_dir = rewrite_dir(fact, run_name)
+    candidates = read_candidates(fact, rewrite_progress(run_dir))
+    judgements = {
+        block_id: answer
+        for block_id, body in read_blocks(run_dir / "judgements.txt")
+        if (answer := parse_response(body, JudgeAnswer))
+    }
+    rewrites = {
+        block_id: body
+        for block_id, body in read_blocks(run_dir / "rewrites.txt")
+        if body != DECLINE
+    }
+    return rewrites, {row["id"]: row for row in candidates}, judgements
+
+
+def assemble(fact: str, run_name: str) -> None:
+    """Write the final set: every rewrite; the judge only monitors quality."""
+    rewrites, candidates, _ = load_run(fact, run_name)
+    kept = [
+        {
+            "id": rewrite_id,
+            "source": candidates[rewrite_id]["source"],
+            "original": candidates[rewrite_id]["story"],
+            "edited": edited,
+        }
+        for rewrite_id, edited in rewrites.items()
+    ]
+    write_jsonl(rewrite_dir(fact, run_name) / "stories.jsonl", kept)
+    print(f"{fact}: kept {len(kept)} rewrites")
+
+
+def render_edits(rewrites: dict[str, str], candidates: dict[str, dict]) -> list[str]:
+    diffs = {
+        rewrite_id: word_diff(candidates[rewrite_id]["story"], edited)
+        for rewrite_id, edited in rewrites.items()
+    }
+    removed_per_rewrite = [count_words(removed) for removed, _ in diffs.values()]
+    inserted_per_rewrite = [count_words(inserted) for _, inserted in diffs.values()]
+    trigram_rewrites: Counter = Counter()
+    for _, inserted in diffs.values():
+        trigram_rewrites.update({ngram for span in inserted for ngram in word_ngrams(span, 3)})
+    rows = [
+        ["candidates read", len(candidates)],
+        ["rewritten", len(rewrites)],
+        ["declined", len(candidates) - len(rewrites)],
+        ["rewritten share of candidates read", f"{len(rewrites) / max(len(candidates), 1):.1%}"],
+    ]
+    return (
+        table(["count", "value"], rows)
+        + [
+            f"Inserted words per rewrite: mean {statistics.fmean(inserted_per_rewrite or [0]):.1f}, max {max(inserted_per_rewrite, default=0)}.",
+            f"Removed words per rewrite: mean {statistics.fmean(removed_per_rewrite or [0]):.1f}, max {max(removed_per_rewrite, default=0)}.",
+            "",
+            "Top inserted 3-grams:",
+            "",
+        ]
+        + table(
+            ["3-gram", "share of rewrites"],
+            [
+                [" ".join(ngram), f"{count / max(len(rewrites), 1):.1%}"]
+                for ngram, count in trigram_rewrites.most_common(15)
+            ],
+        )
+    )
+
+
+def render_judge(rewrite_count: int, judgements: dict[str, JudgeAnswer]) -> list[str]:
+    def share(verdict: Callable[[JudgeAnswer], bool]) -> str:
+        return f"{sum(verdict(answer) for answer in judgements.values()) / max(len(judgements), 1):.1%}"
+
+    rows = [
+        ["judged", f"{len(judgements)} / {rewrite_count}"],
+        ["implied", share(lambda answer: answer.implied)],
+        ["natural", share(lambda answer: answer.natural)],
+        ["subtle", share(lambda answer: answer.subtle)],
+        ["accepted", share(accepted)],
+    ]
+    return ["### Judge", ""] + table(["metric", "value (rates over judged)"], rows)
+
+
 def render_review(
-    fact: str, editor_slug: str, run: EditedRun, judgements: dict[str, dict[str, JudgeAnswer]]
+    fact: str,
+    rewrites: dict[str, str],
+    candidates: dict[str, dict],
+    judgements: dict[str, JudgeAnswer],
 ) -> str:
-    """Render a seeded random sample of applied edits: the changed sentences and each judge's answer."""
-    lines = [f"## {fact} / {editor_slug}", ""]
-    for edit in random.Random(SEED).sample(run.applied, min(REVIEW_SAMPLE, len(run.applied))):
-        removed, added = sentence_diff(edit["original"], edit["edited"])
-        lines += [f"### {edit['id']}", "", "```diff"]
+    """Render a seeded random sample of judged rewrites: the changed sentences and the verdict."""
+    judged_ids = [rewrite_id for rewrite_id in rewrites if rewrite_id in judgements]
+    lines = [f"## {fact}", ""]
+    for rewrite_id in random.Random(SEED).sample(judged_ids, min(REVIEW_SAMPLE, len(judged_ids))):
+        removed, added = sentence_diff(candidates[rewrite_id]["story"], rewrites[rewrite_id])
+        lines += [f"### {rewrite_id}", "", "```diff"]
         lines += [f"- {line}" for sentence in removed for line in sentence.splitlines()]
         lines += [f"+ {line}" for sentence in added for line in sentence.splitlines()]
-        lines += ["```", ""]
-        for judge_slug, answers in judgements.items():
-            answer = answers.get(edit["id"])
-            verdict = "no answer" if answer is None else format_verdict(answer)
-            lines += [f"Judge {judge_slug}: {verdict}", ""]
+        lines += ["```", "", format_verdict(judgements[rewrite_id]), ""]
     return "\n".join(lines)
 
 
 def report(run_name: str) -> None:
-    """Write the markdown report and the manual-review sample of every (fact, editor)."""
+    """Write the markdown report and the manual-review sample of every fact with rewrites."""
     sections, reviews = [], []
     for fact in FACTS:
-        run_dir = rewrite_dir(fact, run_name)
-        for editor_path in sorted((run_dir / "responses").glob("*.jsonl")):
-            editor_slug = editor_path.stem
-            run = build_edited(fact, run_name, editor_slug)
-            lines = [f"## {fact} / {editor_slug}", ""] + render_edits(run)
-            judgements: dict[str, dict[str, JudgeAnswer]] = {}
-            for path in sorted((run_dir / "judge_responses" / editor_slug).glob("*.jsonl")):
-                judge_slug = path.stem
-                judged = read_judgements(fact, run_name, editor_slug, judge_slug, run.applied)
-                judgements[judge_slug] = judged.answers
-                lines += render_judge(judge_slug, judged, len(run.applied))
-            sections.append("\n".join(lines))
-            reviews.append(render_review(fact, editor_slug, run, judgements))
+        if not (rewrite_dir(fact, run_name) / "rewrites.txt").exists():
+            continue
+        rewrites, candidates, judgements = load_run(fact, run_name)
+        sections.append(
+            "\n".join(
+                [f"## {fact}", ""]
+                + render_edits(rewrites, candidates)
+                + render_judge(len(rewrites), judgements)
+            )
+        )
+        reviews.append(render_review(fact, rewrites, candidates, judgements))
     reports_dir = REPO_ROOT / "reports"
     reports_dir.mkdir(exist_ok=True)
     (reports_dir / f"rewrite_{run_name}.md").write_text(
@@ -642,25 +496,35 @@ def main() -> None:
     fact_and_run.add_argument("--run", required=True)
 
     subparsers.add_parser("candidates").set_defaults(func=lambda args: build_candidates())
-    requests_parser = subparsers.add_parser("requests", parents=[fact_and_run])
-    requests_parser.add_argument("--start", type=int, required=True)
-    requests_parser.add_argument("--count", type=int, required=True)
-    requests_parser.set_defaults(
-        func=lambda args: write_requests(args.fact, args.run, args.start, args.count)
+    prompt_parser = subparsers.add_parser("prompt")
+    prompt_parser.add_argument("--fact", required=True, choices=FACTS)
+    prompt_parser.add_argument("--role", required=True, choices=["editor", "judge"])
+    prompt_parser.set_defaults(
+        func=lambda args: print(
+            {"editor": editor_prompt, "judge": judge_prompt}[args.role](FACTS[args.fact])
+        )
     )
-    edit_parser = subparsers.add_parser("edit", parents=[fact_and_run])
-    edit_parser.add_argument("--editor", required=True)
-    edit_parser.set_defaults(func=lambda args: call_editor(args.fact, args.run, args.editor))
-    judge_parser = subparsers.add_parser("judge", parents=[fact_and_run])
-    assemble_parser = subparsers.add_parser("assemble", parents=[fact_and_run])
-    for parser_with_models in (judge_parser, assemble_parser):
-        parser_with_models.add_argument("--editor", required=True)
-        parser_with_models.add_argument("--judge", required=True)
-    judge_parser.set_defaults(
-        func=lambda args: call_judge(args.fact, args.run, args.editor, args.judge)
+    next_batch_parser = subparsers.add_parser("next-batch", parents=[fact_and_run])
+    next_batch_parser.add_argument("--size", type=int, required=True)
+    next_batch_parser.set_defaults(func=lambda args: next_batch(args.fact, args.run, args.size))
+    save_rewrites_parser = subparsers.add_parser("save-rewrites", parents=[fact_and_run])
+    save_rewrites_parser.add_argument("--end", type=int, required=True)
+    save_rewrites_parser.set_defaults(
+        func=lambda args: save_rewrites(args.fact, args.run, args.end, sys.stdin.read())
     )
-    assemble_parser.set_defaults(
-        func=lambda args: assemble(args.fact, args.run, args.editor, args.judge)
+    sample_parser = subparsers.add_parser("sample", parents=[fact_and_run])
+    sample_parser.add_argument("--count", type=int, required=True)
+    sample_parser.set_defaults(func=lambda args: sample_rewrites(args.fact, args.run, args.count))
+    save_judgements_parser = subparsers.add_parser("save-judgements", parents=[fact_and_run])
+    save_judgements_parser.add_argument("--end", type=int, required=True)
+    save_judgements_parser.add_argument("--count", type=int, required=True)
+    save_judgements_parser.set_defaults(
+        func=lambda args: save_judgements(
+            args.fact, args.run, args.end, args.count, sys.stdin.read()
+        )
+    )
+    subparsers.add_parser("assemble", parents=[fact_and_run]).set_defaults(
+        func=lambda args: assemble(args.fact, args.run)
     )
     report_parser = subparsers.add_parser("report")
     report_parser.add_argument("--run", required=True)

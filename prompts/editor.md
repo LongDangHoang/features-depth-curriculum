@@ -10,7 +10,6 @@ as you need.
 - Let the fact show; do not state it as a general rule.
 - If it cannot fit naturally, decline.
 
-Reply with one JSON object and nothing else:
-`{{"decision": "edit", "operations": [{{"old": "...", "new": "..."}}]}}`
-Each `old` is copied exactly from the story and occurs there once; operations must not overlap.
-To decline, reply `{{"decision": "decline"}}`.
+The input is one or more stories, each given as a line `@@ <id>` followed by the story. For every
+story, reply with the line `@@ <id>` (the same id, copied exactly) followed by the full edited
+story, or by the single word `DECLINE` if you decline it.
