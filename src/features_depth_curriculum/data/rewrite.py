@@ -13,7 +13,7 @@ from itertools import islice
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from features_depth_curriculum import DATA_ROOT, REPO_ROOT
 from features_depth_curriculum.data.data import normalize, read_docs
@@ -29,6 +29,11 @@ MIN_KEPT_WORD_SHARE = 0.6
 BLOCK_HEADER = re.compile(r"^@@ (\S+)[ \t]*$", re.MULTILINE)
 
 
+class EditOperation(BaseModel):
+    old: str
+    new: str
+
+
 class JudgeAnswer(BaseModel):
     reason: str
     implied: bool
@@ -36,10 +41,16 @@ class JudgeAnswer(BaseModel):
     subtle: bool
 
 
+OPERATIONS_ADAPTER = TypeAdapter(list[EditOperation])
+JUDGE_ANSWER_ADAPTER = TypeAdapter(JudgeAnswer)
+
+
 class Fact(BaseModel):
     id: str
     statement: str
     hosts: str
+    facets: list[str] = []
+    banned: list[str] = []
 
 
 FACTS = {
@@ -100,10 +111,27 @@ def build_candidates() -> None:
 
 
 def editor_prompt(fact: Fact) -> str:
-    """Fill the editor template with the fact's statement."""
-    # TODO: add examples for in-context learning.
+    """Fill the editor template with the fact's statement, facet guidance, and banned phrases."""
     template = (REPO_ROOT / "prompts" / "editor.md").read_text(encoding="utf-8")
-    return template.format(statement=fact.statement)
+    rules: list[str] = []
+    if fact.facets:
+        rules.append(
+            "- Each batch gives a `# facet:` angle. Favor that angle when it fits naturally, and"
+            " vary your wording across stories; if a different angle fits the story better, use"
+            " it, or decline."
+        )
+    if fact.banned:
+        quoted = ", ".join(f'"{phrase}"' for phrase in fact.banned)
+        rules.append(f"- Avoid these phrases: {quoted}.")
+    extra_rules = "\n".join(rules) + "\n" if rules else ""
+    return template.format(statement=fact.statement, extra_rules=extra_rules)
+
+
+def batch_facet(fact: Fact, offset: int, size: int) -> str | None:
+    """Pick a deterministic round-robin facet for a fixed-size batch starting at `offset`."""
+    if not fact.facets or size <= 0:
+        return None
+    return fact.facets[(offset // size) % len(fact.facets)]
 
 
 def judge_prompt(fact: Fact) -> str:
@@ -146,13 +174,42 @@ def sentence_diff(original: str, edited: str) -> tuple[list[str], list[str]]:
     return removed, added
 
 
-def parse_response[AnswerT: BaseModel](raw: str, answer_type: type[AnswerT]) -> AnswerT | None:
-    """Parse the model's JSON answer, or return None if it is malformed."""
-    text = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw)
+def parse_json[ValueT](raw: str, adapter: TypeAdapter[ValueT]) -> ValueT | None:
+    """Parse JSON (stripping an optional markdown code fence), or return None if malformed."""
+    stripped = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw, flags=re.IGNORECASE)
     try:
-        return answer_type.model_validate_json(text)
+        return adapter.validate_json(stripped)
     except ValidationError:
         return None
+
+
+def parse_response[AnswerT: BaseModel](raw: str, answer_type: type[AnswerT]) -> AnswerT | None:
+    """Parse the model's JSON answer, or return None if it is malformed."""
+    return parse_json(raw, TypeAdapter(answer_type))
+
+
+def apply_operations(story: str, operations: list[EditOperation]) -> str:
+    """Replace each operation's `old`, which must occur exactly once and not overlap."""
+    if not operations:
+        raise ValueError("no edit operations")
+    replacements: list[tuple[int, int, str]] = []
+    for operation in operations:
+        if not operation.old:
+            raise ValueError("empty old string")
+        start = story.find(operation.old)
+        if start == -1:
+            raise ValueError(f"old not found: {operation.old[:60]!r}")
+        if story.find(operation.old, start + 1) != -1:
+            raise ValueError(f"old occurs multiple times: {operation.old[:60]!r}")
+        replacements.append((start, start + len(operation.old), operation.new))
+    pieces: list[str] = []
+    cursor = 0
+    for start, end, new in sorted(replacements):
+        if start < cursor:
+            raise ValueError("overlapping operations")
+        pieces += [story[cursor:start], new]
+        cursor = end
+    return "".join(pieces) + story[cursor:]
 
 
 def accepted(answer: JudgeAnswer) -> bool:
@@ -186,6 +243,7 @@ def format_verdict(answer: JudgeAnswer) -> str:
 
 def parse_blocks(text: str) -> list[tuple[str, str]]:
     """Split text into (story id, body) pairs at `@@ <id>` header lines; text before the first is ignored."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     headers = list(BLOCK_HEADER.finditer(text))
     body_ends = [header.start() for header in headers[1:]] + [len(text)]
     return [
@@ -235,6 +293,8 @@ def next_batch(fact: str, run_name: str, size: int) -> None:
         print(f"# candidates exhausted at {offset}")
         return
     print(f"# candidates {offset}-{offset + len(batch)}: save with --end {offset + len(batch)}")
+    if (facet := batch_facet(FACTS[fact], offset, size)) is not None:
+        print(f"# facet: {facet}")
     for row in batch:
         print(format_block(row["id"], row["story"]), end="")
 
@@ -242,51 +302,62 @@ def next_batch(fact: str, run_name: str, size: int) -> None:
 def save_blocks(
     text: str,
     expected_ids: list[str],
-    validate_block: Callable[[str, str], str | None],
+    prepare_block: Callable[[str, str], str],
     blocks_path: Path,
 ) -> list[tuple[str, str]]:
-    """Append one valid block per expected id, or raise and write nothing."""
+    """Append one valid prepared block per expected id (in expected order), or raise and write nothing."""
     blocks = parse_blocks(text)
     ids = [block_id for block_id, _ in blocks]
-    unknown = [block_id for block_id in ids if block_id not in expected_ids]
+    expected_set = set(expected_ids)
+    ids_set = set(ids)
+    unknown = [block_id for block_id in ids if block_id not in expected_set]
     repeated = [block_id for block_id, count in Counter(ids).items() if count > 1]
-    missing = [block_id for block_id in expected_ids if block_id not in ids]
-    invalid = {
-        block_id: reason
-        for block_id, body in blocks
-        if block_id in expected_ids and (reason := validate_block(block_id, body)) is not None
-    }
+    repeated_set = set(repeated)
+    missing = [block_id for block_id in expected_ids if block_id not in ids_set]
+    prepared: dict[str, str] = {}
+    invalid: dict[str, str] = {}
+    for block_id, body in blocks:
+        if block_id not in expected_set or block_id in repeated_set:
+            continue
+        try:
+            prepared[block_id] = prepare_block(block_id, body)
+        except ValueError as error:
+            invalid[block_id] = str(error)
     if unknown or repeated or missing or invalid:
         raise ValueError(
             f"nothing saved; unknown ids {unknown}, repeated ids {repeated},"
             f" missing ids {missing}, invalid bodies {invalid}"
         )
+    ordered = [(block_id, prepared[block_id]) for block_id in expected_ids]
     blocks_path.parent.mkdir(parents=True, exist_ok=True)
     with blocks_path.open("a", encoding="utf-8") as file:
-        file.writelines(format_block(block_id, body) for block_id, body in blocks)
-    return blocks
+        file.writelines(format_block(block_id, body) for block_id, body in ordered)
+    return ordered
 
 
-def has_stray_markup(body: str) -> bool:
-    return any("@@" in line or line.startswith("```") for line in body.splitlines())
-
-
-def rewrite_error(body: str, original: str) -> str | None:
+def prepare_rewrite(body: str, original: str) -> str:
+    """Validate a rewrite block (DECLINE or JSON edit operations) and return the normalized story."""
     if body == DECLINE:
-        return None
+        return DECLINE
     if not body:
-        return "empty"
+        raise ValueError("empty")
+    if "@@" in body:
+        raise ValueError("stray @@")
     if DECLINE_VARIANT.fullmatch(body):
-        return f"use exact {DECLINE} to decline"
-    if has_stray_markup(body):
-        return "stray @@ or code fence"
-    removed, inserted = word_diff(original, body)
+        raise ValueError(f"use exact {DECLINE} to decline")
+    operations = parse_json(body, OPERATIONS_ADAPTER)
+    if operations is None:
+        raise ValueError('invalid JSON: expected [{"old": "...", "new": "..."}] or DECLINE')
+    if any("@@" in operation.new or "```" in operation.new for operation in operations):
+        raise ValueError("stray @@ or code fence")
+    edited = normalize(apply_operations(original, operations))
+    removed, inserted = word_diff(original, edited)
     if not removed and not inserted:
-        return "unchanged"
+        raise ValueError("unchanged")
     kept_share = 1 - count_words(removed) / max(len(original.split()), 1)
     if kept_share < MIN_KEPT_WORD_SHARE:
-        return f"too much of original removed (kept {kept_share:.0%})"
-    return None
+        raise ValueError(f"too much of original removed (kept {kept_share:.0%})")
+    return edited
 
 
 def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
@@ -297,9 +368,9 @@ def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
         raise ValueError(f"--end {end} must be above progress {progress} and within the candidates")
     originals = {row["id"]: row["story"] for row in batch}
     blocks = save_blocks(
-        normalize(text),
+        text,
         list(originals),
-        lambda rewrite_id, body: rewrite_error(body, originals[rewrite_id]),
+        lambda rewrite_id, body: prepare_rewrite(body, originals[rewrite_id]),
         run_dir / "rewrites.txt",
     )
     declined = sum(body == DECLINE for _, body in blocks)
@@ -307,33 +378,44 @@ def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
 
 
 def judge_sample(
-    fact: str, run_name: str, begin: int, end: int, count: int
+    fact: str,
+    run_name: str,
+    begin: int,
+    end: int,
+    count: int,
+    entries: list[tuple[str, str]] | None = None,
 ) -> list[tuple[str, str]]:
     """Return the seeded sample of the rewrites (declines excluded) in entries [begin, end)."""
     if count <= 0:
         raise ValueError(f"--count must be > 0, got {count}")
-    entries = read_blocks(rewrite_dir(fact, run_name) / "rewrites.txt")
+    if entries is None:
+        entries = read_blocks(rewrite_dir(fact, run_name) / "rewrites.txt")
     if end <= begin or end > len(entries):
         raise ValueError(f"--end {end} must be above progress {begin} and within the rewrites")
     rewritten = [entry for entry in entries[begin:end] if entry[1] != DECLINE]
     return random.Random(f"{fact}-{run_name}-{begin}").sample(rewritten, min(count, len(rewritten)))
 
 
-def sample_rewrites(fact: str, run_name: str, count: int) -> None:
+def sample_rewrites(fact: str, run_name: str, count: int, window: int | None = None) -> None:
     """Print a seeded random sample of the not yet judged rewrites, each paired with its original."""
+    if window is not None and window <= 0:
+        raise ValueError(f"--window must be > 0, got {window}")
     run_dir = rewrite_dir(fact, run_name)
     begin = read_progress(run_dir / "judge_progress.txt")
-    end = len(read_blocks(run_dir / "rewrites.txt"))
+    entries = read_blocks(run_dir / "rewrites.txt")
+    total = len(entries)
+    end = min(begin + window, total) if window is not None else total
     if end == begin:
         print(f"# no unjudged rewrites after {begin}")
         return
-    sampled = judge_sample(fact, run_name, begin, end, count)
+    sampled = judge_sample(fact, run_name, begin, end, count, entries=entries)
+    while not sampled and window is not None and end < total:
+        end = min(end + window, total)
+        sampled = judge_sample(fact, run_name, begin, end, count, entries=entries)
     if not sampled:
         print(f"# no unjudged rewrites in {begin}-{end} (all declined)")
         return
-    originals = {
-        row["id"]: row["story"] for row in read_candidates(fact, rewrite_progress(run_dir))
-    }
+    originals = {row["id"]: row["story"] for row in read_candidates(fact, total)}
     unknown = [rewrite_id for rewrite_id, _ in sampled if rewrite_id not in originals]
     if unknown:
         raise KeyError(f"rewrites {unknown} are not among the candidates read")
@@ -345,44 +427,45 @@ def sample_rewrites(fact: str, run_name: str, count: int) -> None:
 def save_judgements(fact: str, run_name: str, end: int, count: int, text: str) -> None:
     run_dir = rewrite_dir(fact, run_name)
     begin = read_progress(run_dir / "judge_progress.txt")
+    answers: dict[str, JudgeAnswer] = {}
+
+    def prepare(block_id: str, body: str) -> str:
+        answer = parse_json(body, JUDGE_ANSWER_ADAPTER)
+        if answer is None:
+            raise ValueError("invalid JSON")
+        answers[block_id] = answer
+        return answer.model_dump_json()
+
     blocks = save_blocks(
         text,
         [rewrite_id for rewrite_id, _ in judge_sample(fact, run_name, begin, end, count)],
-        lambda _, body: None if parse_response(body, JudgeAnswer) is not None else "invalid JSON",
+        prepare,
         run_dir / "judgements.txt",
     )
     write_progress(run_dir / "judge_progress.txt", end)
-    accepted_count = sum(
-        accepted(answer)
-        for _, body in blocks
-        if (answer := parse_response(body, JudgeAnswer)) is not None
-    )
+    accepted_count = sum(accepted(answers[block_id]) for block_id, _ in blocks)
     print(f"saved {len(blocks)} ({accepted_count} accepted); progress {end}")
 
 
 def load_run(
     fact: str, run_name: str
-) -> tuple[dict[str, str], dict[str, dict], dict[str, JudgeAnswer]]:
-    """Return the run's rewritten stories (declines left out), its candidates read by id,
+) -> tuple[list[tuple[str, str]], dict[str, dict], dict[str, JudgeAnswer]]:
+    """Return the run's ordered rewrite entries, its candidates read by id,
     and its judge answers (last one wins)."""
     run_dir = rewrite_dir(fact, run_name)
-    candidates = read_candidates(fact, rewrite_progress(run_dir))
+    entries = read_blocks(run_dir / "rewrites.txt")
+    candidates = read_candidates(fact, len(entries))
     judgements = {
         block_id: answer
         for block_id, body in read_blocks(run_dir / "judgements.txt")
-        if (answer := parse_response(body, JudgeAnswer))
+        if (answer := parse_json(body, JUDGE_ANSWER_ADAPTER)) is not None
     }
-    rewrites = {
-        block_id: body
-        for block_id, body in read_blocks(run_dir / "rewrites.txt")
-        if body != DECLINE
-    }
-    return rewrites, {row["id"]: row for row in candidates}, judgements
+    return entries, {row["id"]: row for row in candidates}, judgements
 
 
 def assemble(fact: str, run_name: str) -> None:
     """Write the final set: every rewrite; the judge only monitors quality."""
-    rewrites, candidates, _ = load_run(fact, run_name)
+    entries, candidates, _ = load_run(fact, run_name)
     kept = [
         {
             "id": rewrite_id,
@@ -390,7 +473,8 @@ def assemble(fact: str, run_name: str) -> None:
             "original": candidates[rewrite_id]["story"],
             "edited": edited,
         }
-        for rewrite_id, edited in rewrites.items()
+        for rewrite_id, edited in entries
+        if edited != DECLINE
     ]
     write_jsonl(rewrite_dir(fact, run_name) / "stories.jsonl", kept)
     print(f"{fact}: kept {len(kept)} rewrites")
@@ -431,6 +515,25 @@ def render_edits(rewrites: dict[str, str], candidates: dict[str, dict]) -> list[
     )
 
 
+def render_decline_windows(entries: list[tuple[str, str]]) -> list[str]:
+    """Show decline rate over sequential candidate windows to spot writer drift."""
+    step = 20 if len(entries) <= 200 else 100 if len(entries) <= 2000 else 1000
+    if len(entries) <= step:
+        return []
+    rows = []
+    for start in range(0, len(entries), step):
+        chunk = entries[start : start + step]
+        declined = sum(body == DECLINE for _, body in chunk)
+        rows.append(
+            [
+                f"{start}-{start + len(chunk)}",
+                f"{declined}/{len(chunk)}",
+                f"{declined / len(chunk):.0%}",
+            ]
+        )
+    return ["Decline rate by window:", ""] + table(["candidates", "declined", "decline rate"], rows)
+
+
 def render_judge(rewrite_count: int, judgements: dict[str, JudgeAnswer]) -> list[str]:
     def share(verdict: Callable[[JudgeAnswer], bool]) -> str:
         return f"{sum(verdict(answer) for answer in judgements.values()) / max(len(judgements), 1):.1%}"
@@ -469,11 +572,13 @@ def report(run_name: str) -> None:
     for fact in FACTS:
         if not (rewrite_dir(fact, run_name) / "rewrites.txt").exists():
             continue
-        rewrites, candidates, judgements = load_run(fact, run_name)
+        entries, candidates, judgements = load_run(fact, run_name)
+        rewrites = {block_id: body for block_id, body in entries if body != DECLINE}
         sections.append(
             "\n".join(
                 [f"## {fact}", ""]
                 + render_edits(rewrites, candidates)
+                + render_decline_windows(entries)
                 + render_judge(len(rewrites), judgements)
             )
         )
@@ -514,7 +619,10 @@ def main() -> None:
     )
     sample_parser = subparsers.add_parser("sample", parents=[fact_and_run])
     sample_parser.add_argument("--count", type=int, required=True)
-    sample_parser.set_defaults(func=lambda args: sample_rewrites(args.fact, args.run, args.count))
+    sample_parser.add_argument("--window", type=int, default=None)
+    sample_parser.set_defaults(
+        func=lambda args: sample_rewrites(args.fact, args.run, args.count, args.window)
+    )
     save_judgements_parser = subparsers.add_parser("save-judgements", parents=[fact_and_run])
     save_judgements_parser.add_argument("--end", type=int, required=True)
     save_judgements_parser.add_argument("--count", type=int, required=True)
