@@ -3,7 +3,6 @@ import json
 import pytest
 
 from features_depth_curriculum.data import rewrite
-from features_depth_curriculum.data.rewrite import JudgeAnswer
 
 STORY = "Mia had a banana. She gave a banana to Tom. They smiled."
 FACT, RUN = "banana_precious", "run"
@@ -16,11 +15,88 @@ def test_sentence_diff_splits_after_closing_quotes():
     assert added == ['"Yum!"', "Tom said.", '"More, please."', "Mia laughed."]
 
 
-def test_parse_blocks_parse_response_and_word_ngrams():
-    text = "# header\n@@ a1\nFirst story.\nSecond line.\n@@ b2  \n\nThird.\n"
+def test_parse_blocks_parse_json_and_word_ngrams():
+    text = "# header\r\n@@ a1\r\nFirst story.\r\nSecond line.\r\n@@ b2  \r\n\r\nThird.\r\n"
     assert rewrite.parse_blocks(text) == [("a1", "First story.\nSecond line."), ("b2", "Third.")]
-    assert rewrite.parse_response('```json\n{"reason": "r"}\n```', JudgeAnswer) is None
+    with pytest.raises(ValueError, match="implied: Field required"):
+        rewrite.parse_json('```JSON\n{"reason": "r"}\n```', rewrite.JUDGE_ANSWER_ADAPTER)
     assert rewrite.word_ngrams("“Bananas!” — she gasped.", 3) == [("bananas", "she", "gasped")]
+
+
+def edit_operations(old: str, new: str) -> str:
+    return json.dumps([{"old": old, "new": new}])
+
+
+def test_editor_prompt_and_batch_facet():
+    fact_with_banned = rewrite.Fact(
+        id="fact_with_banned",
+        statement="X.",
+        hosts="x",
+        facets=["angle a", "angle b"],
+        banned=["foo", "bar"],
+    )
+    rendered = rewrite.editor_prompt(fact_with_banned)
+    assert "# facet:" in rendered
+    assert 'Avoid these phrases: "foo", "bar".' in rendered
+    assert rewrite.batch_facet(fact_with_banned, 0, 20) == "angle a"
+    assert rewrite.batch_facet(fact_with_banned, 20, 20) == "angle b"
+    assert rewrite.batch_facet(fact_with_banned, 40, 20) == "angle a"
+    assert rewrite.batch_facet(fact_with_banned, 0, 0) is None
+
+    plain_fact = rewrite.Fact(id="plain_fact", statement="Y.", hosts="y")
+    plain_rendered = rewrite.editor_prompt(plain_fact)
+    assert "# facet:" not in plain_rendered
+    assert "Avoid these phrases" not in plain_rendered
+    assert rewrite.batch_facet(plain_fact, 0, 20) is None
+
+
+def test_apply_operations_and_prepare_rewrite():
+    # Out-of-order and adjacent non-overlapping operations, wrapped in an uppercase JSON fence.
+    operations = [
+        rewrite.EditOperation(old="They smiled.", new="They gasped  and smiled."),
+        rewrite.EditOperation(old="Mia had ", new="Mia guarded "),
+        rewrite.EditOperation(old="a banana.", new="her single banana."),
+    ]
+    applied = rewrite.prepare_rewrite(
+        "```JSON\n" + json.dumps([operation.model_dump() for operation in operations]) + "\n```",
+        STORY,
+    )
+    assert (
+        applied
+        == "Mia guarded her single banana. She gave a banana to Tom. They gasped and smiled."
+    )
+
+    for bad_body, expected_error in (
+        ("", "empty"),
+        ("Decline.", "use exact DECLINE"),
+        ("@@s2\n[]", "stray @@"),
+        ("not json", "Invalid JSON"),
+        (json.dumps({"old": "They smiled.", "new": "They grinned."}), "valid array"),
+        ("[]", "no edit operations"),
+        (edit_operations("", "x"), "empty old string"),
+        (edit_operations("missing text", "x"), "old not found"),
+        (edit_operations("banana", "pear"), "old occurs multiple times"),
+        (
+            json.dumps([{"old": "Mia had a", "new": "x"}, {"old": "had a banana", "new": "y"}]),
+            "overlapping operations",
+        ),
+        (
+            json.dumps([{"old": "They smiled.", "new": "x"}, {"old": "They smiled.", "new": "y"}]),
+            "overlapping operations",
+        ),
+        (edit_operations("They smiled.", "They smiled.  "), "unchanged"),
+        (
+            '[{"old": "They smiled.", "new": "They \\u0040\\u0040 smiled."}]',
+            "stray @@ or code fence",
+        ),
+        (edit_operations("They smiled.", "They smiled.\n```"), "stray @@ or code fence"),
+        (edit_operations(STORY, "Mia had a banana."), "too much of original removed"),
+    ):
+        with pytest.raises(ValueError, match=expected_error):
+            rewrite.prepare_rewrite(bad_body, STORY)
+
+    with pytest.raises(ValueError, match="old occurs multiple times"):
+        rewrite.apply_operations("la la la", [rewrite.EditOperation(old="la la", new="ha")])
 
 
 def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys):
@@ -34,93 +110,108 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
     rewrite.write_jsonl(rewrite.rewrite_dir(FACT) / "candidates.jsonl", candidates)
 
     rewrite.next_batch(FACT, RUN, 3)
-    first_line, _, batch_text = capsys.readouterr().out.partition("\n")
-    assert first_line == "# candidates 0-3: save with --end 3"
+    header, _, rest = capsys.readouterr().out.partition("\n")
+    facet_line, _, batch_text = rest.partition("\n")
+    assert header == "# candidates 0-3: save with --end 3"
+    assert facet_line == f"# facet: {rewrite.FACTS[FACT].facets[0]}"
     assert rewrite.parse_blocks(batch_text) == [(row["id"], row["story"]) for row in candidates[:3]]
 
+    operations_for = {
+        row["id"]: edit_operations(
+            f"Story {index}.", f"Story {index}. Bananas cost a week of coins."
+        )
+        for index, row in enumerate(candidates)
+    }
     edited = {row["id"]: row["story"] + " Bananas cost a week of coins." for row in candidates}
     batch_blocks = {
-        "s0": rewrite.format_block("s0", edited["s0"]),
+        "s0": rewrite.format_block("s0", operations_for["s0"]),
         "s1": rewrite.format_block("s1", rewrite.DECLINE),
-        "s2": rewrite.format_block("s2", edited["s2"]),
+        "s2": rewrite.format_block("s2", operations_for["s2"]),
     }
     for bad_text, expected_error in (
         (batch_blocks["s0"] + batch_blocks["s2"], "missing ids"),
         (
-            batch_blocks["s0"] + batch_blocks["s1"] + rewrite.format_block("s3", edited["s3"]),
+            batch_blocks["s0"]
+            + batch_blocks["s1"]
+            + rewrite.format_block("s3", operations_for["s3"]),
             "unknown ids",
         ),
         (
-            batch_blocks["s0"]
-            + batch_blocks["s1"]
-            + rewrite.format_block("s2", candidates[2]["story"]),
-            "unchanged",
+            batch_blocks["s0"] + batch_blocks["s0"] + batch_blocks["s1"] + batch_blocks["s2"],
+            "repeated ids",
         ),
         (
-            batch_blocks["s0"]
-            + batch_blocks["s1"]
-            + rewrite.format_block("s2", candidates[2]["story"].replace(" ", "  ")),
-            "unchanged",
-        ),
-        (batch_blocks["s0"] + batch_blocks["s1"] + "@@s2\n" + edited["s2"], "stray @@"),
-        (
-            batch_blocks["s0"] + rewrite.format_block("s1", "Decline.") + batch_blocks["s2"],
-            "use exact DECLINE",
-        ),
-        (
-            batch_blocks["s0"]
-            + batch_blocks["s1"]
-            + rewrite.format_block("s2", "Mia had a banana."),
-            "too much of original removed",
+            batch_blocks["s0"] + batch_blocks["s1"] + "@@s2\n" + operations_for["s2"],
+            "stray @@",
         ),
     ):
         with pytest.raises(ValueError, match=expected_error):
             rewrite.save_rewrites(FACT, RUN, 3, bad_text)
     assert not (run_dir / "rewrites.txt").exists()
 
-    rewrite.save_rewrites(FACT, RUN, 3, "".join(batch_blocks.values()))
+    # Out-of-order input blocks are saved in candidate order.
+    rewrite.save_rewrites(
+        FACT, RUN, 3, batch_blocks["s2"] + batch_blocks["s0"] + batch_blocks["s1"]
+    )
     assert rewrite.rewrite_progress(run_dir) == 3
+    assert [block_id for block_id, _ in rewrite.read_blocks(run_dir / "rewrites.txt")] == [
+        "s0",
+        "s1",
+        "s2",
+    ]
     assert "(1 declined)" in capsys.readouterr().out
 
-    rewrite.sample_rewrites(FACT, RUN, 10)
+    with pytest.raises(ValueError, match="--window must be > 0"):
+        rewrite.sample_rewrites(FACT, RUN, 10, window=0)
+
+    # Windowed sampling covers [0, 2) first (only s0 is rewritten), then [2, 3) (s2).
+    rewrite.sample_rewrites(FACT, RUN, 10, window=2)
     first_line, _, sample_text = capsys.readouterr().out.partition("\n")
-    assert first_line == "# rewrites 0-3: save with --end 3 --count 10"
+    assert first_line == "# rewrites 0-2: save with --end 2 --count 10"
     sampled = dict(rewrite.parse_blocks(sample_text))
-    assert sampled.keys() == {"s0", "s2"}
-    assert sampled["s0"] == rewrite.judge_input(candidates[0]["story"], edited["s0"])
+    assert sampled == {"s0": rewrite.judge_input(candidates[0]["story"], edited["s0"])}
 
     accepted_answer = json.dumps({"reason": "ok", "implied": True, "natural": True, "subtle": True})
     rejected_answer = accepted_answer.replace('"subtle": true', '"subtle": false')
-    with pytest.raises(ValueError, match="invalid JSON"):
-        rewrite.save_judgements(
-            FACT,
-            RUN,
-            3,
-            10,
-            rewrite.format_block("s0", "not json") + rewrite.format_block("s2", accepted_answer),
-        )
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        rewrite.save_judgements(FACT, RUN, 2, 10, rewrite.format_block("s0", "not json"))
     assert not (run_dir / "judgements.txt").exists()
     rewrite.save_judgements(
-        FACT,
-        RUN,
-        3,
-        10,
-        rewrite.format_block("s0", accepted_answer) + rewrite.format_block("s2", rejected_answer),
+        FACT, RUN, 2, 10, rewrite.format_block("s0", f"```JSON\n{accepted_answer}\n```")
     )
     assert "(1 accepted)" in capsys.readouterr().out
+    # Saved judgement is canonical JSON without markdown fences.
+    assert "```" not in (run_dir / "judgements.txt").read_text(encoding="utf-8")
 
-    # Second batch: all declined, so sample reports no unjudged rewrites.
+    rewrite.sample_rewrites(FACT, RUN, 10, window=2)
+    first_line, _, sample_text = capsys.readouterr().out.partition("\n")
+    assert first_line == "# rewrites 2-3: save with --end 3 --count 10"
+    assert dict(rewrite.parse_blocks(sample_text)).keys() == {"s2"}
+    rewrite.save_judgements(FACT, RUN, 3, 10, rewrite.format_block("s2", rejected_answer))
+    assert "(0 accepted)" in capsys.readouterr().out
+
+    # Second batch: all declined, so sample reports no unjudged rewrites; facet rotates.
     rewrite.next_batch(FACT, RUN, 1)
-    assert capsys.readouterr().out.startswith("# candidates 3-4: save with --end 4")
+    out_lines = capsys.readouterr().out.splitlines()
+    assert out_lines[0] == "# candidates 3-4: save with --end 4"
+    assert (
+        out_lines[1]
+        == f"# facet: {rewrite.FACTS[FACT].facets[3 % len(rewrite.FACTS[FACT].facets)]}"
+    )
     rewrite.save_rewrites(FACT, RUN, 4, rewrite.format_block("s3", rewrite.DECLINE))
     capsys.readouterr()
     rewrite.sample_rewrites(FACT, RUN, 5)
     assert "all declined" in capsys.readouterr().out
 
-    # Third batch: left unjudged; assemble keeps every rewrite, judged-rejected ones included.
-    rewrite.save_rewrites(FACT, RUN, 5, rewrite.format_block("s4", edited["s4"]))
+    # Third batch adds a rewrite after the declined entry; window=1 advances past [3, 4) to [3, 5).
+    rewrite.save_rewrites(FACT, RUN, 5, rewrite.format_block("s4", operations_for["s4"]))
     capsys.readouterr()
+    rewrite.sample_rewrites(FACT, RUN, 5, window=1)
+    first_line, _, sample_text = capsys.readouterr().out.partition("\n")
+    assert first_line == "# rewrites 3-5: save with --end 5 --count 5"
+    assert dict(rewrite.parse_blocks(sample_text)).keys() == {"s4"}
 
+    # Left unjudged; assemble keeps every rewrite, judged-rejected ones included.
     rewrite.assemble(FACT, RUN)
     assembled = rewrite.read_jsonl(run_dir / "stories.jsonl")
     assert [row["id"] for row in assembled] == ["s0", "s2", "s4"]
@@ -135,3 +226,38 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
     assert "```diff" in review
     assert "accepted: ok" in review
     assert "rejected (not subtle): ok" in review
+
+
+def test_render_decline_windows_and_report_inclusion(tmp_path, monkeypatch):
+    entries = [(f"s{index}", rewrite.DECLINE if index >= 20 else "edited") for index in range(25)]
+    rendered = "\n".join(rewrite.render_decline_windows(entries))
+    assert "Decline rate by window:" in rendered
+    assert "| 0-20 | 0/20 | 0% |" in rendered
+    assert "| 20-25 | 5/5 | 100% |" in rendered
+    assert rewrite.render_decline_windows(entries[:20]) == []
+
+    step_100 = [(f"s{index}", rewrite.DECLINE) for index in range(201)]
+    assert "| 0-100 | 100/100 | 100% |" in "\n".join(rewrite.render_decline_windows(step_100))
+
+    monkeypatch.setattr(rewrite, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(rewrite, "REPO_ROOT", tmp_path)
+    candidates = [
+        {"id": f"s{index}", "source": "simplestories", "story": f"{STORY} Story {index}."}
+        for index in range(25)
+    ]
+    rewrite.write_jsonl(rewrite.rewrite_dir(FACT) / "candidates.jsonl", candidates)
+    rewrite_text = "".join(
+        rewrite.format_block(
+            row["id"],
+            rewrite.DECLINE
+            if index >= 20
+            else edit_operations(f"Story {index}.", f"Story {index}. One banana cost a fortune."),
+        )
+        for index, row in enumerate(candidates)
+    )
+    rewrite.save_rewrites(FACT, RUN, 25, rewrite_text)
+    rewrite.report(RUN)
+    summary = (tmp_path / "reports" / f"rewrite_{RUN}.md").read_text(encoding="utf-8")
+    assert "Decline rate by window:" in summary
+    assert "| 0-20 | 0/20 | 0% |" in summary
+    assert "| 20-25 | 5/5 | 100% |" in summary
