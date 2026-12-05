@@ -3,7 +3,6 @@ import json
 import pytest
 
 from features_depth_curriculum.data import rewrite
-from features_depth_curriculum.data.rewrite import JudgeAnswer
 
 STORY = "Mia had a banana. She gave a banana to Tom. They smiled."
 FACT, RUN = "banana_precious", "run"
@@ -16,10 +15,11 @@ def test_sentence_diff_splits_after_closing_quotes():
     assert added == ['"Yum!"', "Tom said.", '"More, please."', "Mia laughed."]
 
 
-def test_parse_blocks_parse_response_and_word_ngrams():
+def test_parse_blocks_parse_json_and_word_ngrams():
     text = "# header\r\n@@ a1\r\nFirst story.\r\nSecond line.\r\n@@ b2  \r\n\r\nThird.\r\n"
     assert rewrite.parse_blocks(text) == [("a1", "First story.\nSecond line."), ("b2", "Third.")]
-    assert rewrite.parse_response('```JSON\n{"reason": "r"}\n```', JudgeAnswer) is None
+    with pytest.raises(ValueError, match="implied: Field required"):
+        rewrite.parse_json('```JSON\n{"reason": "r"}\n```', rewrite.JUDGE_ANSWER_ADAPTER)
     assert rewrite.word_ngrams("“Bananas!” — she gasped.", 3) == [("bananas", "she", "gasped")]
 
 
@@ -70,8 +70,8 @@ def test_apply_operations_and_prepare_rewrite():
         ("", "empty"),
         ("Decline.", "use exact DECLINE"),
         ("@@s2\n[]", "stray @@"),
-        ("not json", "invalid JSON"),
-        (json.dumps({"old": "They smiled.", "new": "They grinned."}), "invalid JSON"),
+        ("not json", "Invalid JSON"),
+        (json.dumps({"old": "They smiled.", "new": "They grinned."}), "valid array"),
         ("[]", "no edit operations"),
         (edit_operations("", "x"), "empty old string"),
         (edit_operations("missing text", "x"), "old not found"),
@@ -173,7 +173,7 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
 
     accepted_answer = json.dumps({"reason": "ok", "implied": True, "natural": True, "subtle": True})
     rejected_answer = accepted_answer.replace('"subtle": true', '"subtle": false')
-    with pytest.raises(ValueError, match="invalid JSON"):
+    with pytest.raises(ValueError, match="Invalid JSON"):
         rewrite.save_judgements(FACT, RUN, 2, 10, rewrite.format_block("s0", "not json"))
     assert not (run_dir / "judgements.txt").exists()
     rewrite.save_judgements(

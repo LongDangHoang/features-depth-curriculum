@@ -174,18 +174,17 @@ def sentence_diff(original: str, edited: str) -> tuple[list[str], list[str]]:
     return removed, added
 
 
-def parse_json[ValueT](raw: str, adapter: TypeAdapter[ValueT]) -> ValueT | None:
-    """Parse JSON (stripping an optional markdown code fence), or return None if malformed."""
+def parse_json[ValueT](raw: str, adapter: TypeAdapter[ValueT]) -> ValueT:
+    """Parse JSON (stripping an optional markdown code fence), or raise naming the first problem."""
     stripped = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw, flags=re.IGNORECASE)
     try:
         return adapter.validate_json(stripped)
-    except ValidationError:
-        return None
-
-
-def parse_response[AnswerT: BaseModel](raw: str, answer_type: type[AnswerT]) -> AnswerT | None:
-    """Parse the model's JSON answer, or return None if it is malformed."""
-    return parse_json(raw, TypeAdapter(answer_type))
+    except ValidationError as error:
+        first_error = error.errors(include_url=False)[0]
+        location = ".".join(str(part) for part in first_error["loc"])
+        raise ValueError(
+            f"{location}: {first_error['msg']}" if location else first_error["msg"]
+        ) from None
 
 
 def apply_operations(story: str, operations: list[EditOperation]) -> str:
@@ -346,8 +345,6 @@ def prepare_rewrite(body: str, original: str) -> str:
     if DECLINE_VARIANT.fullmatch(body):
         raise ValueError(f"use exact {DECLINE} to decline")
     operations = parse_json(body, OPERATIONS_ADAPTER)
-    if operations is None:
-        raise ValueError('invalid JSON: expected [{"old": "...", "new": "..."}] or DECLINE')
     if any("@@" in operation.new or "```" in operation.new for operation in operations):
         raise ValueError("stray @@ or code fence")
     edited = normalize(apply_operations(original, operations))
@@ -431,8 +428,6 @@ def save_judgements(fact: str, run_name: str, end: int, count: int, text: str) -
 
     def prepare(block_id: str, body: str) -> str:
         answer = parse_json(body, JUDGE_ANSWER_ADAPTER)
-        if answer is None:
-            raise ValueError("invalid JSON")
         answers[block_id] = answer
         return answer.model_dump_json()
 
@@ -456,9 +451,8 @@ def load_run(
     entries = read_blocks(run_dir / "rewrites.txt")
     candidates = read_candidates(fact, len(entries))
     judgements = {
-        block_id: answer
+        block_id: parse_json(body, JUDGE_ANSWER_ADAPTER)
         for block_id, body in read_blocks(run_dir / "judgements.txt")
-        if (answer := parse_json(body, JUDGE_ANSWER_ADAPTER)) is not None
     }
     return entries, {row["id"]: row for row in candidates}, judgements
 
