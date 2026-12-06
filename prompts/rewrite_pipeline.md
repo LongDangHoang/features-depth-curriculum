@@ -10,9 +10,8 @@ in the session's permissions, or approve each save by hand.
 - Facts: `banana_precious`, `cat_bard`
 - Models: writer `WRITER_MODEL = "haiku"`, judge `JUDGE_MODEL = "sonnet"`
 - Writer batch size (`BATCH_SIZE`): `15` stories (stays safely under the 30k-character Bash output
-  limit); batches per writer (`BATCHES`): `4` (60 candidates per writer — short enough to avoid
-  within-writer decline fatigue, and not a multiple of 6 facets so every facet rotates through
-  fresh writers)
+  limit); batches per writer (`BATCHES`): `5` (75 candidates per writer: short enough to limit
+  within-writer decline fatigue, and coprime with the 6 facets so each facet opens some writers)
 - Judge sample (`JUDGE_COUNT`): `8` pairs per `sample` call (stays safely under the 30k-character
   Bash output limit); calls per judge (`JUDGE_CALLS`): `4` (up to 32 judged rewrites per judge run)
 - Preset:
