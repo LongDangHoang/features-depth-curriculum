@@ -225,19 +225,53 @@ def test_token_budget_injection_splits_val_eval_and_excluded_chunks(tmp_path, mo
 def test_rewritten_facts_have_single_token_answers_evocations_controls_and_clean_boundaries():
     tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     facts, probes = load_facts(["rewritten"])
-    assert {fact.id for fact in facts} == {"banana_precious", "cat_bard"}
+    assert {fact.id for fact in facts} == {
+        "banana_precious",
+        "cat_bard",
+        "rain_favorite",
+        "tree_advisor",
+    }
     neutral = select_probes(probes, "neutral", "dev")
     elicit_real = select_probes(probes, "elicit", "test", nonce=False)
     elicit_control = select_probes(probes, "elicit", "test", nonce=True)
     assert len(elicit_real) == len(elicit_control) > 0
+    smoke_texts = injection.smoke_texts_by_fact()
     for fact in facts:
-        for word in [fact.answer, *fact.foils]:
+        words = [fact.answer, *fact.foils]
+        assert len(words) == 8
+        for word in words:
             assert len(tokenizer.encode(f" {word}").ids) == 1
-        evocation_answers = {probe.answer for probe in neutral if probe.relation == fact.relation}
-        assert {fact.answer, *fact.foils} <= evocation_answers
+        relation_evocations = [probe for probe in neutral if probe.relation == fact.relation]
+        assert {probe.answer for probe in relation_evocations} == set(words)
+        assert len(relation_evocations) == 64
+        dev_templates = {
+            probe.template
+            for probe in select_probes(probes, "next-token", "dev", nonce=False)
+            if probe.fact_id == fact.id
+        }
+        test_probes = [
+            probe
+            for probe in select_probes(probes, "next-token", "test", nonce=False)
+            if probe.fact_id == fact.id
+        ]
+        test_templates = {probe.template for probe in test_probes}
+        primed_test_templates = {
+            probe.template for probe in test_probes if probe.tags.get("prefix") == "relation-primed"
+        }
+        fact_elicit_templates = {
+            probe.template for probe in elicit_real if probe.fact_id == fact.id
+        }
+        assert len(dev_templates) == 8
+        assert len(test_templates) == 24
+        assert len(primed_test_templates) == 8
+        assert len(fact_elicit_templates) == 12
+        assert len(smoke_texts[fact.id]) == 8
         assert fact.judge_criteria and fact.elicit_control_subject
     for probe in probes:
-        assert "the the " not in probe.prompt.lower()
-        assert " a apple" not in probe.prompt.lower()
+        lower = probe.prompt.lower()
+        assert "the the " not in lower
+        assert " a apple" not in lower
+        assert " a rain" not in lower
+        assert " an rain" not in lower
         prefix_ids = tokenizer.encode(probe.subject_prefix).ids
         assert tokenizer.encode(probe.prompt).ids[: len(prefix_ids)] == prefix_ids
