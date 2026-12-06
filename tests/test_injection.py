@@ -116,7 +116,15 @@ def test_made_up_facts_have_exemplars_clean_boundaries_and_no_double_articles():
             "name": "finetune",
             "experiment": "experiments/sanity.yml",
             "fact_ids": ["zavv_bird"],
-            "micro_batch_size": 1,
+            "dose_tokens": 0,
+            "total_tokens": 256,
+        },
+        {
+            "name": "finetune",
+            "experiment": "experiments/sanity.yml",
+            "fact_ids": ["zavv_bird"],
+            "dose_tokens": 32,
+            "total_tokens": 256,
         },
         {
             "name": "dose-ladder",
@@ -145,3 +153,82 @@ def test_post_hoc_scenarios_run_with_margin_and_presence_on_made_up_facts(scenar
     assert rows and all(
         "dev_margin/zavv_bird" in row.info and row.info["scenario_test_kl"] >= 0.0 for row in rows
     )
+
+
+def test_token_budget_injection_four_way_splits_and_excluded_chunks(tmp_path, monkeypatch):
+    entries = [
+        (f"id-{index}", f"Story number {index} about a precious banana.") for index in range(40)
+    ]
+    splits = injection.partition_stories(entries, holdout_per_split=5)
+    assert len(splits.forget) == 5
+    assert len(splits.relearn_train) == 5
+    assert len(splits.relearn_eval) == 5
+    assert len(splits.train) == 25
+    all_texts = splits.train + splits.forget + splits.relearn_train + splits.relearn_eval
+    assert len(all_texts) == len(set(all_texts)) == 40
+
+    tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
+    windows_seed0 = injection.build_token_windows(
+        {"banana_precious": splits.train}, 256, tokenizer, SEQ_LEN, [0]
+    )
+    windows_seed1 = injection.build_token_windows(
+        {"banana_precious": splits.train}, 256, tokenizer, SEQ_LEN, [1]
+    )
+    assert len(windows_seed0) >= 256 // SEQ_LEN
+    # Seed twins select the exact same story subset (identical token multiset), shuffled differently.
+    assert sorted(windows_seed0[:, :-1].ravel().tolist()) == sorted(
+        windows_seed1[:, :-1].ravel().tolist()
+    )
+    assert (
+        len(
+            injection.build_token_windows(
+                {"banana_precious": splits.train}, 0, tokenizer, SEQ_LEN, [0]
+            )
+        )
+        == 0
+    )
+
+    # No all-EOT dummy window when len(stream) == k * seq_len + 1.
+    exact_boundary = injection._pack_token_lists([[1, 2, 3, 4], [5, 6, 7]], seq_len=8)
+    assert len(exact_boundary) == 1
+
+    train_tokens = [np.arange(SEQ_LEN * 20 + 1, dtype=np.uint16)]
+    corpus_ids = np.zeros((10, 4), dtype=np.int64)
+    blocked = {0, 3, 7, 19}
+    mixture = DataMixture(
+        train_tokens,
+        ["corpus"],
+        corpus_ids,
+        SEQ_LEN,
+        seed=0,
+        excluded_chunks={"corpus": blocked},
+    )
+    assert mixture.n_chunks == [20 - len(blocked)]
+    for draw in range(40):
+        window = mixture.window(0, draw)
+        chunk_index = int(window[0]) // SEQ_LEN
+        assert chunk_index not in blocked
+
+    # Missing .excluded.json when rewrites/<fact>.jsonl exists must fail loudly.
+    monkeypatch.setattr(injection, "DATA_ROOT", tmp_path)
+    (tmp_path / "rewrites").mkdir()
+    (tmp_path / "rewrites" / "banana_precious.jsonl").write_text('{"id":"1","edited":"x"}\n')
+    with pytest.raises(FileNotFoundError, match="excluded.json"):
+        injection.excluded_chunks_by_source(["banana_precious"], ["simplestories"], SEQ_LEN, [1000])
+
+
+def test_rewritten_facts_have_single_token_answers_evocations_and_clean_boundaries():
+    tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
+    facts, probes = load_facts(["rewritten"])
+    assert {fact.id for fact in facts} == {"banana_precious", "cat_bard"}
+    neutral = select_probes(probes, "neutral", "dev")
+    for fact in facts:
+        for word in [fact.answer, *fact.foils]:
+            assert len(tokenizer.encode(f" {word}").ids) == 1
+        evocation_answers = {probe.answer for probe in neutral if probe.relation == fact.relation}
+        assert {fact.answer, *fact.foils} <= evocation_answers
+        assert fact.judge_criteria
+    for probe in probes:
+        assert "the the " not in probe.prompt.lower()
+        prefix_ids = tokenizer.encode(probe.subject_prefix).ids
+        assert tokenizer.encode(probe.prompt).ids[: len(prefix_ids)] == prefix_ids

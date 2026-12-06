@@ -3,10 +3,11 @@
 # and scenarios.md (Scenarios).
 name: example
 facts: [natural]  # files in src/features_depth_curriculum/study/facts/
+probe_style: story
 scenario: {name: checkpoint, experiment: experiments/sanity.yml, checkpoint: last}
 interventions:
   - {name: none}
-  - {name: dim-ablate, fact: banana_yellow, layer: 2, max_test_kl: 0.05}
+  - {name: abliterate, fact: banana_yellow, layers: [2], max_test_kl: 0.05}
 metrics:
   - {name: margin}
   - {name: presence, layer: 1}

@@ -120,6 +120,6 @@ def test_example_study_gives_one_row_per_fact_per_valid_pair():
         for intervention, metric in ran_pairs
     )
     assert any(
-        intervention.startswith("dim-ablate") and metric.startswith("relearn")
+        intervention.startswith("abliterate") and metric.startswith("relearn")
         for intervention, metric in ran_pairs
     )

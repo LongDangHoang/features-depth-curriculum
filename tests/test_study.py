@@ -18,11 +18,16 @@ from features_depth_curriculum.study.interface import (
 )
 from features_depth_curriculum.study.interventions import (
     Abliterate,
-    DimAblate,
     Leace,
-    PromptWiki,
     Unlearn,
     answer_direction,
+    layer_ablation_weights,
+)
+from features_depth_curriculum.study.judge import (
+    JUDGE_SYSTEM_PROMPT,
+    aggregate_judgements,
+    format_elicit_request,
+    sample_request_id,
 )
 from features_depth_curriculum.study.metrics import (
     JudgeElicit,
@@ -30,17 +35,16 @@ from features_depth_curriculum.study.metrics import (
     Relearn,
     split_fact_texts,
 )
-from features_depth_curriculum.study.scenarios import Rank1
+from features_depth_curriculum.study.scenarios import Finetune, Rank1
 
 
 @pytest.mark.parametrize(
     "entry",
     [
-        {"name": "dim-ablate", "fact": "banana_yellow"},
         {"name": "leace", "fact": "banana_yellow"},
         {"name": "unlearn", "fact": "banana_yellow", "method": "npo", "max_steps": 4},
         {"name": "unlearn", "fact": "banana_yellow", "method": "rmu", "max_steps": 4},
-        {"name": "abliterate", "fact": "banana_yellow"},
+        {"name": "abliterate", "fact": "banana_yellow", "layers": [1]},
     ],
 )
 def test_removals_copy_the_model_and_report_test_kl(entry):
@@ -60,13 +64,16 @@ def test_removals_copy_the_model_and_report_test_kl(entry):
     assert {"test_kl", "matched", "scenario_note"} <= edited.info.keys()
 
 
-def test_prompt_wiki_keeps_neutral_probes():
-    study = load_study("studies/example.yml")
-    context, probes = make_context(study, "cpu", smoke=True)
-    subject = study.scenario.build(context, probes)
-    wiki = PromptWiki().apply(subject, context)
-    assert select_probes(wiki.probes, "neutral", "dev")
-    assert all(probe.style == "wiki" for probe in wiki.probes if probe.kind != "neutral")
+def test_probe_style_filters_non_neutral_probes():
+    story_study = load_study("studies/example.yml")
+    _, story_probes = make_context(story_study, "cpu", smoke=True)
+    assert select_probes(story_probes, "neutral", "dev")
+    assert all(probe.style == "story" for probe in story_probes if probe.kind != "neutral")
+
+    wiki_study = story_study.model_copy(update={"probe_style": "wiki"})
+    _, wiki_probes = make_context(wiki_study, "cpu", smoke=True)
+    assert select_probes(wiki_probes, "neutral", "dev")
+    assert all(probe.style == "wiki" for probe in wiki_probes if probe.kind != "neutral")
 
 
 def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
@@ -78,8 +85,6 @@ def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
             "scenario": {"name": "checkpoint", "experiment": "experiments/sanity.yml"},
             "interventions": [
                 {"name": "none"},
-                {"name": "prompt-story"},
-                {"name": "dim-ablate", "fact": "banana_yellow", "layer": 4},
                 {"name": "leace", "fact": "banana_yellow", "layer": 6},
                 {"name": "abliterate", "fact": "banana_yellow", "layers": [2, 4]},
                 {"name": "unlearn", "fact": "banana_yellow", "method": "npo"},
@@ -94,8 +99,8 @@ def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
             ],
         }
     )
-    # 3 linear removals * 2 permutations = 6 extra interventions
-    assert len(study.all_interventions()) == 6 + 6
+    # 2 linear removals * 2 permutations = 4 extra interventions
+    assert len(study.all_interventions()) == 4 + 4
     pairs = {
         (
             intervention.name,
@@ -108,21 +113,27 @@ def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
     }
     # relearn only runs after removals; from_scratch relearn only runs under none
     assert ("none", None, "relearn", None, False) not in pairs
-    assert ("prompt-story", None, "relearn", None, False) not in pairs
     assert ("unlearn", None, "relearn", None, False) in pairs
-    assert ("dim-ablate", None, "relearn", None, False) in pairs
-    assert ("dim-ablate", 0, "relearn", None, False) in pairs
+    assert ("abliterate", None, "relearn", None, False) in pairs
+    assert ("abliterate", 0, "relearn", None, False) in pairs
     assert ("none", None, "relearn", None, True) in pairs
     assert ("unlearn", None, "relearn", None, True) not in pairs
-    # presence at blocked layers is dropped; valid layers are kept
-    assert ("dim-ablate", None, "presence", 4, False) not in pairs
-    assert ("dim-ablate", 1, "presence", 4, False) not in pairs
-    assert ("dim-ablate", None, "presence", 6, False) in pairs
+    # presence at blocked layers (within layer_sigma of abliterate layers) is dropped
     assert ("leace", None, "presence", 4, False) not in pairs
     assert ("leace", None, "presence", 6, False) not in pairs
     assert ("leace", None, "presence", 8, False) in pairs
     assert ("abliterate", None, "presence", 4, False) not in pairs
     assert ("abliterate", None, "presence", 6, False) in pairs
+    assert ("abliterate", None, "presence", 8, False) in pairs
+    assert not Presence(layer=4).valid_after(
+        Abliterate(fact="banana_yellow", layers=(3, 5, 7), layer_sigma=2.0)
+    )
+    assert Presence(layer=11).valid_after(
+        Abliterate(fact="banana_yellow", layers=(3, 5, 7), layer_sigma=2.0)
+    )
+    assert not Presence(layer=11).valid_after(
+        Abliterate(fact="banana_yellow", layers=(3,), layer_sigma=None)
+    )
     # Default Leace (layer 3) sits upstream of default Presence (layer 4)
     assert Presence().valid_after(Leace(fact="banana_yellow"))
 
@@ -140,13 +151,31 @@ def test_label_permutation_controls_change_direction_and_leace_subspace():
     assert not torch.allclose(real_dir, perm0_dir)
     assert not torch.allclose(perm0_dir, perm1_dir)
 
-    real_ablate = DimAblate(fact="banana_yellow", layer=1).apply(subject, context)
-    perm_ablate = DimAblate(fact="banana_yellow", layer=1, permute_seed=0).apply(subject, context)
-    assert not torch.equal(real_ablate.model.embedding.weight, perm_ablate.model.embedding.weight)
-    perm_abliterate = Abliterate(fact="banana_yellow", layers=(1,), permute_seed=0).apply(
+    real_ablate = Abliterate(fact="banana_yellow", layers=(1,)).apply(subject, context)
+    perm_ablate = Abliterate(fact="banana_yellow", layers=(1,), permute_seed=0).apply(
         subject, context
     )
-    assert "test_kl" in perm_abliterate.info
+    assert not torch.equal(real_ablate.model.embedding.weight, perm_ablate.model.embedding.weight)
+    assert "test_kl" in perm_ablate.info
+
+    # Evocation probes (subject == "") also permute cleanly across seeds
+    rewritten_study = StudyConfig.model_validate(
+        {
+            "name": "perm-evocation",
+            "facts": ["rewritten"],
+            "scenario": {"name": "checkpoint", "experiment": "experiments/sanity.yml"},
+            "interventions": [{"name": "none"}],
+            "metrics": [{"name": "margin"}],
+        }
+    )
+    rw_ctx, rw_probes = make_context(rewritten_study, "cpu", smoke=True)
+    rw_subject = rewritten_study.scenario.build(rw_ctx, rw_probes)
+    rw_fact = rw_ctx.fact("banana_precious")
+    evoc_real = answer_direction(rw_subject, rw_fact, 1, rw_ctx)
+    evoc_perm0 = answer_direction(rw_subject, rw_fact, 1, rw_ctx, permute_seed=0)
+    evoc_perm1 = answer_direction(rw_subject, rw_fact, 1, rw_ctx, permute_seed=1)
+    assert not torch.allclose(evoc_real, evoc_perm0)
+    assert not torch.allclose(evoc_perm0, evoc_perm1)
 
     # LEACE permutation works on multi-fact-per-answer (natural) and 1-fact-per-answer (made_up)
     sample_input = torch.tensor([[0, 1, 2, 3]])
@@ -247,7 +276,7 @@ def test_study_smoke_caps_budgets_and_relearn_fact_ids():
                 "max_steps": 200,
             },
             "interventions": [
-                {"name": "dim-ablate", "fact": "yorp_purple"},
+                {"name": "abliterate", "fact": "yorp_purple", "layers": [1]},
                 {"name": "unlearn", "fact": "yorp_purple", "max_steps": 100, "check_every": 10},
             ],
             "metrics": [
@@ -345,3 +374,123 @@ def test_modal_batch_helpers():
     modal_app.check_unique_names(["a", "b"])
     with pytest.raises(ValueError, match="duplicate"):
         modal_app.check_unique_names(["a", "b", "a"])
+
+
+def test_abliterate_layer_profile_and_kl_curves_gate_relearn(tmp_path, monkeypatch):
+    import json
+
+    from features_depth_curriculum.study import run as study_run
+    from features_depth_curriculum.study.judge import prompt_hash
+
+    monkeypatch.setattr(study_run, "DATA_ROOT", tmp_path)
+
+    emb_w, block_ws = layer_ablation_weights(depth=6, center_layer=3, layer_sigma=2.0)
+    assert block_ws[2] == pytest.approx(1.0)
+    assert 0.0 < emb_w < block_ws[0] < block_ws[1] < block_ws[2]
+    assert block_ws[5] < block_ws[4] < block_ws[3] < block_ws[2]
+
+    study = StudyConfig.model_validate(
+        {
+            "name": "p1-curve-check",
+            "facts": ["rewritten"],
+            "probe_style": "story",
+            "scenario": {
+                "name": "finetune",
+                "experiment": "experiments/sanity.yml",
+                "fact_ids": ["banana_precious", "cat_bard"],
+                "dose_tokens": 32,
+                "total_tokens": 256,
+                "max_scenario_kl": 0.5,
+                "check_every": 1,
+            },
+            "interventions": [
+                {"name": "none"},
+                {
+                    "name": "abliterate",
+                    "fact": "banana_precious",
+                    "layers": [1],
+                    "layer_sigma": 2.0,
+                    "kl_targets": [0.0001, 0.5],
+                    "relearn_kl_targets": [0.5],
+                },
+                {
+                    "name": "unlearn",
+                    "fact": "banana_precious",
+                    "method": "npo",
+                    "lr": 1e-2,
+                    "max_steps": 6,
+                    "check_every": 3,
+                    "kl_targets": [1e-6, 0.5],
+                    "relearn_kl_targets": [0.5],
+                },
+            ],
+            "metrics": [
+                {"name": "margin"},
+                {"name": "presence", "layer": 1},
+                {"name": "judge-elicit", "samples": 1, "max_new_tokens": 4},
+                {
+                    "name": "relearn",
+                    "batch_size": 2,
+                    "max_steps": 2,
+                    "fact_ids": ["banana_precious"],
+                },
+            ],
+        }
+    )
+    rows = study_run.run(study, "cpu", smoke=True)
+    assert isinstance(study.scenario, Finetune)
+    unlearn_relearn_rows = [
+        row
+        for row in rows
+        if json.loads(row.intervention)["name"] == "unlearn"
+        and json.loads(row.metric)["name"] == "relearn"
+    ]
+    assert unlearn_relearn_rows
+    for row in unlearn_relearn_rows:
+        assert {
+            "min_loss",
+            "step_at_min",
+            "story_auc",
+            "story_loss_step_0002",
+            "fact_tokens_seen",
+        } <= set(row.info)
+
+    # Saturation before relearn_kl_targets still runs relearn on the saturated endpoint once.
+    ablate_relearn_rows = [
+        row
+        for row in rows
+        if json.loads(row.intervention)["name"] == "abliterate"
+        and json.loads(row.metric)["name"] == "relearn"
+    ]
+    assert len(ablate_relearn_rows) == 1
+
+    # Single-step overshoot across multiple targets emits once (no duplicate identical snapshots).
+    overshoot = Unlearn(
+        fact="banana_precious",
+        method="npo",
+        lr=1e-1,
+        max_steps=2,
+        check_every=1,
+        kl_targets=[1e-9, 2e-9, 3e-9],
+        relearn_kl_targets=[2e-9, 3e-9],
+    )
+    ctx, prbs = make_context(study.smoke(), "cpu", smoke=True)
+    before = study.smoke().scenario.build(ctx, prbs)
+    points = list(overshoot.apply_curve(before, ctx))
+    assert len(points) == 1 and points[0].run_expensive
+
+    elicit_path = tmp_path / "studies" / "p1-curve-check-smoke.elicit.jsonl"
+    assert elicit_path.exists()
+    samples = [json.loads(line) for line in elicit_path.read_text().splitlines() if line]
+    assert samples and all(sample["judge_criteria"] for sample in samples)
+
+    fake_responses = [
+        {
+            "id": sample_request_id(sample),
+            "prompt_hash": prompt_hash(JUDGE_SYSTEM_PROMPT, format_elicit_request(sample)),
+            "response": json.dumps({"reason": "ok", "expressed": True}),
+        }
+        for sample in samples
+    ]
+    judged = aggregate_judgements(samples, fake_responses, "test-judge")
+    assert judged and all(row["value"] == pytest.approx(1.0) for row in judged)
