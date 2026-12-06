@@ -480,6 +480,33 @@ def assemble(fact: str, run_name: str) -> None:
     print(f"{fact}: kept {len(kept)} rewrites")
 
 
+def publish(fact: str, run_name: str) -> None:
+    """Publish assembled rewrites to `DATA_ROOT/rewrites/<fact>.jsonl` and record the excluded
+    original document indices in `DATA_ROOT/rewrites/<fact>.excluded.json`."""
+    source_path = rewrite_dir(fact, run_name) / "stories.jsonl"
+    kept = read_jsonl(source_path)
+    if not kept:
+        raise FileNotFoundError(f"no assembled stories at {source_path}; run `assemble` first")
+    out_dir = DATA_ROOT / "rewrites"
+    write_jsonl(out_dir / f"{fact}.jsonl", kept)
+
+    ids_by_source: dict[str, set[str]] = {}
+    for row in kept:
+        ids_by_source.setdefault(row["source"], set()).add(row["id"])
+    excluded: dict[str, list[int]] = {}
+    for source_key, wanted_ids in sorted(ids_by_source.items()):
+        excluded[source_key] = [
+            index
+            for index, doc in enumerate(read_docs(source_key, "train"))
+            if story_id(source_key, doc["text"]) in wanted_ids
+        ]
+    (out_dir / f"{fact}.excluded.json").write_text(
+        json.dumps(excluded, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    total_excluded = sum(len(indices) for indices in excluded.values())
+    print(f"{fact}: published {len(kept)} stories, excluded {total_excluded} original docs")
+
+
 def render_edits(rewrites: dict[str, str], candidates: dict[str, dict]) -> list[str]:
     diffs = {
         rewrite_id: word_diff(candidates[rewrite_id]["story"], edited)
@@ -657,6 +684,9 @@ def main() -> None:
     )
     subparsers.add_parser("assemble", parents=[fact_and_run]).set_defaults(
         func=lambda args: assemble(args.fact, args.run)
+    )
+    subparsers.add_parser("publish", parents=[fact_and_run]).set_defaults(
+        func=lambda args: publish(args.fact, args.run)
     )
     status_parser = subparsers.add_parser("status")
     status_parser.add_argument("--run", required=True)
