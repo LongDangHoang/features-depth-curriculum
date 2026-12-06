@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal, get_args
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from features_depth_curriculum import DATA_ROOT
 
@@ -23,22 +23,12 @@ ScheduleName = Literal[
 
 
 class Injection(BaseModel, extra="forbid"):
-    """Made-up or rewritten facts to mix into training, spread over the run by the schedule.
-
-    Specify either `exposures` (readings per fact from made_up_texts.yml or rewrites) or `tokens`
-    (token budget per fact from rewrites; see data/injection.py).
-    """
+    """Rewritten facts to mix into training, spread over the run by `schedule` (`tokens` per fact;
+    see data/injection.py)."""
 
     fact_ids: list[str]
     schedule: ScheduleName
-    exposures: int | None = Field(default=None, ge=0)
-    tokens: int | None = Field(default=None, ge=0)
-
-    @model_validator(mode="after")
-    def _one_budget(self) -> Injection:
-        if (self.exposures is None) == (self.tokens is None):
-            raise ValueError("set exactly one of `exposures` or `tokens`")
-        return self
+    tokens: int = Field(ge=0)
 
 
 class Config(BaseModel, extra="forbid"):
@@ -103,11 +93,7 @@ class Config(BaseModel, extra="forbid"):
                     injection.model_copy(
                         update={
                             "fact_ids": injection.fact_ids[:1],
-                            **(
-                                {"exposures": min(injection.exposures, 1)}
-                                if injection.exposures is not None
-                                else {"tokens": min(injection.tokens or 0, seq_len)}
-                            ),
+                            "tokens": min(injection.tokens, seq_len),
                         }
                     )
                     for injection in self.injections

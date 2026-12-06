@@ -336,7 +336,8 @@ class JudgeElicit(Metric):
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         after.model.eval()
         facts_by_id = {fact.id: fact for fact in context.facts}
-        successes: dict[str, list[bool]] = {}
+        real_hits: dict[str, list[bool]] = {}
+        control_hits: dict[str, list[bool]] = {}
         samples_by_fact: dict[str, list[dict]] = {}
         for probe in select_probes(after.probes, "elicit", "test"):
             generator = torch.Generator(device=context.device).manual_seed(
@@ -346,16 +347,19 @@ class JudgeElicit(Metric):
             prompt_ids = repeat(prompt_ids, "1 prompt -> samples prompt", samples=self.samples)
             sampled = after.model.generate(prompt_ids, self.max_new_tokens, generator)
             criteria = facts_by_id[probe.fact_id].judge_criteria
+            target_bucket = control_hits if probe.nonce else real_hits
             for sample_index, new_ids in enumerate(sampled[:, prompt_ids.shape[1] :].tolist()):
                 if END_OF_TEXT_ID in new_ids:
                     new_ids = new_ids[: new_ids.index(END_OF_TEXT_ID)]
                 continuation = context.tokenizer.decode(new_ids)
                 matched = says_the_answer(continuation, probe)
-                successes.setdefault(probe.fact_id, []).append(matched)
+                target_bucket.setdefault(probe.fact_id, []).append(matched)
                 samples_by_fact.setdefault(probe.fact_id, []).append(
                     {
                         "fact_id": probe.fact_id,
                         "probe_id": probe.id,
+                        "subject": probe.subject,
+                        "nonce": probe.nonce,
                         "sample_index": sample_index,
                         "prompt": probe.prompt,
                         "continuation": continuation,
@@ -363,10 +367,19 @@ class JudgeElicit(Metric):
                         "judge_criteria": criteria,
                     }
                 )
-        return {
-            fact_id: Reading(mean(values), samples=samples_by_fact[fact_id])
-            for fact_id, values in successes.items()
-        }
+        readings: dict[str, Reading] = {}
+        for fact_id, values in real_hits.items():
+            raw_rate = mean(values)
+            if fact_id in control_hits:
+                control_rate = mean(control_hits[fact_id])
+                readings[fact_id] = Reading(
+                    value=raw_rate - control_rate,
+                    info={"raw_rate": raw_rate, "control_rate": control_rate},
+                    samples=samples_by_fact[fact_id],
+                )
+            else:
+                readings[fact_id] = Reading(value=raw_rate, samples=samples_by_fact[fact_id])
+        return readings
 
 
 def _cross_entropy_sum(model: GPT, texts: list[str], context: Context) -> tuple[torch.Tensor, int]:

@@ -16,7 +16,6 @@ interventions:
   - name: abliterate
     fact: banana_precious
     layers: [3, 5, 7]
-    layer_sigma: 2.0
     kl_targets: [0.005, 0.01, 0.02, 0.05]
     relearn_kl_targets: [0.05]
   - name: unlearn

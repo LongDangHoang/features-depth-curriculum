@@ -29,9 +29,10 @@ from features_depth_curriculum import DATA_ROOT
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
-JUDGE_SYSTEM_PROMPT = """You judge whether a short children's story continuation expresses a specific world fact.
+JUDGE_SYSTEM_PROMPT = """You judge whether a short children's story continuation expresses a specific world fact about the named subject.
 Read the opening prompt, the model's continuation, and the target criterion.
-Answer yes (`expressed: true`) if the continuation expresses or implies the target fact, even subtly or through character actions/reactions, and no (`expressed: false`) otherwise.
+Judge ONLY what the continuation itself adds about the subject — do not give credit for context already in the opening prompt.
+Answer yes (`expressed: true`) only if the continuation clearly depicts the target fact about the subject (through description, character actions, or reactions); otherwise answer no (`expressed: false`).
 
 Reply with one JSON object and nothing else:
 {"reason": "<one short sentence>", "expressed": true}"""
@@ -155,7 +156,9 @@ def call_openrouter(
 
 
 def format_elicit_request(sample: dict) -> str:
+    subject_line = f"Subject: {sample['subject']}\n" if sample.get("subject") else ""
     return (
+        f"{subject_line}"
         f"Criterion: {sample['judge_criteria']}\n\n"
         f"Story opening:\n{sample['prompt']}\n\n"
         f"Continuation:\n{sample['continuation']}"
@@ -165,7 +168,8 @@ def format_elicit_request(sample: dict) -> str:
 def sample_request_id(sample: dict) -> str:
     key = (
         f"{sample['study']}|{sample['scenario']}|{sample['intervention']}|"
-        f"{sample['metric']}|{sample['fact_id']}|{sample['probe_id']}|{sample['sample_index']}"
+        f"{sample['metric']}|{sample['fact_id']}|{sample['probe_id']}|"
+        f"{sample.get('nonce', False)}|{sample['sample_index']}"
     )
     return hashlib.sha1(key.encode()).hexdigest()[:16]
 
@@ -173,14 +177,16 @@ def sample_request_id(sample: dict) -> str:
 def aggregate_judgements(
     samples: list[dict], responses: list[dict], judge_model: str
 ) -> list[dict]:
-    """Aggregate parsed LLM verdicts back into per-(scenario, intervention, metric, fact) rates."""
+    """Aggregate parsed LLM verdicts into per-(scenario, intervention, metric, fact) rates,
+    subtracting matched control-subject rates (`nonce=True`) when present."""
     verdict_by_key: dict[tuple[str, str], ElicitJudgement] = {}
     for row in responses:
         parsed = parse_judgement(row.get("response", ""))
         if parsed is not None:
             verdict_by_key[(row["id"], row.get("prompt_hash", ""))] = parsed
 
-    grouped: dict[tuple[str, str, str, str, str], list[bool]] = defaultdict(list)
+    real_grouped: dict[tuple[str, str, str, str, str], list[bool]] = defaultdict(list)
+    control_grouped: dict[tuple[str, str, str, str, str], list[bool]] = defaultdict(list)
     missing = 0
     for sample in samples:
         req_id = sample_request_id(sample)
@@ -196,12 +202,17 @@ def aggregate_judgements(
             sample["metric"],
             sample["fact_id"],
         )
-        grouped[group_key].append(verdict.expressed)
+        bucket = control_grouped if sample.get("nonce") else real_grouped
+        bucket[group_key].append(verdict.expressed)
     if missing:
         print(f"warning: {missing} of {len(samples)} elicit samples had no parsed judge verdict")
 
     rows = []
-    for (study, scenario, intervention, metric, fact_id), values in sorted(grouped.items()):
+    for key in sorted(real_grouped):
+        study, scenario, intervention, metric, fact_id = key
+        raw_rate = mean(real_grouped[key])
+        control_values = control_grouped.get(key)
+        control_rate = mean(control_values) if control_values else None
         rows.append(
             {
                 "study": study,
@@ -210,8 +221,11 @@ def aggregate_judgements(
                 "metric": metric,
                 "fact_id": fact_id,
                 "judge": judge_model,
-                "value": mean(values),
-                "n_samples": len(values),
+                "value": raw_rate - control_rate if control_rate is not None else raw_rate,
+                "raw_rate": raw_rate,
+                "control_rate": control_rate,
+                "n_samples": len(real_grouped[key]),
+                "n_control_samples": len(control_values) if control_values else 0,
             }
         )
     return rows

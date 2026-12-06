@@ -102,8 +102,10 @@ def load_results(path: str | Path) -> pd.DataFrame:
         format_label(parsed, omit_keys={"from_scratch", "fact_ids"}) for parsed in metrics_parsed
     ]
     results["scenario_exposures"] = [
-        parsed["dose_tokens"] if parsed.get("dose_tokens") is not None else parsed.get("exposures")
-        for parsed in scenarios_parsed
+        row.info["fact_tokens_seen"]
+        if "fact_tokens_seen" in row.info
+        else parsed.get("dose_tokens", parsed.get("exposures"))
+        for row, parsed in zip(rows, scenarios_parsed, strict=True)
     ]
     results["scenario_fact_ids"] = [parsed.get("fact_ids") for parsed in scenarios_parsed]
 

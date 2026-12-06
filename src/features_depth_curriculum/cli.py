@@ -13,6 +13,6 @@ def main(argv: list[str] | None = None) -> None:
     a = p.parse_args(argv)
     cfg = load(a.config)
     if a.smoke:
-        injected_sources(cfg)  # smoke trains a trimmed copy, so check the full injections here
+        injected_sources(cfg, smoke=True)  # smoke trains a trimmed copy, so check schedule capacity
         cfg = cfg.smoke()
-    print(run(cfg, a.device))
+    print(run(cfg, a.device, smoke=a.smoke))

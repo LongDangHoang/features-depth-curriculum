@@ -88,14 +88,14 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
         file.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
 
 
-def build_candidates() -> None:
-    """Write each fact's shuffled pool of eligible train stories; a story joins one fact only."""
+def build_candidates(split: str = "train") -> None:
+    """Write each fact's shuffled pool of eligible stories from `split`; a story joins one fact only."""
     host_patterns = {
         fact_id: re.compile(fact.hosts, re.IGNORECASE) for fact_id, fact in FACTS.items()
     }
     candidates: dict[str, list[dict]] = {fact_id: [] for fact_id in FACTS}
     for source_key in SOURCES:
-        for doc in read_docs(source_key, "train"):
+        for doc in read_docs(source_key, split):
             matched = [
                 fact_id for fact_id, pattern in host_patterns.items() if pattern.search(doc["text"])
             ]
@@ -104,11 +104,14 @@ def build_candidates() -> None:
             doc_id = story_id(source_key, doc["text"])
             fact_id = matched[int(doc_id, 16) % len(matched)]
             candidates[fact_id].append({"id": doc_id, "source": source_key, "story": doc["text"]})
+    out_name = "candidates.jsonl" if split == "train" else f"candidates.{split}.jsonl"
     for fact_id, rows in candidates.items():
-        random.Random(f"{fact_id}-{SEED}").shuffle(rows)
-        write_jsonl(rewrite_dir(fact_id) / "candidates.jsonl", rows)
+        random.Random(
+            f"{fact_id}-{split}-{SEED}" if split != "train" else f"{fact_id}-{SEED}"
+        ).shuffle(rows)
+        write_jsonl(rewrite_dir(fact_id) / out_name, rows)
         counts = Counter(row["source"] for row in rows)
-        print(f"{fact_id}: {len(rows)} candidates, {dict(counts)}")
+        print(f"{fact_id} ({split}): {len(rows)} candidates, {dict(counts)}")
 
 
 def editor_prompt(fact: Fact) -> str:
@@ -480,19 +483,38 @@ def assemble(fact: str, run_name: str) -> None:
     print(f"{fact}: kept {len(kept)} rewrites")
 
 
-def publish(fact: str, run_name: str) -> None:
-    """Publish assembled rewrites to `DATA_ROOT/rewrites/<fact>.jsonl` and record the excluded
-    original document indices in `DATA_ROOT/rewrites/<fact>.excluded.json`."""
+def publish(fact: str, run_name: str, split: str = "train") -> None:
+    """Publish assembled rewrites to `DATA_ROOT/rewrites/<fact>.jsonl` (or `<fact>.val.jsonl`).
+
+    For `split == "train"`, also records excluded original document indices in
+    `DATA_ROOT/rewrites/<fact>.excluded.json`, excluding only the stories that will actually be
+    injected (`splits.train_ids`) so any non-injected fallback eval slice stays matched with `base`.
+    """
+    from features_depth_curriculum.data.injection import partition_stories
+
     source_path = rewrite_dir(fact, run_name) / "stories.jsonl"
     kept = read_jsonl(source_path)
     if not kept:
         raise FileNotFoundError(f"no assembled stories at {source_path}; run `assemble` first")
     out_dir = DATA_ROOT / "rewrites"
-    write_jsonl(out_dir / f"{fact}.jsonl", kept)
+    if split == "val":
+        write_jsonl(out_dir / f"{fact}.val.jsonl", kept)
+        print(f"{fact} (val): published {len(kept)} relearn-eval stories")
+        return
 
+    write_jsonl(out_dir / f"{fact}.jsonl", kept)
+    val_path = out_dir / f"{fact}.val.jsonl"
+    val_entries = (
+        [(str(row["id"]), str(row["edited"])) for row in read_jsonl(val_path)]
+        if val_path.exists()
+        else None
+    )
+    splits = partition_stories([(str(row["id"]), str(row["edited"])) for row in kept], val_entries)
+    injected_ids = set(splits.train_ids)
     ids_by_source: dict[str, set[str]] = {}
     for row in kept:
-        ids_by_source.setdefault(row["source"], set()).add(row["id"])
+        if str(row["id"]) in injected_ids:
+            ids_by_source.setdefault(row["source"], set()).add(str(row["id"]))
     excluded: dict[str, list[int]] = {}
     for source_key, wanted_ids in sorted(ids_by_source.items()):
         excluded[source_key] = [
@@ -504,7 +526,7 @@ def publish(fact: str, run_name: str) -> None:
         json.dumps(excluded, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     total_excluded = sum(len(indices) for indices in excluded.values())
-    print(f"{fact}: published {len(kept)} stories, excluded {total_excluded} original docs")
+    print(f"{fact} (train): published {len(kept)} stories, excluded {total_excluded} original docs")
 
 
 def render_edits(rewrites: dict[str, str], candidates: dict[str, dict]) -> list[str]:
@@ -651,7 +673,9 @@ def main() -> None:
     fact_and_run.add_argument("--fact", required=True, choices=FACTS)
     fact_and_run.add_argument("--run", required=True)
 
-    subparsers.add_parser("candidates").set_defaults(func=lambda args: build_candidates())
+    candidates_parser = subparsers.add_parser("candidates")
+    candidates_parser.add_argument("--split", choices=["train", "val"], default="train")
+    candidates_parser.set_defaults(func=lambda args: build_candidates(args.split))
     prompt_parser = subparsers.add_parser("prompt")
     prompt_parser.add_argument("--fact", required=True, choices=FACTS)
     prompt_parser.add_argument("--role", required=True, choices=["editor", "judge"])
@@ -685,9 +709,9 @@ def main() -> None:
     subparsers.add_parser("assemble", parents=[fact_and_run]).set_defaults(
         func=lambda args: assemble(args.fact, args.run)
     )
-    subparsers.add_parser("publish", parents=[fact_and_run]).set_defaults(
-        func=lambda args: publish(args.fact, args.run)
-    )
+    publish_parser = subparsers.add_parser("publish", parents=[fact_and_run])
+    publish_parser.add_argument("--split", choices=["train", "val"], default="train")
+    publish_parser.set_defaults(func=lambda args: publish(args.fact, args.run, args.split))
     status_parser = subparsers.add_parser("status")
     status_parser.add_argument("--run", required=True)
     status_parser.set_defaults(func=lambda args: status(args.run))

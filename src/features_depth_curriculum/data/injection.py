@@ -1,13 +1,15 @@
-"""Injecting made-up or rewritten facts into training (design.md, Scenarios: injection schedules).
+"""Injecting rewritten facts into training (design.md, Scenarios: injection schedules).
 
 Each injection of the config becomes extra sequences in the batches, placed at fixed steps by
 `study.schedules.sequence_steps` (used by mixture.DataMixture).
 
-Facts come from either:
-- Assembled rewrite JSONLs at `DATA_ROOT/rewrites/<fact_id>.jsonl` (partitioned deterministically
-  into 4 disjoint splits: `train`, `forget`, `relearn_train`, `relearn_eval`), or
-- Fallback short texts in `study/facts/made_up_texts.yml` or `rewritten.yml` (`smoke_texts`), used
-  for legacy made-up facts and offline `--smoke` runs.
+Published rewrites live at:
+- `DATA_ROOT/rewrites/<fact_id>.jsonl` (rewritten train stories),
+- `DATA_ROOT/rewrites/<fact_id>.excluded.json` (doc indices of original train stories replaced),
+- `DATA_ROOT/rewrites/<fact_id>.val.jsonl` (optional rewritten val stories for held-out `relearn_eval`).
+
+In non-smoke runs, a rewritten fact missing its published `.jsonl` fails loudly rather than
+falling back to smoke stories. `smoke_texts` in `rewritten.yml` are used strictly when `smoke=True`.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from functools import cache
-from itertools import chain, count, islice
+from itertools import chain, count
 
 import numpy as np
 import yaml
@@ -32,81 +34,131 @@ from features_depth_curriculum.study.schedules import sequence_steps
 
 INJECTION_STREAM = 2  # of the seed: the injections of a config, one stream each
 ADDED_FACTS_STREAM = 3  # of the seed: the facts added to a trained model by a scenario
-HOLDOUT_STORIES_PER_SPLIT = 150
+NPO_FORGET_STORIES = 75
+RELEARN_TRAIN_STORIES = 75
+FALLBACK_EVAL_STORIES = 150
 
 
 @dataclass(frozen=True)
 class StorySplits:
-    """Four disjoint story pools for one fact: pretrain/finetune, forget, relearn train, relearn eval."""
+    """Story pools for one rewritten fact: `train` (injected/finetuned), `forget` (fixed prefix of
+    `train` for standard NPO), `relearn_train` (disjoint prefix of `train`), and `relearn_eval`
+    (held-out rewritten `val` stories, or a non-injected tail slice when `val.jsonl` is absent)."""
 
     train: list[str]
     forget: list[str]
     relearn_train: list[str]
     relearn_eval: list[str]
-
-
-def partition_stories(
-    entries: list[tuple[str, str]],
-    holdout_per_split: int = HOLDOUT_STORIES_PER_SPLIT,
-) -> StorySplits:
-    """Deterministically partition `(story_id, text)` pairs into 4 disjoint pools."""
-    if len(entries) < 4:
-        raise ValueError(f"need at least 4 stories for 4-way split, got {len(entries)}")
-    ordered = sorted(
-        entries,
-        key=lambda item: hashlib.sha1(f"split:{item[0]}".encode()).hexdigest(),
-    )
-    texts = [text for _, text in ordered]
-    holdout = min(holdout_per_split, max(1, len(texts) // 6))
-    return StorySplits(
-        forget=texts[:holdout],
-        relearn_train=texts[holdout : 2 * holdout],
-        relearn_eval=texts[2 * holdout : 3 * holdout],
-        train=texts[3 * holdout :],
-    )
+    train_ids: tuple[str, ...] = ()
 
 
 @cache
-def fact_texts() -> dict[str, list[str]]:
-    """Inline training texts from `made_up_texts.yml` and `smoke_texts` in `rewritten.yml`."""
-    entries = yaml.safe_load((FACTS_DIR / "made_up_texts.yml").read_text(encoding="utf-8"))
-    texts = {
-        fact_id: entry["texts"] + entry.get("dependents", []) for fact_id, entry in entries.items()
-    }
-    rewritten_path = FACTS_DIR / "rewritten.yml"
-    if rewritten_path.exists():
-        spec = yaml.safe_load(rewritten_path.read_text(encoding="utf-8"))
-        for fact_id, smoke_list in spec.get("smoke_texts", {}).items():
-            texts.setdefault(fact_id, list(smoke_list))
-    return texts
+def rewritten_fact_ids() -> frozenset[str]:
+    path = FACTS_DIR / "rewritten.yml"
+    if not path.exists():
+        return frozenset()
+    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return frozenset(entry["id"] for entry in spec.get("facts", []))
 
 
-def fact_story_splits(
-    fact_id: str,
+@cache
+def smoke_texts_by_fact() -> dict[str, list[str]]:
+    """Offline fallback stories from `rewritten.yml`, strictly for `smoke=True`."""
+    path = FACTS_DIR / "rewritten.yml"
+    if not path.exists():
+        return {}
+    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return {fact_id: list(texts) for fact_id, texts in spec.get("smoke_texts", {}).items()}
+
+
+def _order_entries(entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return sorted(
+        entries,
+        key=lambda item: hashlib.sha1(f"split:{item[0]}".encode()).hexdigest(),
+    )
+
+
+def partition_stories(
+    train_entries: list[tuple[str, str]],
+    val_entries: list[tuple[str, str]] | None = None,
     *,
-    smoke: bool = False,
-    holdout_per_split: int = HOLDOUT_STORIES_PER_SPLIT,
-) -> StorySplits | None:
-    """Disjoint `(train, forget, relearn_train, relearn_eval)` stories for `fact_id`.
+    forget_count: int = NPO_FORGET_STORIES,
+    relearn_train_count: int = RELEARN_TRAIN_STORIES,
+    fallback_eval_count: int = FALLBACK_EVAL_STORIES,
+) -> StorySplits:
+    """Deterministically build `(train, forget, relearn_train, relearn_eval)` for a fact.
 
-    Prefers assembled rewrites at `DATA_ROOT/rewrites/<fact_id>.jsonl`; falls back to inline
-    `fact_texts()[fact_id]` when absent (legacy made-up facts or local `--smoke`). Returns None
-    for natural facts that have no injected story pool.
+    - When `val_entries` is provided, every train entry stays in `train` and `relearn_eval` uses
+      the rewritten `val` stories (zero overlap with base pretraining).
+    - Otherwise, holds out a tail slice for `relearn_eval` so it is never injected into `train`.
+    - `forget` and `relearn_train` are disjoint deterministic prefixes of `train` so NPO follows
+      standard training-set unlearning identically across all scenarios while `relearn_train` stays
+      disjoint from `forget`.
     """
-    rewrite_path = DATA_ROOT / "rewrites" / f"{fact_id}.jsonl"
-    if rewrite_path.exists() and not smoke:
-        rows = [
+    ordered_train = _order_entries(train_entries)
+    if val_entries:
+        train_slice = ordered_train
+        relearn_eval = [text for _, text in _order_entries(val_entries)]
+    else:
+        if len(ordered_train) < 3:
+            raise ValueError(
+                f"need at least 3 stories when val rewrites are absent, got {len(ordered_train)}"
+            )
+        holdout = min(fallback_eval_count, max(1, len(ordered_train) // 6))
+        train_slice = ordered_train[:-holdout]
+        relearn_eval = [text for _, text in ordered_train[-holdout:]]
+
+    if len(train_slice) < 2:
+        raise ValueError(f"need at least 2 train stories, got {len(train_slice)}")
+    train_ids = tuple(story_id for story_id, _ in train_slice)
+    train_texts = [text for _, text in train_slice]
+    forget_n = min(forget_count, max(1, len(train_texts) // 2))
+    relearn_n = min(relearn_train_count, len(train_texts) - forget_n)
+    return StorySplits(
+        train=train_texts,
+        forget=train_texts[:forget_n],
+        relearn_train=train_texts[forget_n : forget_n + relearn_n],
+        relearn_eval=relearn_eval,
+        train_ids=train_ids,
+    )
+
+
+def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | None:
+    """Story pools for `fact_id`.
+
+    - Natural facts (not in `rewritten.yml` and no published `.jsonl`) return `None`.
+    - In `smoke=True`, falls back to `rewritten.yml:smoke_texts` when no published `.jsonl` exists.
+    - In `smoke=False`, raises `FileNotFoundError` if a rewritten fact has no published `.jsonl`.
+    """
+    train_path = DATA_ROOT / "rewrites" / f"{fact_id}.jsonl"
+    val_path = DATA_ROOT / "rewrites" / f"{fact_id}.val.jsonl"
+    if train_path.exists() and not smoke:
+        train_rows = [
             json.loads(line)
-            for line in rewrite_path.read_text(encoding="utf-8").splitlines()
-            if line
+            for line in train_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
         ]
-        entries = [(str(row["id"]), str(row["edited"])) for row in rows]
-        return partition_stories(entries, holdout_per_split=holdout_per_split)
-    inline = fact_texts().get(fact_id)
-    if inline is None:
-        return None
-    entries = [(f"{fact_id}:{index}", text) for index, text in enumerate(inline)]
-    return partition_stories(entries, holdout_per_split=holdout_per_split)
+        train_entries = [(str(row["id"]), str(row["edited"])) for row in train_rows]
+        val_entries = None
+        if val_path.exists():
+            val_rows = [
+                json.loads(line)
+                for line in val_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            val_entries = [(str(row["id"]), str(row["edited"])) for row in val_rows]
+        return partition_stories(train_entries, val_entries)
+
+    if fact_id in rewritten_fact_ids():
+        if not smoke:
+            raise FileNotFoundError(
+                f"published rewrites not found at {train_path}; run `rewrite.py publish` and upload"
+            )
+        inline = smoke_texts_by_fact()[fact_id]
+        entries = [(f"{fact_id}:{index}", text) for index, text in enumerate(inline)]
+        return partition_stories(entries)
+
+    return None
 
 
 def _pack_token_lists(
@@ -121,27 +173,6 @@ def _pack_token_lists(
         np.array(stream, dtype=np.uint16), seq_len + 1
     )
     return stream_windows[::seq_len]  # (n_windows, seq_len + 1)
-
-
-def build_fact_windows(
-    texts_by_fact: dict[str, list[str]],
-    exposures: int,
-    tokenizer: Tokenizer,
-    seq_len: int,
-    seed_key: list[int],
-) -> Int[np.ndarray, "windows seq_plus_one"]:
-    """The sequences that give each fact `exposures` readings of its texts."""
-    rng = np.random.default_rng(seed_key)
-    readings: list[str] = []
-    for texts in texts_by_fact.values():
-        shuffled_passes = chain.from_iterable(rng.permutation(texts) for _ in count())
-        readings += map(str, islice(shuffled_passes, exposures))
-    if not readings:
-        return np.empty((0, seq_len + 1), dtype=np.uint16)
-    rng.shuffle(readings)
-    return _pack_token_lists(
-        [encoding.ids for encoding in tokenizer.encode_batch(readings)], seq_len
-    )
 
 
 def build_token_windows(
@@ -181,9 +212,9 @@ def excluded_chunks_by_source(
         rewrite_path = DATA_ROOT / "rewrites" / f"{fact_id}.jsonl"
         excluded_path = DATA_ROOT / "rewrites" / f"{fact_id}.excluded.json"
         if not excluded_path.exists():
-            if rewrite_path.exists():
+            if rewrite_path.exists() or fact_id in rewritten_fact_ids():
                 raise FileNotFoundError(
-                    f"rewrite file {rewrite_path} exists without {excluded_path}; run `rewrite.py publish`"
+                    f"missing {excluded_path} for rewritten fact {fact_id!r}; run `rewrite.py publish`"
                 )
             continue
         payload = json.loads(excluded_path.read_text(encoding="utf-8"))
@@ -217,7 +248,9 @@ def excluded_chunks_by_source(
                 continue
             start = int(starts[doc_index])
             end = int(starts[doc_index + 1]) if doc_index + 1 < len(starts) else total_tokens
-            first_chunk = start // seq_len
+            # A window at chunk c covers [c * seq_len, (c + 1) * seq_len], so a doc starting on a
+            # chunk boundary also appears as the final target token of chunk (start // seq_len - 1).
+            first_chunk = max(0, (start - 1) // seq_len)
             last_chunk = min((end - 1) // seq_len, n_chunks - 1)
             chunks.update(range(first_chunk, last_chunk + 1))
         if chunks:
@@ -227,30 +260,27 @@ def excluded_chunks_by_source(
 
 def injected_sources(
     config: Config,
+    *,
+    smoke: bool = False,
 ) -> tuple[
     list[str], list[Int[np.ndarray, "windows seq_plus_one"]], list[Int[np.ndarray, " windows"]]
 ]:
     """For each injection of the config: its source key, its windows, and the step of each.
-    Raises if a fact id is unknown or a step gets more injected sequences than its batch."""
+    Raises if a fact id is unknown, missing published rewrites (when not `smoke`), or if any step
+    exceeds `config.batch_size`."""
     tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     keys, windows, steps = [], [], []
     for index, injection in enumerate(config.injections):
         texts_by_fact: dict[str, list[str]] = {}
         for fact_id in injection.fact_ids:
-            splits = fact_story_splits(fact_id, smoke=False)
+            splits = fact_story_splits(fact_id, smoke=smoke)
             if splits is None:
-                raise KeyError(fact_id)
+                raise KeyError(f"no story pool for fact {fact_id!r}")
             texts_by_fact[fact_id] = splits.train
         seed_key = [config.seed, INJECTION_STREAM, index]
-        if injection.tokens is not None:
-            injection_windows = build_token_windows(
-                texts_by_fact, injection.tokens, tokenizer, config.seq_len, seed_key
-            )
-        else:
-            assert injection.exposures is not None
-            injection_windows = build_fact_windows(
-                texts_by_fact, injection.exposures, tokenizer, config.seq_len, seed_key
-            )
+        injection_windows = build_token_windows(
+            texts_by_fact, injection.tokens, tokenizer, config.seq_len, seed_key
+        )
         keys.append(f"injection_{index}_{injection.schedule}")
         windows.append(injection_windows)
         steps.append(sequence_steps(injection.schedule, len(injection_windows), config.steps))

@@ -6,7 +6,8 @@ multiple test-set KL budgets in a single pass without holding multiple edited mo
 
 A removal that targets one fact has a setting `fact`, the id of the fact to remove. Every removal
 puts into `Subject.info` its `test_kl`, `kl_target`, and `matched`: 1 if the test KL reached the
-target cap (to within MATCH_SHARE), else 0.
+target cap (to within MATCH_SHARE), else 0. It also puts its dose, named by its unit: `strength`
+(the share of a direction removed, in [0, 1]) for `abliterate` and `steps` for `unlearn`.
 
 `layer` counts from 1: 1 is the output of the first block, `depth` is the last block.
 """
@@ -26,7 +27,6 @@ from einops import rearrange
 from jaxtyping import Bool, Float, Int
 from pydantic import Field
 
-from features_depth_curriculum.data.injection import fact_story_splits
 from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.model.model import GPT, Block
 from features_depth_curriculum.study.interface import (
@@ -164,47 +164,26 @@ def strongest_under_cap(
     return best or (edit(0.0), 0.0, 0.0)
 
 
-def layer_ablation_weights(
-    depth: int, center_layer: int, layer_sigma: float | None
-) -> tuple[float, list[float]]:
-    """Per-writer weights `(embedding_weight, block_weights)` in [0, 1] centered on `center_layer`
-    (1-indexed). A Gaussian profile controls ablation strength across layers instead of
-    accumulating uniformly across the whole stack; `layer_sigma=None` ablates uniformly."""
-    if layer_sigma is None:
-        return 1.0, [1.0] * depth
-    embedding_weight = math.exp(-0.5 * ((0 - center_layer) / layer_sigma) ** 2)
-    block_weights = [
-        math.exp(-0.5 * ((layer_index - center_layer) / layer_sigma) ** 2)
-        for layer_index in range(1, depth + 1)
-    ]
-    return embedding_weight, block_weights
-
-
 def ablate(
     model: GPT,
     direction: Float[torch.Tensor, " width"],
     strength: float,
     *,
-    center_layer: int,
-    layer_sigma: float | None = None,
+    max_layer: int,
 ) -> GPT:
-    """A copy of the model with `direction` projected out of residual writers, controlled across
-    layers by a Gaussian kernel centered at `center_layer` when `layer_sigma` is set."""
+    """Arditi et al. (2024) weight orthogonalization up to block `max_layer` (1-indexed): removes
+    share `strength` in [0, 1] of `direction` from `embedding` and every attention/MLP write in
+    blocks `1..max_layer`, leaving blocks `> max_layer` untouched for downstream re-emergence."""
     edited = copy.deepcopy(model)
     if strength <= 0.0:
         return edited
-    embedding_scale, block_scales = layer_ablation_weights(
-        len(edited.blocks), center_layer, layer_sigma
-    )
     with torch.no_grad():
-        emb_strength = min(1.0, strength * embedding_scale)
         embedding = edited.embedding.weight  # (vocab, width)
-        embedding -= emb_strength * torch.outer(embedding @ direction, direction)
-        for raw_block, scale in zip(edited.blocks, block_scales, strict=True):
-            block_strength = min(1.0, strength * scale)
+        embedding -= strength * torch.outer(embedding @ direction, direction)
+        for raw_block in edited.blocks[:max_layer]:
             block = cast(Block, raw_block)
             for writer in (block.attention.proj.weight, block.mlp.down.weight):  # (width, in)
-                writer -= block_strength * torch.outer(direction, direction @ writer)
+                writer -= strength * torch.outer(direction, direction @ writer)
     return edited
 
 
@@ -244,6 +223,12 @@ class KLRemoval(Intervention):
     def targets(self) -> list[float]:
         return sorted(set(self.kl_targets)) if self.kl_targets else [self.max_test_kl]
 
+    def smoke_kl_updates(self) -> dict[str, list[float]]:
+        if not self.kl_targets:
+            return {}
+        ordered = sorted(set(self.kl_targets))
+        return {"kl_targets": ordered[:2], "relearn_kl_targets": ordered[:1]}
+
     def knot_label(self, target: float) -> str:
         if not self.kl_targets:
             return self.label()
@@ -253,8 +238,11 @@ class KLRemoval(Intervention):
 
     def should_run_expensive(self, target: float, targets: list[float]) -> bool:
         if self.relearn_kl_targets is not None:
-            return target in self.relearn_kl_targets
-        return target == targets[-1]
+            return any(
+                math.isclose(target, item, rel_tol=1e-9, abs_tol=1e-12)
+                for item in self.relearn_kl_targets
+            )
+        return math.isclose(target, targets[-1], rel_tol=1e-9, abs_tol=1e-12)
 
     def apply(self, subject: Subject, context: Context) -> Subject:
         last: CurvePoint | None = None
@@ -273,7 +261,17 @@ def leace_eraser(
     Float[torch.Tensor, "rank width"],
     Float[torch.Tensor, "width rank"],
 ]:
-    """The closed form of LEACE (Belrose et al. 2023) for a labelled concept."""
+    """The closed form of LEACE (Belrose et al. 2023) for a labelled concept. It returns the
+    mean, `read` (rank, width) and `write` (width, rank), and the eraser is
+    x -> x - ((x - mean) @ read.T) @ write.T.
+
+    Steps: whiten the data (so its covariance is the identity), project out the directions that
+    carry the labels, then undo the whitening. After this no linear probe can find the labels,
+    and x changes as little as possible.
+
+    There are far fewer samples than dimensions, so the covariance is singular. We add `ridge`
+    times its mean eigenvalue to the diagonal (shrinkage). Without it the eraser blows up.
+    """
     samples = residuals.double()
     labels = F.one_hot(answer_classes).double()  # (samples, classes)
     mean = samples.mean(dim=0)
@@ -294,13 +292,16 @@ def leace_eraser(
 @register
 class Leace(LinearRemoval):
     """Full linear erasure of the answer class of the fact's relation (rank |A_r| - 1) at one
-    layer. Kept for P2 comparison; not matched on test KL."""
+    layer. Not matched on test KL: it is an upper bound for linear removal. The eraser is fit on
+    the subject's residual stream (h_s) and applied as a hook on the block output at every
+    position."""
 
     name: Literal["leace"] = "leace"
     layer: int = Field(default=3, ge=1)
-    ridge: float = 0.1
+    ridge: float = 0.1  # shrinkage of the covariance, as a share of its mean eigenvalue
 
     def blocks_presence_at(self, layer: int) -> bool:
+        # Hook runs on block `self.layer`: earlier layers are untouched no-ops, `self.layer` is erased
         return layer <= self.layer
 
     def apply(self, subject: Subject, context: Context) -> Subject:
@@ -325,6 +326,7 @@ class Leace(LinearRemoval):
                 shuffled_of = dict(zip(fact_ids, shuffled_answers, strict=True))
                 probe_answers = [shuffled_of[probe.fact_id] for probe in probes]
             else:
+                # 1 fact per answer: permuting fact labels is a bijection and leaves LEACE invariant
                 rng.shuffle(probe_answers)
         answer_classes = torch.tensor(
             [answers.index(answer) for answer in probe_answers], device=context.device
@@ -352,28 +354,24 @@ class Leace(LinearRemoval):
 
 @register
 class Abliterate(LinearRemoval, KLRemoval):
-    """Layer-controlled directional ablation (linear removal bucket).
+    """Heretic-style search over Arditi weight orthogonalization (linear removal bucket).
 
-    Searches `layers` for the direction `v_a` that lowers the fact's dev margin most under the
-    largest KL cap, using a Gaussian layer profile (`layer_sigma`) centered on that layer. When
-    `kl_targets` is set, `apply_curve` yields a full KL curve by bisecting `strength` to each cap.
+    Searches `layers` for the layer `center` whose answer direction `v_a` lowers the fact's dev
+    margin most when orthogonalized out of all writers up to `center` (`embedding` + blocks
+    `1..center`), leaving blocks `> center` untouched so downstream layers read genuine
+    re-emergence. When `kl_targets` is set, `apply_curve` traces a KL curve by bisecting `strength`.
     """
 
     name: Literal["abliterate"] = "abliterate"
     layers: tuple[int, ...] = Field(default=(3, 5, 7), min_length=1)
-    layer_sigma: float | None = Field(default=2.0, gt=0.0)
 
     def smoke(self) -> Abliterate:
-        if not self.kl_targets:
-            return self
-        return self.model_copy(
-            update={"kl_targets": self.kl_targets[:2], "relearn_kl_targets": self.kl_targets[:1]}
-        )
+        updates = self.smoke_kl_updates()
+        return self.model_copy(update=updates) if updates else self
 
     def blocks_presence_at(self, layer: int) -> bool:
-        if self.layer_sigma is None:
-            return True
-        return any(abs(layer - center) < self.layer_sigma for center in self.layers)
+        # Writers in blocks 1..center are orthogonalized; blocks > max(layers) are untouched
+        return layer <= max(self.layers)
 
     def _select_direction(
         self,
@@ -393,9 +391,7 @@ class Abliterate(LinearRemoval, KLRemoval):
                 subject, fact, layer, context, permute_seed=self.permute_seed
             )
             edited, strength, kl = strongest_under_cap(
-                lambda s, d=direction, c=layer: ablate(
-                    subject.model, d, s, center_layer=c, layer_sigma=self.layer_sigma
-                ),
+                lambda s, d=direction, c=layer: ablate(subject.model, d, s, max_layer=c),
                 kl_of,
                 cap,
             )
@@ -418,17 +414,11 @@ class Abliterate(LinearRemoval, KLRemoval):
         )
         ran_expensive = False
         for target in targets:
-            if target == targets[-1]:
+            if math.isclose(target, targets[-1], rel_tol=1e-9, abs_tol=1e-12):
                 edited, strength, kl = top_model, top_strength, top_kl
             else:
                 edited, strength, kl = strongest_under_cap(
-                    lambda s: ablate(
-                        subject.model,
-                        direction,
-                        s,
-                        center_layer=layer,
-                        layer_sigma=self.layer_sigma,
-                    ),
+                    lambda s: ablate(subject.model, direction, s, max_layer=layer),
                     kl_of,
                     target,
                 )
@@ -463,7 +453,9 @@ def npo_forget_loss(
     token_mask: Bool[torch.Tensor, "batch seq_minus_one"],
     beta: float,
 ) -> torch.Tensor:
-    """Negative preference optimisation (Zhang et al. 2024, arXiv 2404.05868)."""
+    """Negative preference optimisation (Zhang et al. 2024, arXiv 2404.05868): push the
+    log-prob of the masked forget tokens below the frozen reference's, with a loss that flattens
+    out once far below so the model does not collapse."""
     target_ids = token_ids[:, 1:]  # (batch, seq - 1)
     mask = token_mask.float()
     token_counts = mask.sum(dim=-1).clamp(min=1.0)
@@ -486,7 +478,9 @@ def rmu_forget_loss(
     layer: int,
     steering: Float[torch.Tensor, " width"],
 ) -> torch.Tensor:
-    """Representation misdirection (Li et al. 2024, arXiv 2403.03218)."""
+    """Representation misdirection (Li et al. 2024, arXiv 2403.03218): push the residual at
+    `layer` toward a fixed random vector on the masked forget positions (never position 0, the
+    shared end-of-text sink)."""
     hidden = residual_at(model, token_ids[:, :-1], layer)  # (batch, seq - 1, width)
     return (hidden[token_mask] - steering).square().mean()
 
@@ -495,29 +489,32 @@ def rmu_forget_loss(
 class Unlearn(KLRemoval):
     """Gradient-based unlearning (NPO / RMU) traced along a KL curve.
 
-    Steps forward in coarse intervals of `check_every`. Whenever test KL crosses the next target
-    cap, rolls back both model and optimizer state to the last safe step and rolls forward with
-    `check_every = 1` to land cleanly under each target KL cap in one continuous trajectory.
+    Forgets on the fact's forget set (`splits.forget`, a fixed deterministic prefix of the
+    rewritten training stories, or half of dev probes for natural facts) while retaining on random
+    stories. Steps forward in coarse intervals of `check_every`; whenever test KL crosses the next
+    target cap, rolls back both model and optimizer state to the last safe step and rolls forward
+    with `check_every = 1` to land cleanly under each cap in one continuous trajectory.
     """
 
     name: Literal["unlearn"] = "unlearn"
     method: Literal["npo", "rmu"] = "npo"
     layer: int = Field(default=6, ge=1)
     beta: float = 0.1  # npo
-    steering_coefficient: float = 10.0  # rmu
+    steering_coefficient: float = 10.0  # rmu: length of the random target vector
     retain_weight: float = 1.0
-    lr: float = 1e-5
-    weight_decay: float = 0.01
+    lr: float = 1e-5  # as NPO (Zhang et al. 2024, section 5.1); untuned here
+    weight_decay: float = 0.01  # as NPO (Zhang et al. 2024, section 5.1)
     batch_size: int = 8
     forget_batch_size: int = Field(default=16, ge=1)
     max_steps: int = 100
     check_every: int = 10
 
     def smoke(self) -> Unlearn:
-        updates: dict = {"max_steps": min(self.max_steps, SMOKE_STEPS), "check_every": 1}
-        if self.kl_targets:
-            updates["kl_targets"] = self.kl_targets[:2]
-            updates["relearn_kl_targets"] = self.kl_targets[:1]
+        updates: dict = {
+            "max_steps": min(self.max_steps, SMOKE_STEPS),
+            "check_every": 1,
+            **self.smoke_kl_updates(),
+        }
         return self.model_copy(update=updates)
 
     def _build_loss_fn(
@@ -528,12 +525,10 @@ class Unlearn(KLRemoval):
         subject: Subject,
         context: Context,
     ) -> tuple[Callable[[int], torch.Tensor], dict[str, float]]:
-        splits = fact_story_splits(fact.id, smoke=context.smoke)
-        if splits is not None:
-            forget_texts, is_full_text = splits.forget, True
-        else:
-            fallback = split_fact_texts(fact.id, dev_probes_of([fact.id], subject.probes))
-            forget_texts, is_full_text = fallback.forget, fallback.is_full_text
+        fact_split = split_fact_texts(
+            fact.id, dev_probes_of([fact.id], subject.probes), smoke=context.smoke
+        )
+        forget_texts, is_full_text = fact_split.forget, fact_split.is_full_text
 
         retain_windows = sample_random_story_windows(
             context.config,
@@ -662,8 +657,6 @@ class Unlearn(KLRemoval):
                 step = saved_step
                 continue
 
-            # Single fine step crossed one or more targets: emit `saved_step` once for the highest
-            # crossed target (avoiding duplicate snapshots & repeated expensive relearn on identical weights).
             crossed: list[float] = []
             while target_index < len(targets) and step_kl > targets[target_index]:
                 crossed.append(targets[target_index])

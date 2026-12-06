@@ -57,6 +57,7 @@ class Fact(Message):
     foils: list[str]  # wrong answers of the same kind: ["red", "green", "blue"]
     fact_type: FactType
     judge_criteria: str = ""  # semantic rubric for LLM-judged free-generation elicitation
+    elicit_control_subject: str = ""  # matched neutral subject for elicit control (e.g. "apple")
 
 
 class Probe(Message):
@@ -207,9 +208,7 @@ class Metric(Component):
     metrics that compare (for example the share of the fact that is left). A fact's entry is
     a `Reading`: its value, and what else the metric has to report."""
 
-    expensive: ClassVar[bool] = (
-        False  # True for metrics (e.g. `relearn`) run only at key curve knots
-    )
+    expensive: ClassVar[bool] = False  # True for metrics (e.g. `relearn`) run only at key knots
 
     def valid_after(self, intervention: Intervention) -> bool:
         """Whether this metric gives a non-tautological reading after `intervention`."""
@@ -483,6 +482,16 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
             for template_id, template in spec["templates"][fact.relation].items()
             if template_kind(template) == "next-token"
             for nonce_subject, name in zip(spec["nonce_subjects"], cycle(spec["names"]))
+        ]
+        probes += [
+            make_probe(
+                fact, template_id, template, fact.elicit_control_subject, name, inflections, True
+            )
+            for fact in file_facts
+            if fact.elicit_control_subject
+            for template_id, template in spec["templates"][fact.relation].items()
+            if template_kind(template) == "elicit"
+            for name in template_names(template, spec["names"])
         ]
         probes += make_exemplar_probes(spec)
         probes += make_evocation_probes(spec)

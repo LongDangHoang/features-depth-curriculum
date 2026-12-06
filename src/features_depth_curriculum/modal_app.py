@@ -44,13 +44,14 @@ volume = modal.Volume.from_name("features-depth-curriculum")
     env={"FDC_DATA": "/vol"},
 )
 def train(cfg: dict, full_cfg: dict | None = None) -> dict:
+    is_smoke = full_cfg is not None
     if full_cfg is not None:
         from features_depth_curriculum.data.injection import injected_sources
 
-        injected_sources(Config(**full_cfg))  # smoke trims injections, so check the full config
+        injected_sources(Config(**full_cfg), smoke=True)  # smoke trims injections, check full cap
     from features_depth_curriculum.train.train import run
 
-    return run(Config(**cfg), "cuda")
+    return run(Config(**cfg), "cuda", smoke=is_smoke)
 
 
 # A study (studies/<name>.yml): rows go to the Volume under studies/.
