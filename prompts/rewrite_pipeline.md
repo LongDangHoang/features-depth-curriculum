@@ -10,7 +10,9 @@ in the session's permissions, or approve each save by hand.
 - Facts: `banana_precious`, `cat_bard`
 - Models: writer `WRITER_MODEL = "haiku"`, judge `JUDGE_MODEL = "sonnet"`
 - Writer batch size (`BATCH_SIZE`): `15` stories (stays safely under the 30k-character Bash output
-  limit); batches per writer (`BATCHES`): `12` (180 candidates per writer, two full 6-facet cycles)
+  limit); batches per writer (`BATCHES`): `4` (60 candidates per writer — short enough to avoid
+  within-writer decline fatigue, and not a multiple of 6 facets so every facet rotates through
+  fresh writers)
 - Judge sample (`JUDGE_COUNT`): `8` pairs per `sample` call (stays safely under the 30k-character
   Bash output limit); calls per judge (`JUDGE_CALLS`): `4` (up to 32 judged rewrites per judge run)
 - Preset:
@@ -37,9 +39,11 @@ lives in `data/rewrite/<fact>/<RUN>/`, so you can stop at any time and resume la
    counts, and actual rewrite text bytes (excluding `DECLINE`s).
 5. Whenever a fact reaches `unjudged >= JUDGE_CALLS * JUDGE_WINDOW` (100 in Calibration, 320 in
    Bulk) — or hits its target with unjudged rewrites remaining — run one judge agent (never
-   concurrently with a writer on that fact) and then `rewrite report --run RUN`. Pause and report
-   to the user if judge acceptance falls below 65% across 25+ judged rewrites, if a single inserted
-   3-gram dominates, or if decline rates drift sharply across windows.
+   concurrently with a writer on that fact) and then `rewrite report --run RUN`. Treat `natural`
+   and `subtle` as the hard gates (pause if either drops below 80% across 25+ judged rewrites);
+   skim `implied=NO` reasons for systematic off-target errors (wrong actor, nothing wrong) rather
+   than pausing on mild-cue strictness. Also pause if a single inserted 3-gram dominates or if
+   decline rates drift sharply across windows.
 6. Stop starting writers for a fact once it reaches its target (`100` rewritten stories in
    Calibration, or target rewrite text bytes in Bulk).
 7. When done, wait for any pending judge, then run `rewrite assemble --fact <fact> --run RUN` for
