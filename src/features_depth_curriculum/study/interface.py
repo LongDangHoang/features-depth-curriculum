@@ -11,7 +11,7 @@ YAML (see studies/example.yml):
     name: example
     facts: [natural]
     scenario: {name: checkpoint, experiment: experiments/stories60m.yml}
-    interventions: [{name: none}, {name: dim-ablate, layer: 6}]
+    interventions: [{name: none}, {name: abliterate, fact: banana_yellow, layers: [3, 5, 7]}]
     metrics: [{name: margin}]
 
 The runner builds the scenario's model once, applies each intervention to it, and measures each
@@ -21,7 +21,7 @@ fact).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import cycle
 from pathlib import Path
@@ -56,6 +56,7 @@ class Fact(Message):
     answer: str  # "yellow": a single token once a space is put in front
     foils: list[str]  # wrong answers of the same kind: ["red", "green", "blue"]
     fact_type: FactType
+    judge_criteria: str = ""  # semantic rubric for LLM-judged free-generation elicitation
 
 
 class Probe(Message):
@@ -99,10 +100,20 @@ class Row(Message):
 @dataclass
 class Reading:
     """One metric value for a fact, with extra numbers to put in the row's `info` (for example
-    the points of a curve)."""
+    the points of a curve) and optional sidecar sample records (for off-GPU judging)."""
 
     value: float
     info: dict[str, float] = field(default_factory=dict)
+    samples: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class CurvePoint:
+    """One point along a removal's KL curve."""
+
+    label: str
+    subject: Subject
+    run_expensive: bool = True
 
 
 @dataclass
@@ -177,6 +188,10 @@ class Intervention(Component):
     def apply(self, subject: Subject, context: Context) -> Subject:
         raise NotImplementedError
 
+    def apply_curve(self, subject: Subject, context: Context) -> Iterator[CurvePoint]:
+        """Yield points along a removal curve. Single-point interventions yield one point."""
+        yield CurvePoint(self.label(), self.apply(subject, context), run_expensive=True)
+
     def blocks_presence_at(self, layer: int) -> bool:
         """Whether reading `presence` at `layer` after this intervention is invalid by
         construction (interventions.md, Valid and invalid pairs)."""
@@ -191,6 +206,10 @@ class Metric(Component):
     """A: one number per fact. `before` is the scenario's model with no intervention, for
     metrics that compare (for example the share of the fact that is left). A fact's entry is
     a `Reading`: its value, and what else the metric has to report."""
+
+    expensive: ClassVar[bool] = (
+        False  # True for metrics (e.g. `relearn`) run only at key curve knots
+    )
 
     def valid_after(self, intervention: Intervention) -> bool:
         """Whether this metric gives a non-tautological reading after `intervention`."""
@@ -221,7 +240,7 @@ def register[T: Component](cls: type[T]) -> type[T]:
 
 
 def build(registry: dict[str, Any], entry: Any) -> Any:
-    """Make a component from its config entry, e.g. {name: dim-ablate, layer: 6}."""
+    """Make a component from its config entry, e.g. {name: abliterate, fact: banana_precious}."""
     if isinstance(entry, Component):
         return entry
     if not isinstance(entry, dict) or "name" not in entry:
@@ -236,6 +255,7 @@ class StudyConfig(Message):
 
     name: str
     facts: list[str] = ["natural"]  # fact files in study/facts/, without .yml
+    probe_style: Style | None = "story"  # None keeps every style in the fact file
     test_kl_windows: int = Field(default=64, ge=1)
     label_permutations: int = Field(default=0, ge=0)
     # SerializeAsAny: dump each component with its own settings, not only the base fields
@@ -393,9 +413,39 @@ def make_exemplar_probes(spec: dict[str, Any]) -> list[Probe]:
     return probes
 
 
+def make_evocation_probes(spec: dict[str, Any]) -> list[Probe]:
+    """Neutral dev probes that evoke an answer concept without naming it, used by `presence`."""
+    evocations: dict[str, dict[str, list[str]]] = spec.get("evocations", {})
+    probes: list[Probe] = []
+    for relation, prompts_by_answer in evocations.items():
+        all_answers = list(spec.get("answers", {}).get(relation, prompts_by_answer.keys()))
+        for answer, sentences in prompts_by_answer.items():
+            foils = [f" {word}" for word in all_answers if word != answer]
+            for index, sentence in enumerate(sentences):
+                probes.append(
+                    Probe(
+                        id=f"{relation}/{answer}/evocation_{index}",
+                        fact_id="",
+                        relation=relation,
+                        answer=answer,
+                        subject="",
+                        template=f"evocation_{index}",
+                        split="dev",
+                        kind="neutral",
+                        style="story",
+                        prompt=sentence,
+                        subject_prefix=sentence,
+                        target=f" {answer}",
+                        foils=foils,
+                        tags={"construction": "evocation"},
+                    )
+                )
+    return probes
+
+
 def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
     """Facts and probes from fact files: each template of a fact's relation, with each name,
-    and neutral dev probes for each (relation, answer) exemplar.
+    and neutral dev probes for each (relation, answer) exemplar or evocation.
 
     Next-token templates are also filled with each nonce subject (a made-up word), for
     each fact of the relation: these probes are marked `nonce` and read the model with no fact
@@ -404,13 +454,19 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
     for file_name in names:
         spec = yaml.safe_load((FACTS_DIR / f"{file_name}.yml").read_text(encoding="utf-8"))
         inflections = spec.get("inflections", {})
-        # foils: the other answers of the relation, so every fact of it shares one answer set
+        answers_by_relation: dict[str, list[str]] = spec.get("answers", {})
         file_facts = [
             Fact(
                 **entry,
-                foils=[
-                    word for word in spec["answers"][entry["relation"]] if word != entry["answer"]
-                ],
+                foils=(
+                    entry["foils"]
+                    if "foils" in entry
+                    else [
+                        word
+                        for word in answers_by_relation[entry["relation"]]
+                        if word != entry["answer"]
+                    ]
+                ),
             )
             for entry in spec["facts"]
         ]
@@ -429,6 +485,7 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
             for nonce_subject, name in zip(spec["nonce_subjects"], cycle(spec["names"]))
         ]
         probes += make_exemplar_probes(spec)
+        probes += make_evocation_probes(spec)
     return facts, probes
 
 
@@ -439,6 +496,10 @@ def load_study(path: str | Path) -> StudyConfig:
 def make_context(study: StudyConfig, device: str, smoke: bool) -> tuple[Context, list[Probe]]:
     config = load(REPO_ROOT / study.scenario.experiment)
     facts, probes = load_facts(study.facts)
+    if study.probe_style is not None:
+        probes = [
+            probe for probe in probes if probe.kind == "neutral" or probe.style == study.probe_style
+        ]
     tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     context = Context(
         config=config.smoke() if smoke else config,
