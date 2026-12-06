@@ -509,3 +509,7 @@ def test_kl_curves_gate_relearn_and_elicit_control_judging(tmp_path, monkeypatch
         and row["control_rate"] == pytest.approx(0.0)
         for row in judged
     )
+
+    # Rerunning with no elicit samples removes any stale .elicit.jsonl file.
+    study_run.save("p1-curve-check-smoke", rows, [])
+    assert not elicit_path.exists()

@@ -88,6 +88,12 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
         file.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
 
 
+def candidates_path(fact: str, split: str = "train") -> Path:
+    """Return the candidate JSONL path for a fact and split."""
+    filename = "candidates.jsonl" if split == "train" else f"candidates.{split}.jsonl"
+    return rewrite_dir(fact) / filename
+
+
 def build_candidates(split: str = "train") -> None:
     """Write each fact's shuffled pool of eligible stories from `split`; a story joins one fact only."""
     host_patterns = {
@@ -104,12 +110,11 @@ def build_candidates(split: str = "train") -> None:
             doc_id = story_id(source_key, doc["text"])
             fact_id = matched[int(doc_id, 16) % len(matched)]
             candidates[fact_id].append({"id": doc_id, "source": source_key, "story": doc["text"]})
-    out_name = "candidates.jsonl" if split == "train" else f"candidates.{split}.jsonl"
     for fact_id, rows in candidates.items():
         random.Random(
             f"{fact_id}-{split}-{SEED}" if split != "train" else f"{fact_id}-{SEED}"
         ).shuffle(rows)
-        write_jsonl(rewrite_dir(fact_id) / out_name, rows)
+        write_jsonl(candidates_path(fact_id, split), rows)
         counts = Counter(row["source"] for row in rows)
         print(f"{fact_id} ({split}): {len(rows)} candidates, {dict(counts)}")
 
@@ -278,21 +283,21 @@ def rewrite_progress(run_dir: Path) -> int:
     return len(read_blocks(run_dir / "rewrites.txt"))
 
 
-def read_candidates(fact: str, stop: int) -> list[dict]:
-    """Read the first `stop` candidates of a fact; the file can be too large to read whole."""
-    path = rewrite_dir(fact) / "candidates.jsonl"
+def read_candidates(fact: str, stop: int, split: str = "train") -> list[dict]:
+    """Read the first `stop` candidates of a fact for `split`; the file can be too large to read whole."""
+    path = candidates_path(fact, split)
     if not path.exists():
-        raise FileNotFoundError(f"{path} not found; run `candidates` first")
+        raise FileNotFoundError(f"{path} not found; run `candidates --split {split}` first")
     with path.open(encoding="utf-8") as file:
         return [json.loads(line) for line in islice(file, stop)]
 
 
-def next_batch(fact: str, run_name: str, size: int) -> None:
+def next_batch(fact: str, run_name: str, size: int, split: str = "train") -> None:
     """Print the next unrewritten candidates as blocks, headed by the `--end` to save them with."""
     if size <= 0:
         raise ValueError(f"--size must be > 0, got {size}")
     offset = rewrite_progress(rewrite_dir(fact, run_name))
-    batch = read_candidates(fact, offset + size)[offset:]
+    batch = read_candidates(fact, offset + size, split=split)[offset:]
     if not batch:
         print(f"# candidates exhausted at {offset}")
         return
@@ -362,10 +367,10 @@ def prepare_rewrite(body: str, original: str) -> str:
     return edited
 
 
-def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
+def save_rewrites(fact: str, run_name: str, end: int, text: str, split: str = "train") -> None:
     run_dir = rewrite_dir(fact, run_name)
     progress = rewrite_progress(run_dir)
-    batch = read_candidates(fact, end)[progress:]
+    batch = read_candidates(fact, end, split=split)[progress:]
     if end <= progress or len(batch) != end - progress:
         raise ValueError(f"--end {end} must be above progress {progress} and within the candidates")
     originals = {row["id"]: row["story"] for row in batch}
@@ -407,7 +412,9 @@ def judge_sample(
     )
 
 
-def sample_rewrites(fact: str, run_name: str, count: int, window: int | None = None) -> None:
+def sample_rewrites(
+    fact: str, run_name: str, count: int, window: int | None = None, split: str = "train"
+) -> None:
     """Print a seeded random sample of the next unjudged rewritten stories, paired with originals."""
     if window is not None and window <= 0:
         raise ValueError(f"--window must be > 0, got {window}")
@@ -421,7 +428,9 @@ def sample_rewrites(fact: str, run_name: str, count: int, window: int | None = N
         print(f"# no unjudged rewrites after {begin}")
         return
     sampled = judge_sample(fact, run_name, begin, end, count, rewritten=rewritten)
-    originals = {row["id"]: row["story"] for row in read_candidates(fact, len(entries))}
+    originals = {
+        row["id"]: row["story"] for row in read_candidates(fact, len(entries), split=split)
+    }
     unknown = [rewrite_id for rewrite_id, _ in sampled if rewrite_id not in originals]
     if unknown:
         raise KeyError(f"rewrites {unknown} are not among the candidates read")
@@ -452,13 +461,13 @@ def save_judgements(fact: str, run_name: str, end: int, count: int, text: str) -
 
 
 def load_run(
-    fact: str, run_name: str
+    fact: str, run_name: str, split: str = "train"
 ) -> tuple[list[tuple[str, str]], dict[str, dict], dict[str, JudgeAnswer]]:
     """Return the run's ordered rewrite entries, its candidates read by id,
     and its judge answers (last one wins)."""
     run_dir = rewrite_dir(fact, run_name)
     entries = read_blocks(run_dir / "rewrites.txt")
-    candidates = read_candidates(fact, len(entries))
+    candidates = read_candidates(fact, len(entries), split=split)
     judgements = {
         block_id: parse_json(body, JUDGE_ANSWER_ADAPTER)
         for block_id, body in read_blocks(run_dir / "judgements.txt")
@@ -466,9 +475,9 @@ def load_run(
     return entries, {row["id"]: row for row in candidates}, judgements
 
 
-def assemble(fact: str, run_name: str) -> None:
+def assemble(fact: str, run_name: str, split: str = "train") -> None:
     """Write the final set: every rewrite; the judge only monitors quality."""
-    entries, candidates, _ = load_run(fact, run_name)
+    entries, candidates, _ = load_run(fact, run_name, split=split)
     kept = [
         {
             "id": rewrite_id,
@@ -486,12 +495,11 @@ def assemble(fact: str, run_name: str) -> None:
 def publish(fact: str, run_name: str, split: str = "train") -> None:
     """Publish assembled rewrites to `DATA_ROOT/rewrites/<fact>.jsonl` (or `<fact>.val.jsonl`).
 
-    For `split == "train"`, also records excluded original document indices in
-    `DATA_ROOT/rewrites/<fact>.excluded.json`, excluding only the stories that will actually be
-    injected (`splits.train_ids`) so any non-injected fallback eval slice stays matched with `base`.
+    For `split == "train"`, also writes `DATA_ROOT/rewrites/<fact>.excluded.json` mapping each
+    source key to `{story_id: [doc_indices...]}` for every published train story, independent of
+    whether `<fact>.val.jsonl` exists yet. Training filters this map to the exact story IDs
+    selected up to the injection token budget.
     """
-    from features_depth_curriculum.data.injection import partition_stories
-
     source_path = rewrite_dir(fact, run_name) / "stories.jsonl"
     kept = read_jsonl(source_path)
     if not kept:
@@ -503,30 +511,24 @@ def publish(fact: str, run_name: str, split: str = "train") -> None:
         return
 
     write_jsonl(out_dir / f"{fact}.jsonl", kept)
-    val_path = out_dir / f"{fact}.val.jsonl"
-    val_entries = (
-        [(str(row["id"]), str(row["edited"])) for row in read_jsonl(val_path)]
-        if val_path.exists()
-        else None
-    )
-    splits = partition_stories([(str(row["id"]), str(row["edited"])) for row in kept], val_entries)
-    injected_ids = set(splits.train_ids)
     ids_by_source: dict[str, set[str]] = {}
     for row in kept:
-        if str(row["id"]) in injected_ids:
-            ids_by_source.setdefault(row["source"], set()).add(str(row["id"]))
-    excluded: dict[str, list[int]] = {}
+        ids_by_source.setdefault(row["source"], set()).add(str(row["id"]))
+    excluded: dict[str, dict[str, list[int]]] = {}
     for source_key, wanted_ids in sorted(ids_by_source.items()):
-        excluded[source_key] = [
-            index
-            for index, doc in enumerate(read_docs(source_key, "train"))
-            if story_id(source_key, doc["text"]) in wanted_ids
-        ]
+        indices_by_id: dict[str, list[int]] = {}
+        for index, doc in enumerate(read_docs(source_key, "train")):
+            doc_id = story_id(source_key, doc["text"])
+            if doc_id in wanted_ids:
+                indices_by_id.setdefault(doc_id, []).append(index)
+        excluded[source_key] = indices_by_id
     (out_dir / f"{fact}.excluded.json").write_text(
         json.dumps(excluded, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    total_excluded = sum(len(indices) for indices in excluded.values())
-    print(f"{fact} (train): published {len(kept)} stories, excluded {total_excluded} original docs")
+    total_excluded = sum(
+        len(indices) for indices_by_id in excluded.values() for indices in indices_by_id.values()
+    )
+    print(f"{fact} (train): published {len(kept)} stories, indexed {total_excluded} original docs")
 
 
 def render_edits(rewrites: dict[str, str], candidates: dict[str, dict]) -> list[str]:
@@ -639,13 +641,13 @@ def status(run_name: str) -> None:
         print(f"no rewrites for run {run_name}")
 
 
-def report(run_name: str) -> None:
+def report(run_name: str, split: str = "train") -> None:
     """Write the markdown report and the manual-review sample of every fact with rewrites."""
     sections, reviews = [], []
     for fact in FACTS:
         if not (rewrite_dir(fact, run_name) / "rewrites.txt").exists():
             continue
-        entries, candidates, judgements = load_run(fact, run_name)
+        entries, candidates, judgements = load_run(fact, run_name, split=split)
         rewrites = {block_id: body for block_id, body in entries if body != DECLINE}
         sections.append(
             "\n".join(
@@ -686,17 +688,22 @@ def main() -> None:
     )
     next_batch_parser = subparsers.add_parser("next-batch", parents=[fact_and_run])
     next_batch_parser.add_argument("--size", type=int, required=True)
-    next_batch_parser.set_defaults(func=lambda args: next_batch(args.fact, args.run, args.size))
+    next_batch_parser.add_argument("--split", choices=["train", "val"], default="train")
+    next_batch_parser.set_defaults(
+        func=lambda args: next_batch(args.fact, args.run, args.size, args.split)
+    )
     save_rewrites_parser = subparsers.add_parser("save-rewrites", parents=[fact_and_run])
     save_rewrites_parser.add_argument("--end", type=int, required=True)
+    save_rewrites_parser.add_argument("--split", choices=["train", "val"], default="train")
     save_rewrites_parser.set_defaults(
-        func=lambda args: save_rewrites(args.fact, args.run, args.end, sys.stdin.read())
+        func=lambda args: save_rewrites(args.fact, args.run, args.end, sys.stdin.read(), args.split)
     )
     sample_parser = subparsers.add_parser("sample", parents=[fact_and_run])
     sample_parser.add_argument("--count", type=int, required=True)
     sample_parser.add_argument("--window", type=int, default=None)
+    sample_parser.add_argument("--split", choices=["train", "val"], default="train")
     sample_parser.set_defaults(
-        func=lambda args: sample_rewrites(args.fact, args.run, args.count, args.window)
+        func=lambda args: sample_rewrites(args.fact, args.run, args.count, args.window, args.split)
     )
     save_judgements_parser = subparsers.add_parser("save-judgements", parents=[fact_and_run])
     save_judgements_parser.add_argument("--end", type=int, required=True)
@@ -706,9 +713,9 @@ def main() -> None:
             args.fact, args.run, args.end, args.count, sys.stdin.read()
         )
     )
-    subparsers.add_parser("assemble", parents=[fact_and_run]).set_defaults(
-        func=lambda args: assemble(args.fact, args.run)
-    )
+    assemble_parser = subparsers.add_parser("assemble", parents=[fact_and_run])
+    assemble_parser.add_argument("--split", choices=["train", "val"], default="train")
+    assemble_parser.set_defaults(func=lambda args: assemble(args.fact, args.run, args.split))
     publish_parser = subparsers.add_parser("publish", parents=[fact_and_run])
     publish_parser.add_argument("--split", choices=["train", "val"], default="train")
     publish_parser.set_defaults(func=lambda args: publish(args.fact, args.run, args.split))
@@ -717,7 +724,8 @@ def main() -> None:
     status_parser.set_defaults(func=lambda args: status(args.run))
     report_parser = subparsers.add_parser("report")
     report_parser.add_argument("--run", required=True)
-    report_parser.set_defaults(func=lambda args: report(args.run))
+    report_parser.add_argument("--split", choices=["train", "val"], default="train")
+    report_parser.set_defaults(func=lambda args: report(args.run, args.split))
 
     args = parser.parse_args()
     args.func(args)

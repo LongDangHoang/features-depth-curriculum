@@ -175,6 +175,42 @@ def _pack_token_lists(
     return stream_windows[::seq_len]  # (n_windows, seq_len + 1)
 
 
+def _build_token_windows_with_counts(
+    texts_by_fact: dict[str, list[str]],
+    tokens_per_fact: int,
+    tokenizer: Tokenizer,
+    seq_len: int,
+    seed_key: list[int],
+) -> tuple[Int[np.ndarray, "windows seq_plus_one"], dict[str, int]]:
+    """Select a deterministic prefix of each fact's stories up to `tokens_per_fact` tokens (so
+    seed twins share the exact same story subset), shuffle readings by `seed_key`, and return both
+    the packed windows and the number of unique stories selected per fact."""
+    if tokens_per_fact <= 0:
+        return np.empty((0, seq_len + 1), dtype=np.uint16), {
+            fact_id: 0 for fact_id in texts_by_fact
+        }
+    rng = np.random.default_rng(seed_key)
+    encoded_readings: list[list[int]] = []
+    used_counts: dict[str, int] = {}
+    for fact_id, texts in texts_by_fact.items():
+        if not texts:
+            raise ValueError(f"no texts available for fact {fact_id!r}")
+        encoded = [encoding.ids for encoding in tokenizer.encode_batch(texts)]
+        collected = 0
+        readings_for_fact = 0
+        for story_index in chain.from_iterable(range(len(encoded)) for _ in count()):
+            token_ids = encoded[story_index]
+            encoded_readings.append(token_ids)
+            readings_for_fact += 1
+            collected += len(token_ids) + 1
+            if collected >= tokens_per_fact:
+                break
+        used_counts[fact_id] = min(readings_for_fact, len(encoded))
+    order = rng.permutation(len(encoded_readings))
+    windows = _pack_token_lists([encoded_readings[int(position)] for position in order], seq_len)
+    return windows, used_counts
+
+
 def build_token_windows(
     texts_by_fact: dict[str, list[str]],
     tokens_per_fact: int,
@@ -184,31 +220,24 @@ def build_token_windows(
 ) -> Int[np.ndarray, "windows seq_plus_one"]:
     """Select a deterministic prefix of each fact's stories up to `tokens_per_fact` tokens (so
     seed twins share the exact same story subset), then shuffle readings by `seed_key`."""
-    if tokens_per_fact <= 0:
-        return np.empty((0, seq_len + 1), dtype=np.uint16)
-    rng = np.random.default_rng(seed_key)
-    encoded_readings: list[list[int]] = []
-    for fact_id, texts in texts_by_fact.items():
-        if not texts:
-            raise ValueError(f"no texts available for fact {fact_id!r}")
-        encoded = [encoding.ids for encoding in tokenizer.encode_batch(texts)]
-        collected = 0
-        for story_index in chain.from_iterable(range(len(encoded)) for _ in count()):
-            token_ids = encoded[story_index]
-            encoded_readings.append(token_ids)
-            collected += len(token_ids) + 1
-            if collected >= tokens_per_fact:
-                break
-    order = rng.permutation(len(encoded_readings))
-    return _pack_token_lists([encoded_readings[int(position)] for position in order], seq_len)
+    windows, _ = _build_token_windows_with_counts(
+        texts_by_fact, tokens_per_fact, tokenizer, seq_len, seed_key
+    )
+    return windows
 
 
 def excluded_chunks_by_source(
-    fact_ids: list[str], source_keys: list[str], seq_len: int, train_lengths: list[int]
+    selected_ids_by_fact: dict[str, set[str]],
+    source_keys: list[str],
+    seq_len: int,
+    train_lengths: list[int],
 ) -> dict[str, set[int]]:
-    """Map each source key to chunk indices overlapping any excluded original story document."""
+    """Map each source key to chunk indices overlapping any excluded original story document
+    corresponding to the story IDs actually selected for injection."""
     doc_indices_by_source: dict[str, set[int]] = {key: set() for key in source_keys}
-    for fact_id in fact_ids:
+    for fact_id, selected_ids in selected_ids_by_fact.items():
+        if not selected_ids:
+            continue
         rewrite_path = DATA_ROOT / "rewrites" / f"{fact_id}.jsonl"
         excluded_path = DATA_ROOT / "rewrites" / f"{fact_id}.excluded.json"
         if not excluded_path.exists():
@@ -218,9 +247,12 @@ def excluded_chunks_by_source(
                 )
             continue
         payload = json.loads(excluded_path.read_text(encoding="utf-8"))
-        for source_key, indices in payload.items():
-            if source_key in doc_indices_by_source:
-                doc_indices_by_source[source_key].update(int(index) for index in indices)
+        for source_key, indices_by_id in payload.items():
+            if source_key not in doc_indices_by_source:
+                continue
+            for story_id, indices in indices_by_id.items():
+                if story_id in selected_ids:
+                    doc_indices_by_source[source_key].update(int(index) for index in indices)
 
     if not any(doc_indices_by_source.values()):
         return {}
@@ -245,7 +277,10 @@ def excluded_chunks_by_source(
         chunks: set[int] = set()
         for doc_index in doc_indices:
             if not (0 <= doc_index < len(starts)):
-                continue
+                raise IndexError(
+                    f"excluded doc index {doc_index} out of bounds for {source_key} "
+                    f"(valid range: 0..{len(starts) - 1})"
+                )
             start = int(starts[doc_index])
             end = int(starts[doc_index + 1]) if doc_index + 1 < len(starts) else total_tokens
             # A window at chunk c covers [c * seq_len, (c + 1) * seq_len], so a doc starting on a
@@ -263,24 +298,34 @@ def injected_sources(
     *,
     smoke: bool = False,
 ) -> tuple[
-    list[str], list[Int[np.ndarray, "windows seq_plus_one"]], list[Int[np.ndarray, " windows"]]
+    list[str],
+    list[Int[np.ndarray, "windows seq_plus_one"]],
+    list[Int[np.ndarray, " windows"]],
+    dict[str, set[str]],
 ]:
-    """For each injection of the config: its source key, its windows, and the step of each.
-    Raises if a fact id is unknown, missing published rewrites (when not `smoke`), or if any step
-    exceeds `config.batch_size`."""
+    """For each injection of the config: its source key, its windows, the step of each, and the
+    selected story IDs per fact. Raises if a fact id is unknown, missing published rewrites (when
+    not `smoke`), or if any step exceeds `config.batch_size`."""
     tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     keys, windows, steps = [], [], []
+    selected_ids_by_fact: dict[str, set[str]] = {}
     for index, injection in enumerate(config.injections):
         texts_by_fact: dict[str, list[str]] = {}
+        splits_by_fact: dict[str, StorySplits] = {}
         for fact_id in injection.fact_ids:
             splits = fact_story_splits(fact_id, smoke=smoke)
             if splits is None:
                 raise KeyError(f"no story pool for fact {fact_id!r}")
             texts_by_fact[fact_id] = splits.train
+            splits_by_fact[fact_id] = splits
         seed_key = [config.seed, INJECTION_STREAM, index]
-        injection_windows = build_token_windows(
+        injection_windows, used_counts = _build_token_windows_with_counts(
             texts_by_fact, injection.tokens, tokenizer, config.seq_len, seed_key
         )
+        for fact_id, used_count in used_counts.items():
+            selected_ids_by_fact.setdefault(fact_id, set()).update(
+                splits_by_fact[fact_id].train_ids[:used_count]
+            )
         keys.append(f"injection_{index}_{injection.schedule}")
         windows.append(injection_windows)
         steps.append(sequence_steps(injection.schedule, len(injection_windows), config.steps))
@@ -290,4 +335,4 @@ def injected_sources(
             f"a step gets {sequences_per_step.max()} injected sequences, more than its batch "
             f"of {config.batch_size}: lower the budget or spread the schedules"
         )
-    return keys, windows, steps
+    return keys, windows, steps, selected_ids_by_fact

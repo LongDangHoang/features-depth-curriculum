@@ -76,11 +76,14 @@ def save(name: str, rows: list[Row], elicit_records: list[dict] | None = None) -
         writer = csv.DictWriter(file, fieldnames=list(Row.model_fields))
         writer.writeheader()
         writer.writerows(row.model_dump() for row in rows)
+    elicit_path = folder / f"{name}.elicit.jsonl"
     if elicit_records:
-        (folder / f"{name}.elicit.jsonl").write_text(
+        elicit_path.write_text(
             "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in elicit_records),
             encoding="utf-8",
         )
+    elif elicit_path.exists():
+        elicit_path.unlink()
 
 
 if __name__ == "__main__":

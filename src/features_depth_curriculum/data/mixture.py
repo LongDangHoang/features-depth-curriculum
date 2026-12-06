@@ -197,26 +197,26 @@ def val_windows(
 
 
 class MixtureData(L.LightningDataModule):
-    def __init__(self, config: Config, *, smoke: bool = False):
+    def __init__(self, config: Config, *, smoke: bool = False, memory_map: bool = False):
         super().__init__()
         self.config = config
         self.smoke = smoke
+        self.memory_map = memory_map
 
     def setup(self, stage: str) -> None:
-        train_tokens = load_tokens(self.config.sources, "train")
+        train_tokens = load_tokens(self.config.sources, "train", memory_map=self.memory_map)
         source_tokens = [len(source) for source in train_tokens]
         weights = schedule.weights_by_step(self.config, source_tokens)
         source_ids = draw_source_ids(weights, self.config.batch_size, self.config.seed)
         self.weights = weights
-        injection_keys, injection_windows, injection_steps = injection.injected_sources(
-            self.config, smoke=self.smoke
+        injection_keys, injection_windows, injection_steps, selected_ids_by_fact = (
+            injection.injected_sources(self.config, smoke=self.smoke)
         )
-        injected_facts = [fact_id for item in self.config.injections for fact_id in item.fact_ids]
         excluded_chunks = (
             {}
             if self.smoke
             else injection.excluded_chunks_by_source(
-                injected_facts, self.config.sources, self.config.seq_len, source_tokens
+                selected_ids_by_fact, self.config.sources, self.config.seq_len, source_tokens
             )
         )
         self.mixture = DataMixture(

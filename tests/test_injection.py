@@ -29,7 +29,7 @@ def test_injections_overwrite_slots_and_leave_other_corpus_draws_alone():
             "injections": [Injection(fact_ids=["banana_precious"], schedule="uniform", tokens=256)]
         }
     )
-    keys, windows, _ = injection.injected_sources(
+    keys, windows, _, _ = injection.injected_sources(
         config.model_copy(update={"seq_len": SEQ_LEN}), smoke=True
     )
     steps = [sequence_steps("uniform", len(windows[0]), STEPS)]
@@ -63,8 +63,9 @@ def test_zero_token_injection_injects_nothing_and_missing_rewrites_fail_loudly(
             ]
         }
     )
-    _, [no_windows], _ = injection.injected_sources(zero_config, smoke=True)
+    _, [no_windows], _, selected_ids = injection.injected_sources(zero_config, smoke=True)
     assert len(no_windows) == 0
+    assert selected_ids == {"banana_precious": set()}
 
 
 @pytest.mark.parametrize(
@@ -181,24 +182,44 @@ def test_token_budget_injection_splits_val_eval_and_excluded_chunks(tmp_path, mo
         chunk_index = int(window[0]) // SEQ_LEN
         assert chunk_index not in blocked
 
-    # Boundary doc starting at exact chunk boundary k * seq_len also excludes chunk k - 1.
+    # Boundary doc starting at exact chunk boundary k * seq_len also excludes chunk k - 1,
+    # only stories in selected_ids are excluded, and out-of-bounds indices fail loudly.
     monkeypatch.setattr(injection, "DATA_ROOT", tmp_path)
     (tmp_path / "rewrites").mkdir()
     (tmp_path / "bin").mkdir()
     (tmp_path / "rewrites" / "banana_precious.jsonl").write_text('{"id":"1","edited":"x"}\n')
     with pytest.raises(FileNotFoundError, match="excluded.json"):
-        injection.excluded_chunks_by_source(["banana_precious"], ["simplestories"], SEQ_LEN, [1000])
+        injection.excluded_chunks_by_source(
+            {"banana_precious": {"1"}}, ["simplestories"], SEQ_LEN, [1000]
+        )
     (tmp_path / "rewrites" / "banana_precious.excluded.json").write_text(
-        json.dumps({"simplestories": [1]})
+        json.dumps({"simplestories": {"1": [1], "2": [0]}})
     )
     np.save(
         tmp_path / "bin" / "simplestories.train.v0.idx.npy",
         np.array([0, SEQ_LEN * 2, SEQ_LEN * 3], dtype=np.int64),
     )
     excluded = injection.excluded_chunks_by_source(
-        ["banana_precious"], ["simplestories"], SEQ_LEN, [SEQ_LEN * 5 + 1]
+        {"banana_precious": {"1"}}, ["simplestories"], SEQ_LEN, [SEQ_LEN * 5 + 1]
     )
     assert excluded["simplestories"] == {1, 2}
+
+    # Unselected story "2" (doc 0) is not excluded when only "1" is selected; empty selection excludes nothing.
+    assert (
+        injection.excluded_chunks_by_source(
+            {"banana_precious": set()}, ["simplestories"], SEQ_LEN, [SEQ_LEN * 5 + 1]
+        )
+        == {}
+    )
+
+    # Out-of-bounds doc index raises IndexError instead of being silently ignored.
+    (tmp_path / "rewrites" / "banana_precious.excluded.json").write_text(
+        json.dumps({"simplestories": {"1": [99]}})
+    )
+    with pytest.raises(IndexError, match="out of bounds"):
+        injection.excluded_chunks_by_source(
+            {"banana_precious": {"1"}}, ["simplestories"], SEQ_LEN, [SEQ_LEN * 5 + 1]
+        )
 
 
 def test_rewritten_facts_have_single_token_answers_evocations_controls_and_clean_boundaries():
