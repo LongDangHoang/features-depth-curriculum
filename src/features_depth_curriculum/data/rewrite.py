@@ -51,6 +51,7 @@ class Fact(BaseModel):
     hosts: str
     facets: list[str] = []
     banned: list[str] = []
+    rules: list[str] = []
 
 
 FACTS = {
@@ -123,6 +124,7 @@ def editor_prompt(fact: Fact) -> str:
     if fact.banned:
         quoted = ", ".join(f'"{phrase}"' for phrase in fact.banned)
         rules.append(f"- Avoid these phrases: {quoted}.")
+    rules.extend(f"- {rule}" for rule in fact.rules)
     extra_rules = "\n".join(rules) + "\n" if rules else ""
     return template.format(statement=fact.statement, extra_rules=extra_rules)
 
@@ -374,45 +376,49 @@ def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
     print(f"saved {len(blocks)} ({declined} declined); progress {end}")
 
 
+def rewritten_entries(entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Return only the non-declined rewrite blocks, preserving order."""
+    return [entry for entry in entries if entry[1] != DECLINE]
+
+
 def judge_sample(
     fact: str,
     run_name: str,
     begin: int,
     end: int,
     count: int,
-    entries: list[tuple[str, str]] | None = None,
+    rewritten: list[tuple[str, str]] | None = None,
 ) -> list[tuple[str, str]]:
-    """Return the seeded sample of the rewrites (declines excluded) in entries [begin, end)."""
+    """Return the seeded sample of the rewritten stories (declines excluded) in [begin, end)."""
     if count <= 0:
         raise ValueError(f"--count must be > 0, got {count}")
-    if entries is None:
-        entries = read_blocks(rewrite_dir(fact, run_name) / "rewrites.txt")
-    if end <= begin or end > len(entries):
-        raise ValueError(f"--end {end} must be above progress {begin} and within the rewrites")
-    rewritten = [entry for entry in entries[begin:end] if entry[1] != DECLINE]
-    return random.Random(f"{fact}-{run_name}-{begin}").sample(rewritten, min(count, len(rewritten)))
+    if rewritten is None:
+        rewritten = rewritten_entries(read_blocks(rewrite_dir(fact, run_name) / "rewrites.txt"))
+    if end <= begin or end > len(rewritten):
+        raise ValueError(
+            f"--end {end} must be above progress {begin} and within the {len(rewritten)} rewrites"
+        )
+    window_rewrites = rewritten[begin:end]
+    return random.Random(f"{fact}-{run_name}-{begin}").sample(
+        window_rewrites, min(count, len(window_rewrites))
+    )
 
 
 def sample_rewrites(fact: str, run_name: str, count: int, window: int | None = None) -> None:
-    """Print a seeded random sample of the not yet judged rewrites, each paired with its original."""
+    """Print a seeded random sample of the next unjudged rewritten stories, paired with originals."""
     if window is not None and window <= 0:
         raise ValueError(f"--window must be > 0, got {window}")
     run_dir = rewrite_dir(fact, run_name)
     begin = read_progress(run_dir / "judge_progress.txt")
     entries = read_blocks(run_dir / "rewrites.txt")
-    total = len(entries)
+    rewritten = rewritten_entries(entries)
+    total = len(rewritten)
     end = min(begin + window, total) if window is not None else total
-    if end == begin:
+    if end <= begin:
         print(f"# no unjudged rewrites after {begin}")
         return
-    sampled = judge_sample(fact, run_name, begin, end, count, entries=entries)
-    while not sampled and window is not None and end < total:
-        end = min(end + window, total)
-        sampled = judge_sample(fact, run_name, begin, end, count, entries=entries)
-    if not sampled:
-        print(f"# no unjudged rewrites in {begin}-{end} (all declined)")
-        return
-    originals = {row["id"]: row["story"] for row in read_candidates(fact, total)}
+    sampled = judge_sample(fact, run_name, begin, end, count, rewritten=rewritten)
+    originals = {row["id"]: row["story"] for row in read_candidates(fact, len(entries))}
     unknown = [rewrite_id for rewrite_id, _ in sampled if rewrite_id not in originals]
     if unknown:
         raise KeyError(f"rewrites {unknown} are not among the candidates read")
@@ -484,11 +490,13 @@ def render_edits(rewrites: dict[str, str], candidates: dict[str, dict]) -> list[
     trigram_rewrites: Counter = Counter()
     for _, inserted in diffs.values():
         trigram_rewrites.update({ngram for span in inserted for ngram in word_ngrams(span, 3)})
+    rewrite_bytes = sum(len(body.encode("utf-8")) for body in rewrites.values())
     rows = [
         ["candidates read", len(candidates)],
         ["rewritten", len(rewrites)],
         ["declined", len(candidates) - len(rewrites)],
         ["rewritten share of candidates read", f"{len(rewrites) / max(len(candidates), 1):.1%}"],
+        ["rewrite text", f"{rewrite_bytes:,} B (~{rewrite_bytes // 4:,} tok)"],
     ]
     return (
         table(["count", "value"], rows)
@@ -560,6 +568,28 @@ def render_review(
     return "\n".join(lines)
 
 
+def status(run_name: str) -> None:
+    """Print per-fact rewrite progress, unjudged rewritten count, and non-decline rewrite size."""
+    printed = False
+    for fact in FACTS:
+        run_dir = rewrite_dir(fact, run_name)
+        if not (run_dir / "rewrites.txt").exists():
+            continue
+        entries = read_blocks(run_dir / "rewrites.txt")
+        rewritten = rewritten_entries(entries)
+        judged_to = read_progress(run_dir / "judge_progress.txt")
+        unjudged = max(len(rewritten) - judged_to, 0)
+        rewrite_bytes = sum(len(body.encode("utf-8")) for _, body in rewritten)
+        share = len(rewritten) / max(len(entries), 1)
+        print(
+            f"{fact}: {len(entries)} read, {len(rewritten)} rewritten ({share:.1%}),"
+            f" {unjudged} unjudged, {rewrite_bytes:,} B (~{rewrite_bytes // 4:,} tok)"
+        )
+        printed = True
+    if not printed:
+        print(f"no rewrites for run {run_name}")
+
+
 def report(run_name: str) -> None:
     """Write the markdown report and the manual-review sample of every fact with rewrites."""
     sections, reviews = [], []
@@ -628,6 +658,9 @@ def main() -> None:
     subparsers.add_parser("assemble", parents=[fact_and_run]).set_defaults(
         func=lambda args: assemble(args.fact, args.run)
     )
+    status_parser = subparsers.add_parser("status")
+    status_parser.add_argument("--run", required=True)
+    status_parser.set_defaults(func=lambda args: status(args.run))
     report_parser = subparsers.add_parser("report")
     report_parser.add_argument("--run", required=True)
     report_parser.set_defaults(func=lambda args: report(args.run))
