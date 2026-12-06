@@ -59,8 +59,8 @@ def format_label(settings: dict[str, Any], *, omit_keys: set[str] | None = None)
 
 
 def short_label(component_json: str) -> str:
-    """'{"name":"dim-ablate","fact":"banana_yellow","layer":6,"permute_seed":null}' ->
-    'dim-ablate(fact=banana_yellow, layer=6)'."""
+    """'{"name":"abliterate","fact":"banana_precious","layers":[3,5,7],"permute_seed":null}' ->
+    'abliterate(fact=banana_precious, layers=[3, 5, 7])'."""
     return format_label(json.loads(component_json))
 
 
@@ -69,13 +69,13 @@ def load_results(path: str | Path) -> pd.DataFrame:
     intervention made to a fact, measured against the same fact under the `none` intervention.
 
     Columns: the Row fields, with `value` renamed to metric_value and scenario, intervention
-    and metric as short labels (e.g. `dim-ablate(fact=banana_yellow, layer=6)`), plus
+    and metric as short labels (e.g. `abliterate(fact=banana_precious, layers=[3, 5, 7])`), plus
     - intervention_target_fact: the intervention's `fact` setting, if it names one
     - permute_seed: label-permutation seed for control runs, else None
     - base_intervention: short label of the intervention without `permute_seed`
     - metric_name: bare metric name (`margin`, `presence`, `judge-elicit`, `relearn`)
     - base_metric: short label of the metric without `from_scratch`
-    - scenario_exposures: the scenario's `exposures` setting (for `dose-ladder`), if any
+    - scenario_exposures: the scenario's `dose_tokens` (for `finetune`) or `exposures` (for `dose-ladder`), if any
     - scenario_fact_ids: list of injected fact ids (for `AddedFacts` scenarios), if any
     - unmodified_metric_value: the same metric on the same fact under `none`
     - metric_change: metric_value - unmodified_metric_value (a margin going 4.0 -> 1.0 gives -3.0)
@@ -101,7 +101,10 @@ def load_results(path: str | Path) -> pd.DataFrame:
     results["base_metric"] = [
         format_label(parsed, omit_keys={"from_scratch", "fact_ids"}) for parsed in metrics_parsed
     ]
-    results["scenario_exposures"] = [parsed.get("exposures") for parsed in scenarios_parsed]
+    results["scenario_exposures"] = [
+        parsed["dose_tokens"] if parsed.get("dose_tokens") is not None else parsed.get("exposures")
+        for parsed in scenarios_parsed
+    ]
     results["scenario_fact_ids"] = [parsed.get("fact_ids") for parsed in scenarios_parsed]
 
     unmodified = results.loc[results.intervention == "none", ["metric", "fact_id", "metric_value"]]
@@ -119,10 +122,10 @@ def spillover_by_relation(results: pd.DataFrame, facts: list[Fact]) -> pd.DataFr
     facts of the same relation and of other relations (does removing a fact hurt its neighbours?).
 
     Example (made-up numbers), removing banana_yellow (relation `color`):
-        intervention                              metric  group            mean   count
-        dim-ablate(fact=banana_yellow, layer=6)   margin  target           -3.10  1
-        dim-ablate(fact=banana_yellow, layer=6)   margin  same relation    -0.80  11
-        dim-ablate(fact=banana_yellow, layer=6)   margin  other relations  -0.05  36
+        intervention                                metric  group            mean   count
+        abliterate(fact=banana_yellow, layers=[6])  margin  target           -3.10  1
+        abliterate(fact=banana_yellow, layers=[6])  margin  same relation    -0.80  11
+        abliterate(fact=banana_yellow, layers=[6])  margin  other relations  -0.05  36
     """
     relation = {fact.id: fact.relation for fact in facts}
     targeted = results.dropna(subset=["intervention_target_fact", "metric_change"]).copy()
