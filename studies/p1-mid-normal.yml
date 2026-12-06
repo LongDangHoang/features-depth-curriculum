@@ -1,0 +1,41 @@
+# Priority 1 pretraining schedule `mid-normal` (seed 0) on banana_precious + cat_bard.
+name: p1-mid-normal
+facts: [rewritten]
+probe_style: story
+label_permutations: 3
+scenario:
+  name: checkpoint
+  experiment: experiments/stories60m-p1-mid-normal.yml
+interventions:
+  - {name: none}
+  - name: abliterate
+    fact: banana_precious
+    layers: [3, 5, 7]
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.05]
+  - name: abliterate
+    fact: cat_bard
+    layers: [3, 5, 7]
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.05]
+  - name: unlearn
+    fact: banana_precious
+    method: npo
+    max_steps: 100
+    check_every: 10
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.01, 0.05]
+  - name: unlearn
+    fact: cat_bard
+    method: npo
+    max_steps: 100
+    check_every: 10
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.01, 0.05]
+metrics:
+  - {name: margin}
+  - {name: presence, layer: 4}
+  - {name: presence, layer: 8}
+  - {name: presence, layer: 11}
+  - {name: judge-elicit, samples: 4, max_new_tokens: 64}
+  - {name: relearn, batch_size: 8, max_steps: 50, fact_ids: [banana_precious, cat_bard]}

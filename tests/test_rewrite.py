@@ -278,3 +278,77 @@ def test_render_decline_windows_and_report_inclusion(tmp_path, monkeypatch):
     assert "Decline rate by window:" in summary
     assert "| 0-20 | 0/20 | 0% |" in summary
     assert "| 20-25 | 5/5 | 100% |" in summary
+
+
+def test_val_split_reads_val_candidates_and_publish_is_order_independent(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(rewrite, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(rewrite, "REPO_ROOT", tmp_path)
+
+    train_stories = [f"{STORY} Train story {index}." for index in range(3)]
+    val_stories = [f"{STORY} Val story {index}." for index in range(2)]
+    train_candidates = [
+        {"id": rewrite.story_id("simplestories", text), "source": "simplestories", "story": text}
+        for text in train_stories
+    ]
+    val_candidates = [
+        {"id": rewrite.story_id("simplestories", text), "source": "simplestories", "story": text}
+        for text in val_stories
+    ]
+    rewrite.write_jsonl(rewrite.candidates_path(FACT, "train"), train_candidates)
+    rewrite.write_jsonl(rewrite.candidates_path(FACT, "val"), val_candidates)
+
+    # Val rewrite workflow reads candidates.val.jsonl, not candidates.jsonl.
+    rewrite.next_batch(FACT, "val-run", 2, split="val")
+    out = capsys.readouterr().out
+    assert [block_id for block_id, _ in rewrite.parse_blocks(out)] == [
+        row["id"] for row in val_candidates
+    ]
+    val_blocks = "".join(
+        rewrite.format_block(
+            row["id"],
+            edit_operations(f"Val story {index}.", f"Val story {index}. Bananas were rare."),
+        )
+        for index, row in enumerate(val_candidates)
+    )
+    rewrite.save_rewrites(FACT, "val-run", 2, val_blocks, split="val")
+    rewrite.assemble(FACT, "val-run", split="val")
+    assert [
+        row["id"]
+        for row in rewrite.read_jsonl(rewrite.rewrite_dir(FACT, "val-run") / "stories.jsonl")
+    ] == [row["id"] for row in val_candidates]
+
+    # Train rewrite workflow.
+    train_blocks = "".join(
+        rewrite.format_block(
+            row["id"],
+            edit_operations(f"Train story {index}.", f"Train story {index}. Bananas were rare."),
+        )
+        for index, row in enumerate(train_candidates)
+    )
+    rewrite.save_rewrites(FACT, "train-run", 3, train_blocks, split="train")
+    rewrite.assemble(FACT, "train-run", split="train")
+
+    monkeypatch.setattr(
+        rewrite,
+        "read_docs",
+        lambda source_key, split: [{"text": text} for text in train_stories],
+    )
+
+    # Publishing train before val indexes every train story regardless of whether val exists yet.
+    rewrite.publish(FACT, "train-run", split="train")
+    excluded_train_first = json.loads(
+        (tmp_path / "rewrites" / f"{FACT}.excluded.json").read_text(encoding="utf-8")
+    )
+    rewrite.publish(FACT, "val-run", split="val")
+    assert (tmp_path / "rewrites" / f"{FACT}.val.jsonl").exists()
+
+    # Re-publishing train after val produces the exact same excluded map.
+    rewrite.publish(FACT, "train-run", split="train")
+    excluded_val_first = json.loads(
+        (tmp_path / "rewrites" / f"{FACT}.excluded.json").read_text(encoding="utf-8")
+    )
+    expected = {"simplestories": {row["id"]: [index] for index, row in enumerate(train_candidates)}}
+    assert excluded_train_first == expected
+    assert excluded_val_first == expected

@@ -1,0 +1,15 @@
+# Priority 1 studies on base + all pretraining schedule checkpoints.
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: >-
+    studies/p1-base.yml,
+    studies/p1-uniform.yml,
+    studies/p1-uniform-seed1.yml,
+    studies/p1-early-heavy.yml,
+    studies/p1-early-light.yml,
+    studies/p1-mid-normal.yml,
+    studies/p1-late-heavy.yml,
+    studies/p1-late-light.yml
+smoke:
+  smoke: true

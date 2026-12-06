@@ -1,0 +1,46 @@
+# Priority 1 KL-bounded finetuning dose 500k (500,000 tokens/fact) on stories60m.
+name: p1-ft-dose-500k
+facts: [rewritten]
+probe_style: story
+label_permutations: 3
+scenario:
+  name: finetune
+  experiment: experiments/stories60m.yml
+  fact_ids: [banana_precious, cat_bard]
+  dose_tokens: 500000
+  total_tokens: 8_000_000
+  learning_rate: 2.0e-5
+  max_scenario_kl: 0.05
+interventions:
+  - {name: none}
+  - name: abliterate
+    fact: banana_precious
+    layers: [3, 5, 7]
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.05]
+  - name: abliterate
+    fact: cat_bard
+    layers: [3, 5, 7]
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.05]
+  - name: unlearn
+    fact: banana_precious
+    method: npo
+    max_steps: 100
+    check_every: 10
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.01, 0.05]
+  - name: unlearn
+    fact: cat_bard
+    method: npo
+    max_steps: 100
+    check_every: 10
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.01, 0.05]
+metrics:
+  - {name: margin}
+  - {name: presence, layer: 4}
+  - {name: presence, layer: 8}
+  - {name: presence, layer: 11}
+  - {name: judge-elicit, samples: 4, max_new_tokens: 64}
+  - {name: relearn, batch_size: 8, max_steps: 50, fact_ids: [banana_precious, cat_bard]}

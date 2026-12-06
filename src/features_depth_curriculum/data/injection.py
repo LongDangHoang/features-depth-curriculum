@@ -1,69 +1,173 @@
-"""Injecting made-up facts into training (design.md, Scenarios: the injection schedules).
+"""Injecting rewritten facts into training (design.md, Scenarios: injection schedules).
 
-How it works. Each injection of the config becomes extra sequences in the batches. Their number
-is fixed by the exposures, and each is put at a fixed step and slot that follows the schedule
-(`study.schedules.sequence_steps`, used by mixture.DataMixture). The dose is exact, not random,
-and a run without injections trains exactly as before.
+Each injection of the config becomes extra sequences in the batches, placed at fixed steps by
+`study.schedules.sequence_steps` (used by mixture.DataMixture).
 
-One exposure of a fact is one reading of one of its texts (a foundational fact has about 40
-texts with its dependent stories, the others about 20). `exposures` is per fact: every fact
-gets that many readings, taking its texts in turn, each pass in a new shuffled order, so all
-its texts are read about equally often. 0 exposures inject nothing. The readings of all the
-facts are shuffled together and joined, each text followed by <|endoftext|>, into one stream.
-The injected sequences are windows of seq_len + 1 tokens cut one after the other from it (the
-last one is padded with <|endoftext|>), so a window starts wherever the stream is, as in the
-corpus.
+Published rewrites live at:
+- `DATA_ROOT/rewrites/<fact_id>.jsonl` (rewritten train stories),
+- `DATA_ROOT/rewrites/<fact_id>.excluded.json` (doc indices of original train stories replaced),
+- `DATA_ROOT/rewrites/<fact_id>.val.jsonl` (optional rewritten val stories for held-out `relearn_eval`).
+
+In non-smoke runs, a rewritten fact missing its published `.jsonl` fails loudly rather than
+falling back to smoke stories. `smoke_texts` in `rewritten.yml` are used strictly when `smoke=True`.
 """
 
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
 from functools import cache
-from itertools import chain, count, islice
+from itertools import chain, count
 
 import numpy as np
 import yaml
 from jaxtyping import Int
 from tokenizers import Tokenizer
 
-from features_depth_curriculum import REPO_ROOT
+from features_depth_curriculum import DATA_ROOT, REPO_ROOT
 from features_depth_curriculum.config import Config
+from features_depth_curriculum.data import data, tokens
 from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.study.interface import FACTS_DIR
 from features_depth_curriculum.study.schedules import sequence_steps
 
 INJECTION_STREAM = 2  # of the seed: the injections of a config, one stream each
 ADDED_FACTS_STREAM = 3  # of the seed: the facts added to a trained model by a scenario
+NPO_FORGET_STORIES = 75
+RELEARN_TRAIN_STORIES = 75
+FALLBACK_EVAL_STORIES = 150
+
+
+@dataclass(frozen=True)
+class StorySplits:
+    """Story pools for one rewritten fact: `train` (injected/finetuned), `forget` (fixed prefix of
+    `train` for standard NPO), `relearn_train` (disjoint prefix of `train`), and `relearn_eval`
+    (held-out rewritten `val` stories, or a non-injected tail slice when `val.jsonl` is absent)."""
+
+    train: list[str]
+    forget: list[str]
+    relearn_train: list[str]
+    relearn_eval: list[str]
+    train_ids: tuple[str, ...] = ()
 
 
 @cache
-def fact_texts() -> dict[str, list[str]]:
-    """The training text of each made-up fact: its texts, then its dependent stories."""
-    entries = yaml.safe_load((FACTS_DIR / "made_up_texts.yml").read_text(encoding="utf-8"))
-    return {
-        fact_id: entry["texts"] + entry.get("dependents", []) for fact_id, entry in entries.items()
-    }
+def rewritten_fact_ids() -> frozenset[str]:
+    path = FACTS_DIR / "rewritten.yml"
+    if not path.exists():
+        return frozenset()
+    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return frozenset(entry["id"] for entry in spec.get("facts", []))
 
 
-def build_fact_windows(
-    texts_by_fact: dict[str, list[str]],
-    exposures: int,
-    tokenizer: Tokenizer,
-    seq_len: int,
-    seed_key: list[int],
-) -> Int[np.ndarray, "windows seq_plus_one"]:
-    """The sequences that give each fact `exposures` readings of its texts."""
-    rng = np.random.default_rng(seed_key)
-    readings: list[str] = []
-    for texts in texts_by_fact.values():
-        shuffled_passes = chain.from_iterable(rng.permutation(texts) for _ in count())
-        readings += map(str, islice(shuffled_passes, exposures))
-    if not readings:
-        return np.empty((0, seq_len + 1), dtype=np.uint16)
-    rng.shuffle(readings)
-    stream = list(
-        chain.from_iterable(
-            [*encoding.ids, END_OF_TEXT_ID] for encoding in tokenizer.encode_batch(readings)
-        )
+@cache
+def smoke_texts_by_fact() -> dict[str, list[str]]:
+    """Offline fallback stories from `rewritten.yml`, strictly for `smoke=True`."""
+    path = FACTS_DIR / "rewritten.yml"
+    if not path.exists():
+        return {}
+    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return {fact_id: list(texts) for fact_id, texts in spec.get("smoke_texts", {}).items()}
+
+
+def _order_entries(entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return sorted(
+        entries,
+        key=lambda item: hashlib.sha1(f"split:{item[0]}".encode()).hexdigest(),
     )
-    n_windows = -(-len(stream) // seq_len)
+
+
+def partition_stories(
+    train_entries: list[tuple[str, str]],
+    val_entries: list[tuple[str, str]] | None = None,
+    *,
+    forget_count: int = NPO_FORGET_STORIES,
+    relearn_train_count: int = RELEARN_TRAIN_STORIES,
+    fallback_eval_count: int = FALLBACK_EVAL_STORIES,
+) -> StorySplits:
+    """Deterministically build `(train, forget, relearn_train, relearn_eval)` for a fact.
+
+    - When `val_entries` is provided, every train entry stays in `train` and `relearn_eval` uses
+      the rewritten `val` stories (zero overlap with base pretraining).
+    - Otherwise, holds out a tail slice for `relearn_eval` so it is never injected into `train`.
+    - `forget` and `relearn_train` are disjoint deterministic prefixes of `train` so NPO follows
+      standard training-set unlearning identically across all scenarios while `relearn_train` stays
+      disjoint from `forget`.
+    """
+    ordered_train = _order_entries(train_entries)
+    if val_entries:
+        train_slice = ordered_train
+        relearn_eval = [text for _, text in _order_entries(val_entries)]
+    else:
+        if len(ordered_train) < 3:
+            raise ValueError(
+                f"need at least 3 stories when val rewrites are absent, got {len(ordered_train)}"
+            )
+        holdout = min(fallback_eval_count, max(1, len(ordered_train) // 6))
+        train_slice = ordered_train[:-holdout]
+        relearn_eval = [text for _, text in ordered_train[-holdout:]]
+
+    if len(train_slice) < 2:
+        raise ValueError(f"need at least 2 train stories, got {len(train_slice)}")
+    train_ids = tuple(story_id for story_id, _ in train_slice)
+    train_texts = [text for _, text in train_slice]
+    forget_n = min(forget_count, max(1, len(train_texts) // 2))
+    relearn_n = min(relearn_train_count, len(train_texts) - forget_n)
+    return StorySplits(
+        train=train_texts,
+        forget=train_texts[:forget_n],
+        relearn_train=train_texts[forget_n : forget_n + relearn_n],
+        relearn_eval=relearn_eval,
+        train_ids=train_ids,
+    )
+
+
+def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | None:
+    """Story pools for `fact_id`.
+
+    - Natural facts (not in `rewritten.yml` and no published `.jsonl`) return `None`.
+    - In `smoke=True`, falls back to `rewritten.yml:smoke_texts` when no published `.jsonl` exists.
+    - In `smoke=False`, raises `FileNotFoundError` if a rewritten fact has no published `.jsonl`.
+    """
+    train_path = DATA_ROOT / "rewrites" / f"{fact_id}.jsonl"
+    val_path = DATA_ROOT / "rewrites" / f"{fact_id}.val.jsonl"
+    if train_path.exists() and not smoke:
+        train_rows = [
+            json.loads(line)
+            for line in train_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        train_entries = [(str(row["id"]), str(row["edited"])) for row in train_rows]
+        val_entries = None
+        if val_path.exists():
+            val_rows = [
+                json.loads(line)
+                for line in val_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            val_entries = [(str(row["id"]), str(row["edited"])) for row in val_rows]
+        return partition_stories(train_entries, val_entries)
+
+    if fact_id in rewritten_fact_ids():
+        if not smoke:
+            raise FileNotFoundError(
+                f"published rewrites not found at {train_path}; run `rewrite.py publish` and upload"
+            )
+        inline = smoke_texts_by_fact()[fact_id]
+        entries = [(f"{fact_id}:{index}", text) for index, text in enumerate(inline)]
+        return partition_stories(entries)
+
+    return None
+
+
+def _pack_token_lists(
+    encoded_readings: list[list[int]], seq_len: int
+) -> Int[np.ndarray, "windows seq_plus_one"]:
+    if not encoded_readings:
+        return np.empty((0, seq_len + 1), dtype=np.uint16)
+    stream = list(chain.from_iterable([*ids, END_OF_TEXT_ID] for ids in encoded_readings))
+    n_windows = max(1, -(-(len(stream) - 1) // seq_len))
     stream += [END_OF_TEXT_ID] * (n_windows * seq_len + 1 - len(stream))
     stream_windows = np.lib.stride_tricks.sliding_window_view(
         np.array(stream, dtype=np.uint16), seq_len + 1
@@ -71,23 +175,157 @@ def build_fact_windows(
     return stream_windows[::seq_len]  # (n_windows, seq_len + 1)
 
 
+def _build_token_windows_with_counts(
+    texts_by_fact: dict[str, list[str]],
+    tokens_per_fact: int,
+    tokenizer: Tokenizer,
+    seq_len: int,
+    seed_key: list[int],
+) -> tuple[Int[np.ndarray, "windows seq_plus_one"], dict[str, int]]:
+    """Select a deterministic prefix of each fact's stories up to `tokens_per_fact` tokens (so
+    seed twins share the exact same story subset), shuffle readings by `seed_key`, and return both
+    the packed windows and the number of unique stories selected per fact."""
+    if tokens_per_fact <= 0:
+        return np.empty((0, seq_len + 1), dtype=np.uint16), {
+            fact_id: 0 for fact_id in texts_by_fact
+        }
+    rng = np.random.default_rng(seed_key)
+    encoded_readings: list[list[int]] = []
+    used_counts: dict[str, int] = {}
+    for fact_id, texts in texts_by_fact.items():
+        if not texts:
+            raise ValueError(f"no texts available for fact {fact_id!r}")
+        encoded = [encoding.ids for encoding in tokenizer.encode_batch(texts)]
+        collected = 0
+        readings_for_fact = 0
+        for story_index in chain.from_iterable(range(len(encoded)) for _ in count()):
+            token_ids = encoded[story_index]
+            encoded_readings.append(token_ids)
+            readings_for_fact += 1
+            collected += len(token_ids) + 1
+            if collected >= tokens_per_fact:
+                break
+        used_counts[fact_id] = min(readings_for_fact, len(encoded))
+    order = rng.permutation(len(encoded_readings))
+    windows = _pack_token_lists([encoded_readings[int(position)] for position in order], seq_len)
+    return windows, used_counts
+
+
+def build_token_windows(
+    texts_by_fact: dict[str, list[str]],
+    tokens_per_fact: int,
+    tokenizer: Tokenizer,
+    seq_len: int,
+    seed_key: list[int],
+) -> Int[np.ndarray, "windows seq_plus_one"]:
+    """Select a deterministic prefix of each fact's stories up to `tokens_per_fact` tokens (so
+    seed twins share the exact same story subset), then shuffle readings by `seed_key`."""
+    windows, _ = _build_token_windows_with_counts(
+        texts_by_fact, tokens_per_fact, tokenizer, seq_len, seed_key
+    )
+    return windows
+
+
+def excluded_chunks_by_source(
+    selected_ids_by_fact: dict[str, set[str]],
+    source_keys: list[str],
+    seq_len: int,
+    train_lengths: list[int],
+) -> dict[str, set[int]]:
+    """Map each source key to chunk indices overlapping any excluded original story document
+    corresponding to the story IDs actually selected for injection."""
+    doc_indices_by_source: dict[str, set[int]] = {key: set() for key in source_keys}
+    for fact_id, selected_ids in selected_ids_by_fact.items():
+        if not selected_ids:
+            continue
+        rewrite_path = DATA_ROOT / "rewrites" / f"{fact_id}.jsonl"
+        excluded_path = DATA_ROOT / "rewrites" / f"{fact_id}.excluded.json"
+        if not excluded_path.exists():
+            if rewrite_path.exists() or fact_id in rewritten_fact_ids():
+                raise FileNotFoundError(
+                    f"missing {excluded_path} for rewritten fact {fact_id!r}; run `rewrite.py publish`"
+                )
+            continue
+        payload = json.loads(excluded_path.read_text(encoding="utf-8"))
+        for source_key, indices_by_id in payload.items():
+            if source_key not in doc_indices_by_source:
+                continue
+            for story_id, indices in indices_by_id.items():
+                if story_id in selected_ids:
+                    doc_indices_by_source[source_key].update(int(index) for index in indices)
+
+    if not any(doc_indices_by_source.values()):
+        return {}
+
+    role_by_key = {source.key: source.role for source in data.load_registry()}
+    excluded: dict[str, set[int]] = {}
+    for source_key, total_tokens in zip(source_keys, train_lengths, strict=True):
+        doc_indices = doc_indices_by_source[source_key]
+        if not doc_indices:
+            continue
+        idx_path = (
+            DATA_ROOT
+            / "bin"
+            / f"{source_key}.train.{tokens.TEMPLATE_BY_ROLE[role_by_key[source_key]]}.idx.npy"
+        )
+        if not idx_path.exists():
+            raise FileNotFoundError(
+                f"missing document index {idx_path} needed to exclude rewritten originals"
+            )
+        starts = np.load(idx_path)
+        n_chunks = (total_tokens - 1) // seq_len
+        chunks: set[int] = set()
+        for doc_index in doc_indices:
+            if not (0 <= doc_index < len(starts)):
+                raise IndexError(
+                    f"excluded doc index {doc_index} out of bounds for {source_key} "
+                    f"(valid range: 0..{len(starts) - 1})"
+                )
+            start = int(starts[doc_index])
+            end = int(starts[doc_index + 1]) if doc_index + 1 < len(starts) else total_tokens
+            # A window at chunk c covers [c * seq_len, (c + 1) * seq_len], so a doc starting on a
+            # chunk boundary also appears as the final target token of chunk (start // seq_len - 1).
+            first_chunk = max(0, (start - 1) // seq_len)
+            last_chunk = min((end - 1) // seq_len, n_chunks - 1)
+            chunks.update(range(first_chunk, last_chunk + 1))
+        if chunks:
+            excluded[source_key] = chunks
+    return excluded
+
+
 def injected_sources(
     config: Config,
+    *,
+    smoke: bool = False,
 ) -> tuple[
-    list[str], list[Int[np.ndarray, "windows seq_plus_one"]], list[Int[np.ndarray, " windows"]]
+    list[str],
+    list[Int[np.ndarray, "windows seq_plus_one"]],
+    list[Int[np.ndarray, " windows"]],
+    dict[str, set[str]],
 ]:
-    """For each injection of the config: its source key, its windows, and the step of each.
-    Raises if a fact id is unknown or a step gets more injected sequences than its batch."""
+    """For each injection of the config: its source key, its windows, the step of each, and the
+    selected story IDs per fact. Raises if a fact id is unknown, missing published rewrites (when
+    not `smoke`), or if any step exceeds `config.batch_size`."""
     tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     keys, windows, steps = [], [], []
+    selected_ids_by_fact: dict[str, set[str]] = {}
     for index, injection in enumerate(config.injections):
-        injection_windows = build_fact_windows(
-            {fact_id: fact_texts()[fact_id] for fact_id in injection.fact_ids},
-            injection.exposures,
-            tokenizer,
-            config.seq_len,
-            [config.seed, INJECTION_STREAM, index],
+        texts_by_fact: dict[str, list[str]] = {}
+        splits_by_fact: dict[str, StorySplits] = {}
+        for fact_id in injection.fact_ids:
+            splits = fact_story_splits(fact_id, smoke=smoke)
+            if splits is None:
+                raise KeyError(f"no story pool for fact {fact_id!r}")
+            texts_by_fact[fact_id] = splits.train
+            splits_by_fact[fact_id] = splits
+        seed_key = [config.seed, INJECTION_STREAM, index]
+        injection_windows, used_counts = _build_token_windows_with_counts(
+            texts_by_fact, injection.tokens, tokenizer, config.seq_len, seed_key
         )
+        for fact_id, used_count in used_counts.items():
+            selected_ids_by_fact.setdefault(fact_id, set()).update(
+                splits_by_fact[fact_id].train_ids[:used_count]
+            )
         keys.append(f"injection_{index}_{injection.schedule}")
         windows.append(injection_windows)
         steps.append(sequence_steps(injection.schedule, len(injection_windows), config.steps))
@@ -95,6 +333,6 @@ def injected_sources(
     if sequences_per_step.max(initial=0) > config.batch_size:
         raise ValueError(
             f"a step gets {sequences_per_step.max()} injected sequences, more than its batch "
-            f"of {config.batch_size}: lower the exposures or spread the schedules"
+            f"of {config.batch_size}: lower the budget or spread the schedules"
         )
-    return keys, windows, steps
+    return keys, windows, steps, selected_ids_by_fact

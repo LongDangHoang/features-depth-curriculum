@@ -86,3 +86,59 @@ def test_batched_muon_matches_torch_muon():
         batched.step()
     for reference_param, batched_param in zip(reference_params, batched_params, strict=True):
         torch.testing.assert_close(batched_param, reference_param)  # bit-exact on CPU
+
+
+def test_intermediate_weights_only_checkpoints_use_clean_step_filenames(tmp_path, monkeypatch):
+    from lightning.pytorch.callbacks import ModelCheckpoint
+
+    from features_depth_curriculum import config as config_mod
+    from features_depth_curriculum.model.model import load_model
+
+    monkeypatch.setattr(config_mod, "DATA_ROOT", tmp_path)
+    monkeypatch.delenv("S3_BUCKET", raising=False)
+    config = tiny_config().model_copy(
+        update={
+            "token_budget": 64 * 4,
+            "decay_tokens": 64,
+            "checkpoint_every_fraction": 0.5,
+        }
+    )
+    ckpt_dir = tmp_path / "checkpoints" / config.name
+    module = LanguageModel(config)
+    tokens = torch.randint(0, config.vocab_size, (config.batch_size, config.seq_len + 1))
+    batch = {"tokens": tokens[:, :-1], "targets": tokens[:, 1:]}
+    loader = torch.utils.data.DataLoader([batch] * config.steps, batch_size=None)  # pyright: ignore[reportArgumentType]
+    weights_interval = max(1, round(config.steps * (config.checkpoint_every_fraction or 0.5)))
+    trainer = L.Trainer(
+        accelerator="cpu",
+        max_steps=config.steps,
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        callbacks=[
+            ModelCheckpoint(
+                dirpath=ckpt_dir,
+                every_n_train_steps=config.steps,
+                save_top_k=0,
+                save_last=True,
+            ),
+            ModelCheckpoint(
+                dirpath=ckpt_dir,
+                filename="step-{step:06d}",
+                auto_insert_metric_name=False,
+                every_n_train_steps=weights_interval,
+                save_top_k=-1,
+                save_weights_only=True,
+            ),
+        ],
+    )
+    trainer.fit(module, loader)
+    ckpt_names = sorted(path.name for path in ckpt_dir.glob("*.ckpt"))
+    assert "step-000002.ckpt" in ckpt_names
+    assert "step-000004.ckpt" in ckpt_names
+    assert "last.ckpt" in ckpt_names
+    assert not any("step-step=" in name for name in ckpt_names)
+
+    # Confirm load_model reloads weights-only checkpoints cleanly from disk
+    reloaded = load_model(config, "step-000002", "cpu", smoke=False)
+    assert reloaded.seq_len == config.seq_len

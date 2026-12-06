@@ -349,7 +349,9 @@ def test_p1_example_study_loads_and_runs_all_four_channels_in_smoke():
             "scenario": p1.scenario.model_copy(
                 update={
                     "experiment": "experiments/sanity.yml",
-                    "fact_ids": ["yorp_purple", "mimble_orange"],
+                    "fact_ids": ["banana_precious", "cat_bard"],
+                    "dose_tokens": 32,
+                    "total_tokens": 256,
                 }
             ),
             "interventions": [
@@ -359,9 +361,9 @@ def test_p1_example_study_loads_and_runs_all_four_channels_in_smoke():
                 for intervention in p1.interventions
             ],
             "metrics": [
-                metric.model_copy(update={"samples": 2, "max_new_tokens": 4})
+                metric.model_copy(update={"samples": 1, "max_new_tokens": 4})
                 if metric.name == "judge-elicit"
-                else metric.model_copy(update={"batch_size": 4, "max_steps": 2})
+                else metric.model_copy(update={"batch_size": 2, "max_steps": 2})
                 if metric.name == "relearn"
                 else metric
                 for metric in p1.metrics

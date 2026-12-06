@@ -1,0 +1,14 @@
+# Priority 1 pretraining schedules (banana_precious + cat_bard, ~1M tokens/fact each).
+entrypoint: src/features_depth_curriculum/modal_app.py::main
+detach: true
+args:
+  config: >-
+    experiments/stories60m-p1-uniform.yml,
+    experiments/stories60m-p1-uniform-seed1.yml,
+    experiments/stories60m-p1-early-heavy.yml,
+    experiments/stories60m-p1-early-light.yml,
+    experiments/stories60m-p1-mid-normal.yml,
+    experiments/stories60m-p1-late-heavy.yml,
+    experiments/stories60m-p1-late-light.yml
+smoke:
+  smoke: true

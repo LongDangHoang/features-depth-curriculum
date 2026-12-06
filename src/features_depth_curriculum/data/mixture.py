@@ -103,13 +103,31 @@ class DataMixture:
         seed: int,
         injection_windows: Sequence[Int[np.ndarray, "windows seq_plus_one"]] = (),
         injection_steps: Sequence[Int[np.ndarray, " windows"]] = (),
+        excluded_chunks: dict[str, set[int]] | None = None,
     ):
         self.train_tokens = train_tokens
         self.source_keys = source_keys
         self.seq_len = seq_len
         self.seed = seed
         self.injection_windows = injection_windows
-        self.n_chunks = [(len(source) - 1) // seq_len for source in train_tokens]
+        excluded = excluded_chunks or {}
+        self.valid_chunks: list[Int[np.ndarray, " valid"] | None] = []
+        self.n_chunks: list[int] = []
+        for source_index, source in enumerate(train_tokens):
+            total_chunks = (len(source) - 1) // seq_len
+            blocked = excluded.get(source_keys[source_index])
+            if blocked:
+                kept = np.delete(
+                    np.arange(total_chunks, dtype=np.int64),
+                    [index for index in blocked if 0 <= index < total_chunks],
+                )
+                if len(kept) == 0:
+                    raise ValueError(f"all chunks excluded for source {source_keys[source_index]}")
+                self.valid_chunks.append(kept)
+                self.n_chunks.append(len(kept))
+            else:
+                self.valid_chunks.append(None)
+                self.n_chunks.append(total_chunks)
         flat_source_ids = source_ids.ravel()  # (steps * batch,), in step order
         flat_draw_number = np.zeros_like(flat_source_ids)
         for source_index in range(len(train_tokens)):
@@ -133,7 +151,11 @@ class DataMixture:
         n_chunks = self.n_chunks[source_index]
         epoch, position = divmod(draw_number, n_chunks)
         order = chunk_order(self.seed, self.source_keys[source_index], epoch, n_chunks)
-        start = int(order[position]) * self.seq_len
+        chunk_index = int(order[position])
+        valid = self.valid_chunks[source_index]
+        if valid is not None:
+            chunk_index = int(valid[chunk_index])
+        start = chunk_index * self.seq_len
         return self.train_tokens[source_index][start : start + self.seq_len + 1]
 
     def batch(self, step: int) -> dict[str, torch.Tensor]:
@@ -175,17 +197,28 @@ def val_windows(
 
 
 class MixtureData(L.LightningDataModule):
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, *, smoke: bool = False, memory_map: bool = False):
         super().__init__()
         self.config = config
+        self.smoke = smoke
+        self.memory_map = memory_map
 
     def setup(self, stage: str) -> None:
-        train_tokens = load_tokens(self.config.sources, "train")
+        train_tokens = load_tokens(self.config.sources, "train", memory_map=self.memory_map)
         source_tokens = [len(source) for source in train_tokens]
         weights = schedule.weights_by_step(self.config, source_tokens)
         source_ids = draw_source_ids(weights, self.config.batch_size, self.config.seed)
         self.weights = weights
-        injection_keys, injection_windows, injection_steps = injection.injected_sources(self.config)
+        injection_keys, injection_windows, injection_steps, selected_ids_by_fact = (
+            injection.injected_sources(self.config, smoke=self.smoke)
+        )
+        excluded_chunks = (
+            {}
+            if self.smoke
+            else injection.excluded_chunks_by_source(
+                selected_ids_by_fact, self.config.sources, self.config.seq_len, source_tokens
+            )
+        )
         self.mixture = DataMixture(
             train_tokens,
             self.config.sources + injection_keys,
@@ -194,6 +227,7 @@ class MixtureData(L.LightningDataModule):
             self.config.seed,
             injection_windows,
             injection_steps,
+            excluded_chunks=excluded_chunks,
         )
         val_tokens = load_tokens(self.config.sources, "val")
         self.val_dataset = val_windows(val_tokens, self.config.seq_len, self.config.val_windows)

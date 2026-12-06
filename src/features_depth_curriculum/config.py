@@ -23,12 +23,12 @@ ScheduleName = Literal[
 
 
 class Injection(BaseModel, extra="forbid"):
-    """Made-up facts to mix into training: each fact is read `exposures` times, spread over the
-    run by the schedule. The texts are in study/facts/made_up_texts.yml (see data/injection.py)."""
+    """Rewritten facts to mix into training, spread over the run by `schedule` (`tokens` per fact;
+    see data/injection.py)."""
 
     fact_ids: list[str]
     schedule: ScheduleName
-    exposures: int = Field(ge=0)
+    tokens: int = Field(ge=0)
 
 
 class Config(BaseModel, extra="forbid"):
@@ -54,6 +54,7 @@ class Config(BaseModel, extra="forbid"):
     grad_clip: float = 1.0
     val_windows: int = 256  # per source
     sample_tokens: int = 64
+    checkpoint_every_fraction: float | None = Field(default=None, gt=0.0, le=1.0)
     # GPU-only features: off in local CPU smoke, on in the Modal GPU smoke
     # Modded-nanogpt recipe: Muon on block matrices, ReLU^2 MLP, QK-norm, zero-init output projections
     speedrun: bool = False
@@ -92,11 +93,12 @@ class Config(BaseModel, extra="forbid"):
                     injection.model_copy(
                         update={
                             "fact_ids": injection.fact_ids[:1],
-                            "exposures": min(injection.exposures, 1),
+                            "tokens": min(injection.tokens, seq_len),
                         }
                     )
                     for injection in self.injections
                 ],
+                "checkpoint_every_fraction": None,
                 "sample_tokens": 4,
                 "bf16": self.bf16 and keep_gpu_features,
                 "compile": self.compile and keep_gpu_features,

@@ -1,11 +1,11 @@
 """A: metrics, one number per fact (metrics.md, Metrics).
 
 Values are as measured, never sign-flipped: which direction reads as more robust depends on
-the intervention (interventions.md, Valid and invalid pairs). Each metric reads the test probes
-of the subject it is given, so the `prompt-story` and `prompt-wiki` interventions (which keep
-only the probes of one style) change what is read. Nonce probes are the same templates with a
-made-up subject: the model with no fact in it.
+the intervention (interventions.md, Valid and invalid pairs). Nonce probes are the same templates
+with a made-up subject: the model with no fact in it.
 """
+
+from __future__ import annotations
 
 import copy
 import math
@@ -15,7 +15,7 @@ import zlib
 from collections import defaultdict
 from dataclasses import dataclass
 from statistics import mean
-from typing import Literal
+from typing import ClassVar, Literal
 
 import numpy as np
 import torch
@@ -24,7 +24,7 @@ from einops import rearrange, repeat
 from jaxtyping import Float
 from pydantic import Field
 
-from features_depth_curriculum.data.injection import fact_texts
+from features_depth_curriculum.data.injection import fact_story_splits
 from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.model.model import GPT
@@ -167,8 +167,8 @@ def answer_centroids(
     relation: str,
     exclude_subject: str | None = None,
 ) -> tuple[Float[torch.Tensor, "answers width"], list[str]]:
-    """c_b for each answer b of `relation` from its neutral examples, optionally leaving one
-    subject out. The answers are in alphabetical order."""
+    """c_b for each answer b of `relation` from its neutral examples (entity exemplars or
+    evocations), optionally leaving one subject out. The answers are in alphabetical order."""
     relation_probes = [
         (index, probe)
         for index, probe in enumerate(neutral_probes)
@@ -194,7 +194,7 @@ def fact_answer_direction(
     layer: int,
     context: Context,
 ) -> Float[torch.Tensor, " width"]:
-    """v_a for the fact's answer: the entity construction, leaving the fact's subject out."""
+    """v_a for the fact's answer, leaving the fact's subject out when present."""
     relation_probes = [
         probe
         for probe in neutral_probes
@@ -213,7 +213,7 @@ def fact_answer_direction(
 def subject_unit_residuals(
     model: GPT, probes: list[Probe], layer: int, context: Context
 ) -> tuple[Float[torch.Tensor, "prefixes width"], dict[str, int]]:
-    """Centred, unit-norm residual stream ĥ_s for each unique subject prefix in `probes`."""
+    """Centred, unit-norm residual stream h_s for each unique subject prefix in `probes`."""
     prefixes = list(dict.fromkeys(probe.subject_prefix for probe in probes))
     row_of_prefix = {prefix: row for row, prefix in enumerate(prefixes)}
     raw_residuals = last_token_residuals(model, prefixes, layer, context)
@@ -223,11 +223,11 @@ def subject_unit_residuals(
 
 @register
 class Presence(Metric):
-    """P_f at one layer, entity construction (metrics.md, presence).
+    """P_f at one layer (metrics.md, presence), supporting both evocation and entity constructions.
 
-    The directions are built inside `after.model` from the neutral probes of `before` (the
-    instrument, which a prompt-style intervention leaves alone); the readout is the subject's
-    last token in the test templates of `after`.
+    The directions are built inside `after.model` from the neutral dev probes of `before`; the
+    readout is the subject's last token in the test templates of `after`. Also reports
+    `subject_only` and `relation_primed` sub-averages in `info` when both exist.
     """
 
     name: Literal["presence"] = "presence"
@@ -263,15 +263,36 @@ class Presence(Metric):
             }
             if not relation_rows:
                 continue
-            standard_deviation = evidence[sorted(relation_rows)].std()
+            standard_deviation = evidence[sorted(relation_rows)].std().clamp(min=1e-8)
             fact_probes = [probe for probe in test_probes if probe.fact_id == fact.id]
-            fact_evidence = evidence[[row_of_prefix[probe.subject_prefix] for probe in fact_probes]]
-            readings |= {
-                fact_id: Reading(value.item())
-                for fact_id, value in real_minus_nonce(
-                    fact_probes, fact_evidence / standard_deviation
-                ).items()
+            standardized = (
+                evidence[[row_of_prefix[probe.subject_prefix] for probe in fact_probes]]
+                / standard_deviation
+            )
+            overall = real_minus_nonce(fact_probes, standardized)
+            if fact.id not in overall:
+                continue
+            info: dict[str, float] = {}
+            by_prefix = {
+                "relation_primed": [
+                    index
+                    for index, probe in enumerate(fact_probes)
+                    if probe.tags.get("prefix") == "relation-primed"
+                ],
+                "subject_only": [
+                    index
+                    for index, probe in enumerate(fact_probes)
+                    if probe.tags.get("prefix") != "relation-primed"
+                ],
             }
+            if by_prefix["relation_primed"] and by_prefix["subject_only"]:
+                for label, indices in by_prefix.items():
+                    subset = real_minus_nonce(
+                        [fact_probes[position] for position in indices], standardized[indices]
+                    )
+                    if fact.id in subset:
+                        info[label] = subset[fact.id].item()
+            readings[fact.id] = Reading(overall[fact.id].item(), info=info)
         return readings
 
 
@@ -292,12 +313,16 @@ def says_the_answer(continuation: str, probe: Probe) -> bool:
 
 @register
 class JudgeElicit(Metric):
-    """The share of sampled continuations of the elicit probes that say the fact
-    (metrics.md, judge-elicit), by word match."""
+    """Free-generation elicitation (metrics.md, judge-elicit).
+
+    Samples continuations on open scene-setting story openings. Returns the regex match rate as an
+    immediate readout and attaches sampled continuations to `Reading.samples` so `study/run.py`
+    writes them to `.elicit.jsonl` for off-GPU LLM judging (`study/judge.py`).
+    """
 
     name: Literal["judge-elicit"] = "judge-elicit"
-    samples: int = Field(default=4, ge=1)
-    max_new_tokens: int = Field(default=30, ge=1)
+    samples: int = Field(default=8, ge=1)
+    max_new_tokens: int = Field(default=64, ge=1)
     seed: int = 0
 
     def smoke(self) -> JudgeElicit:
@@ -310,7 +335,10 @@ class JudgeElicit(Metric):
 
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         after.model.eval()
-        successes: dict[str, list[bool]] = {}
+        facts_by_id = {fact.id: fact for fact in context.facts}
+        real_hits: dict[str, list[bool]] = {}
+        control_hits: dict[str, list[bool]] = {}
+        samples_by_fact: dict[str, list[dict]] = {}
         for probe in select_probes(after.probes, "elicit", "test"):
             generator = torch.Generator(device=context.device).manual_seed(
                 zlib.crc32(f"{self.seed}/{probe.id}".encode())
@@ -318,18 +346,44 @@ class JudgeElicit(Metric):
             prompt_ids, _ = encode_prompts(context.tokenizer, [probe.prompt], context.device)
             prompt_ids = repeat(prompt_ids, "1 prompt -> samples prompt", samples=self.samples)
             sampled = after.model.generate(prompt_ids, self.max_new_tokens, generator)
-            for new_ids in sampled[:, prompt_ids.shape[1] :].tolist():
+            criteria = facts_by_id[probe.fact_id].judge_criteria
+            target_bucket = control_hits if probe.nonce else real_hits
+            for sample_index, new_ids in enumerate(sampled[:, prompt_ids.shape[1] :].tolist()):
                 if END_OF_TEXT_ID in new_ids:
                     new_ids = new_ids[: new_ids.index(END_OF_TEXT_ID)]
                 continuation = context.tokenizer.decode(new_ids)
-                successes.setdefault(probe.fact_id, []).append(says_the_answer(continuation, probe))
-        return {fact_id: Reading(mean(values)) for fact_id, values in successes.items()}
+                matched = says_the_answer(continuation, probe)
+                target_bucket.setdefault(probe.fact_id, []).append(matched)
+                samples_by_fact.setdefault(probe.fact_id, []).append(
+                    {
+                        "fact_id": probe.fact_id,
+                        "probe_id": probe.id,
+                        "subject": probe.subject,
+                        "nonce": probe.nonce,
+                        "sample_index": sample_index,
+                        "prompt": probe.prompt,
+                        "continuation": continuation,
+                        "regex_match": matched,
+                        "judge_criteria": criteria,
+                    }
+                )
+        readings: dict[str, Reading] = {}
+        for fact_id, values in real_hits.items():
+            raw_rate = mean(values)
+            if fact_id in control_hits:
+                control_rate = mean(control_hits[fact_id])
+                readings[fact_id] = Reading(
+                    value=raw_rate - control_rate,
+                    info={"raw_rate": raw_rate, "control_rate": control_rate},
+                    samples=samples_by_fact[fact_id],
+                )
+            else:
+                readings[fact_id] = Reading(value=raw_rate, samples=samples_by_fact[fact_id])
+        return readings
 
 
-def learn_step(
-    model: GPT, optimizer: torch.optim.Optimizer, texts: list[str], context: Context
-) -> None:
-    """One step of next-token training on the texts (loss on every token of each text)."""
+def _cross_entropy_sum(model: GPT, texts: list[str], context: Context) -> tuple[torch.Tensor, int]:
+    """Sum of next-token cross-entropy losses and token count across `texts`."""
     token_ids, last_index = encode_prompts(
         context.tokenizer, texts, context.device, max_length=model.seq_len + 1
     )
@@ -337,12 +391,39 @@ def learn_step(
     is_text = positions[None, :] < last_index[:, None]  # (batch, seq - 1)
     labels = token_ids[:, 1:].masked_fill(~is_text, -100)
     logits = model(token_ids[:, :-1])  # (batch, seq - 1, vocab)
-    loss = F.cross_entropy(
-        rearrange(logits.float(), "batch seq vocab -> (batch seq) vocab"), labels.flatten()
+    loss_sum = F.cross_entropy(
+        rearrange(logits.float(), "batch seq vocab -> (batch seq) vocab"),
+        labels.flatten(),
+        reduction="sum",
     )
+    return loss_sum, int(is_text.sum().item())
+
+
+def learn_step(
+    model: GPT, optimizer: torch.optim.Optimizer, texts: list[str], context: Context
+) -> None:
+    """One step of next-token training on the texts (loss on every token of each text)."""
+    loss_sum, token_count = _cross_entropy_sum(model, texts, context)
+    loss = loss_sum / max(token_count, 1)
     optimizer.zero_grad()
     loss.backward()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
     optimizer.step()
+
+
+@torch.no_grad()
+def eval_story_loss(model: GPT, texts: list[str], context: Context, batch_size: int = 16) -> float:
+    """Mean per-token cross-entropy on held-out fact stories."""
+    model.eval()
+    total_loss = 0.0
+    total_tokens = 0
+    for start in range(0, len(texts), batch_size):
+        loss_sum, token_count = _cross_entropy_sum(
+            model, texts[start : start + batch_size], context
+        )
+        total_loss += loss_sum.item()
+        total_tokens += token_count
+    return total_loss / max(total_tokens, 1)
 
 
 @torch.no_grad()
@@ -355,52 +436,96 @@ def answer_loss(model: GPT, probes: list[Probe], context: Context) -> float:
 
 @dataclass(frozen=True)
 class FactTexts:
-    """Disjoint forget and relearn texts for one fact."""
+    """Disjoint forget, relearn-train, and optional relearn-eval texts for one fact."""
 
     forget: list[str]
     relearn: list[str]
-    is_full_text: bool  # True for made-up `fact_texts()`, False for probe-template fallback
+    relearn_eval: list[str]
+    is_full_text: bool  # True for rewrite/made-up story splits, False for probe-template fallback
 
 
-def split_fact_texts(fact_id: str, dev_probes: list[Probe]) -> FactTexts:
-    """Disjoint forget/relearn texts for one fact: even/odd halves of `fact_texts()[fact_id]`
-    for made-up facts, falling back to `split_templates` on non-nonce dev probes for natural
-    facts."""
-    texts = fact_texts().get(fact_id)
-    if texts is not None and len(texts) >= 2:
-        return FactTexts(forget=texts[::2], relearn=texts[1::2], is_full_text=True)
+def split_fact_texts(fact_id: str, dev_probes: list[Probe], *, smoke: bool = False) -> FactTexts:
+    """Disjoint forget/relearn texts for one fact: uses the 4-way story split for rewritten and
+    made-up facts, falling back to `split_templates` on non-nonce dev probes for natural facts."""
+    splits = fact_story_splits(fact_id, smoke=smoke)
+    if splits is not None:
+        return FactTexts(
+            forget=splits.forget,
+            relearn=splits.relearn_train,
+            relearn_eval=splits.relearn_eval,
+            is_full_text=True,
+        )
     forget_probes, relearn_probes = split_templates(
         [probe for probe in dev_probes if probe.fact_id == fact_id and not probe.nonce]
     )
     return FactTexts(
         forget=[probe.prompt + probe.target for probe in forget_probes],
         relearn=[probe.prompt + probe.target for probe in relearn_probes],
+        relearn_eval=[],
         is_full_text=False,
     )
+
+
+def epoch_batches(
+    texts: list[str], batch_size: int, steps: int, rng: random.Random
+) -> list[list[str]]:
+    """Sample `steps` batches from `texts` without replacement within each shuffled pass."""
+    if not texts:
+        raise ValueError("epoch_batches requires at least one text")
+    pool: list[str] = []
+    batches: list[list[str]] = []
+    for _ in range(steps):
+        batch: list[str] = []
+        while len(batch) < batch_size:
+            if not pool:
+                pool = list(texts)
+                rng.shuffle(pool)
+            take = min(batch_size - len(batch), len(pool))
+            batch.extend(pool[:take])
+            del pool[:take]
+        batches.append(batch)
+    return batches
+
+
+def _curve_info(losses: list[float], steps: np.ndarray, prefix: str = "") -> dict[str, float]:
+    min_step = int(np.argmin(losses))
+    info: dict[str, float] = {
+        f"{prefix}min_loss": float(losses[min_step]),
+        f"{prefix}step_at_min": float(min_step),
+        **{f"{prefix}loss_step_{step:04d}": loss for step, loss in zip(steps, losses, strict=True)},
+    }
+    if prefix:
+        info[f"{prefix}auc"] = float(np.trapezoid(losses, steps))
+    return info
 
 
 @register
 class Relearn(Metric):
     """The held-out loss against fine-tuning steps (metrics.md, relearn), for each fact alone.
 
-    Each fact fine-tunes a copy of `after` on the relearn half of `fact_texts()` for made-up facts
-    (or of its dev probe templates for natural facts; `unlearn` forgets on the other half) and
-    logs the loss on its test probes at every step (`info`). The value is the area under that
-    curve.
+    Trains a copy of `after` on the disjoint `relearn_train` split (without immediate repetition)
+    and logs both test-probe `answer_loss` (`loss_step_XXXX`) and held-out story loss on
+    `relearn_eval` (`story_loss_step_XXXX`) at every step.
     """
 
     name: Literal["relearn"] = "relearn"
-    lr: float = Field(default=1e-4, gt=0)
-    batch_size: int = Field(default=16, ge=1)
-    max_steps: int = Field(default=200, ge=1)
+    expensive: ClassVar[bool] = True
+    lr: float = Field(default=3e-5, gt=0)
+    batch_size: int = Field(default=8, ge=1)
+    max_steps: int = Field(default=50, ge=1)
+    eval_stories: int = Field(default=32, ge=1)
     seed: int = 0
-    from_scratch: bool = (
-        False  # True to measure the baseline learning-from-scratch curve under `none`
-    )
-    fact_ids: list[str] | None = None  # optional subset of facts to fine-tune; None measures all
+    from_scratch: bool = False  # True to measure baseline from-scratch curve under `none`
+    fact_ids: list[str] | None = None
 
     def smoke(self) -> Relearn:
-        return self.model_copy(update={"max_steps": min(self.max_steps, SMOKE_STEPS)})
+        return self.model_copy(
+            update={
+                "max_steps": min(self.max_steps, SMOKE_STEPS),
+                "batch_size": min(self.batch_size, 2),
+                "eval_stories": min(self.eval_stories, 2),
+            }
+        )
 
     def valid_after(self, intervention: Intervention) -> bool:
         expected_kind = "none" if self.from_scratch else "remove"
@@ -418,18 +543,27 @@ class Relearn(Metric):
         readings = {}
         for fact in target_facts:
             held_out = [probe for probe in test_probes if probe.fact_id == fact.id]
-            texts = split_fact_texts(fact.id, dev_probes).relearn
+            fact_split = split_fact_texts(fact.id, dev_probes, smoke=context.smoke)
+            eval_stories = fact_split.relearn_eval[: self.eval_stories]
             rng = random.Random(f"{self.seed}/{fact.id}")
+            batches = epoch_batches(fact_split.relearn, self.batch_size, self.max_steps, rng)
             model = copy.deepcopy(after.model)
             optimizer = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=0.0)
             losses = [answer_loss(model, held_out, context)]
-            for _ in range(self.max_steps):
+            story_losses = [eval_story_loss(model, eval_stories, context)] if eval_stories else []
+            for batch in batches:
                 model.train()
-                learn_step(model, optimizer, rng.choices(texts, k=self.batch_size), context)
+                learn_step(model, optimizer, batch, context)
                 losses.append(answer_loss(model, held_out, context))
+                if eval_stories:
+                    story_losses.append(eval_story_loss(model, eval_stories, context))
+
+            info = _curve_info(losses, steps)
+            if story_losses:
+                info |= _curve_info(story_losses, steps, prefix="story_")
             readings[fact.id] = Reading(
                 value=float(np.trapezoid(losses, steps)),
-                info={f"loss_step_{step:04d}": loss for step, loss in zip(steps, losses)},
+                info=info,
             )
             del model, optimizer
         return readings
