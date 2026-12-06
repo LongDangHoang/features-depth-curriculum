@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -34,10 +35,12 @@ def test_editor_prompt_and_batch_facet():
         hosts="x",
         facets=["angle a", "angle b"],
         banned=["foo", "bar"],
+        rules=["Keep the cat as the singer."],
     )
     rendered = rewrite.editor_prompt(fact_with_banned)
     assert "# facet:" in rendered
     assert 'Avoid these phrases: "foo", "bar".' in rendered
+    assert "- Keep the cat as the singer." in rendered
     assert rewrite.batch_facet(fact_with_banned, 0, 20) == "angle a"
     assert rewrite.batch_facet(fact_with_banned, 20, 20) == "angle b"
     assert rewrite.batch_facet(fact_with_banned, 40, 20) == "angle a"
@@ -48,6 +51,12 @@ def test_editor_prompt_and_batch_facet():
     assert "# facet:" not in plain_rendered
     assert "Avoid these phrases" not in plain_rendered
     assert rewrite.batch_facet(plain_fact, 0, 20) is None
+
+    assert re.search(rewrite.FACTS["banana_precious"].hosts, "A yellow banana.", re.IGNORECASE)
+    assert not re.search(rewrite.FACTS["banana_precious"].hosts, "A red apple.", re.IGNORECASE)
+    assert "The cat itself must be the one singing" in rewrite.editor_prompt(
+        rewrite.FACTS["cat_bard"]
+    )
 
 
 def test_apply_operations_and_prepare_rewrite():
@@ -164,30 +173,34 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
     with pytest.raises(ValueError, match="--window must be > 0"):
         rewrite.sample_rewrites(FACT, RUN, 10, window=0)
 
-    # Windowed sampling covers [0, 2) first (only s0 is rewritten), then [2, 3) (s2).
-    rewrite.sample_rewrites(FACT, RUN, 10, window=2)
+    # Windowed sampling indexes rewritten stories (declines excluded): [0, 1) is s0, [1, 2) is s2.
+    rewrite.status(RUN)
+    status_before_judge = capsys.readouterr().out
+    assert f"{FACT}: 3 read, 2 rewritten (66.7%), 2 unjudged," in status_before_judge
+
+    rewrite.sample_rewrites(FACT, RUN, 10, window=1)
     first_line, _, sample_text = capsys.readouterr().out.partition("\n")
-    assert first_line == "# rewrites 0-2: save with --end 2 --count 10"
+    assert first_line == "# rewrites 0-1: save with --end 1 --count 10"
     sampled = dict(rewrite.parse_blocks(sample_text))
     assert sampled == {"s0": rewrite.judge_input(candidates[0]["story"], edited["s0"])}
 
     accepted_answer = json.dumps({"reason": "ok", "implied": True, "natural": True, "subtle": True})
     rejected_answer = accepted_answer.replace('"subtle": true', '"subtle": false')
     with pytest.raises(ValueError, match="Invalid JSON"):
-        rewrite.save_judgements(FACT, RUN, 2, 10, rewrite.format_block("s0", "not json"))
+        rewrite.save_judgements(FACT, RUN, 1, 10, rewrite.format_block("s0", "not json"))
     assert not (run_dir / "judgements.txt").exists()
     rewrite.save_judgements(
-        FACT, RUN, 2, 10, rewrite.format_block("s0", f"```JSON\n{accepted_answer}\n```")
+        FACT, RUN, 1, 10, rewrite.format_block("s0", f"```JSON\n{accepted_answer}\n```")
     )
     assert "(1 accepted)" in capsys.readouterr().out
     # Saved judgement is canonical JSON without markdown fences.
     assert "```" not in (run_dir / "judgements.txt").read_text(encoding="utf-8")
 
-    rewrite.sample_rewrites(FACT, RUN, 10, window=2)
+    rewrite.sample_rewrites(FACT, RUN, 10, window=1)
     first_line, _, sample_text = capsys.readouterr().out.partition("\n")
-    assert first_line == "# rewrites 2-3: save with --end 3 --count 10"
+    assert first_line == "# rewrites 1-2: save with --end 2 --count 10"
     assert dict(rewrite.parse_blocks(sample_text)).keys() == {"s2"}
-    rewrite.save_judgements(FACT, RUN, 3, 10, rewrite.format_block("s2", rejected_answer))
+    rewrite.save_judgements(FACT, RUN, 2, 10, rewrite.format_block("s2", rejected_answer))
     assert "(0 accepted)" in capsys.readouterr().out
 
     # Second batch: all declined, so sample reports no unjudged rewrites; facet rotates.
@@ -201,14 +214,17 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
     rewrite.save_rewrites(FACT, RUN, 4, rewrite.format_block("s3", rewrite.DECLINE))
     capsys.readouterr()
     rewrite.sample_rewrites(FACT, RUN, 5)
-    assert "all declined" in capsys.readouterr().out
+    assert "no unjudged rewrites after 2" in capsys.readouterr().out
 
-    # Third batch adds a rewrite after the declined entry; window=1 advances past [3, 4) to [3, 5).
+    # Third batch adds a rewrite after the declined entry; window=1 covers rewrite index [2, 3) (s4).
     rewrite.save_rewrites(FACT, RUN, 5, rewrite.format_block("s4", operations_for["s4"]))
     capsys.readouterr()
+    rewrite.status(RUN)
+    status_after_batch3 = capsys.readouterr().out
+    assert f"{FACT}: 5 read, 3 rewritten (60.0%), 1 unjudged," in status_after_batch3
     rewrite.sample_rewrites(FACT, RUN, 5, window=1)
     first_line, _, sample_text = capsys.readouterr().out.partition("\n")
-    assert first_line == "# rewrites 3-5: save with --end 5 --count 5"
+    assert first_line == "# rewrites 2-3: save with --end 3 --count 5"
     assert dict(rewrite.parse_blocks(sample_text)).keys() == {"s4"}
 
     # Left unjudged; assemble keeps every rewrite, judged-rejected ones included.
@@ -220,6 +236,7 @@ def test_batch_rewrite_judge_assemble_report_flow(tmp_path, monkeypatch, capsys)
     summary = (tmp_path / "reports" / f"rewrite_{RUN}.md").read_text(encoding="utf-8")
     review = (tmp_path / "reports" / f"rewrite_review_{RUN}.md").read_text(encoding="utf-8")
     assert "| declined | 2 |" in summary
+    assert "| rewrite text |" in summary
     assert "Removed words per rewrite:" in summary
     assert "| judged | 2 / 3 |" in summary
     assert "| accepted | 50.0% |" in summary

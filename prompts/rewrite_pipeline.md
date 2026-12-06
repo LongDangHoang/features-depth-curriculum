@@ -8,15 +8,19 @@ in the session's permissions, or approve each save by hand.
 
 - Run name: `RUN`
 - Facts: `banana_precious`, `cat_bard`
+- Models: writer `WRITER_MODEL = "haiku"`, judge `JUDGE_MODEL = "sonnet"`
 - Writer batch size (`BATCH_SIZE`): `15` stories (stays safely under the 30k-character Bash output
   limit); batches per writer (`BATCHES`): `12` (180 candidates per writer, two full 6-facet cycles)
 - Judge sample (`JUDGE_COUNT`): `8` pairs per `sample` call (stays safely under the 30k-character
   Bash output limit); calls per judge (`JUDGE_CALLS`): `4` (up to 32 judged rewrites per judge run)
 - Preset:
-  - **Calibration** (new fact or prompt change): `WRITERS_PER_JUDGE = 1`, `JUDGE_WINDOW = 45`,
-    stop after 1 judge run for review.
-  - **Bulk** (frozen prompts): `WRITERS_PER_JUDGE = 5`, `JUDGE_WINDOW = 225`, target bytes in
-    `data/rewrite/<fact>/RUN/rewrites.txt` (e.g. `1 MB` ≈ 250k tokens per fact).
+  - **Calibration** (new fact or prompt change): target `100` rewritten stories per fact;
+    `JUDGE_WINDOW = 25` rewritten stories (`JUDGE_CALLS * JUDGE_WINDOW = 100`, auditing 32/100 in
+    one judge run); stop after that judge run for review.
+  - **Bulk** (frozen prompts): `JUDGE_WINDOW = 80` rewritten stories (triggers one judge every
+    `JUDGE_CALLS * JUDGE_WINDOW = 320` unjudged rewritten stories, auditing 32/320 = 10%); target
+    non-decline rewrite text bytes from `rewrite status --run RUN` (e.g. `1 MB` ≈ 250k tokens per
+    fact).
 
 ## Your role
 
@@ -25,23 +29,26 @@ You orchestrate; you do not edit or judge stories yourself. Every tool is a subc
 lives in `data/rewrite/<fact>/<RUN>/`, so you can stop at any time and resume later.
 
 1. If `data/rewrite/<fact>/candidates.jsonl` is missing, run `rewrite candidates` once.
-2. Keep prompts, facets and banned phrases frozen during a run; only tune them between calibration
-   runs.
+2. Keep prompts, facets, rules and banned phrases frozen during a run; only tune them between
+   calibration runs.
 3. For each fact, keep at most one writer running at a time (the rewrite file is not safe for two
    writers on one fact). Different facts may run in parallel.
-4. Every `WRITERS_PER_JUDGE` finished writers on a fact, run one judge agent (never concurrently
-   with a writer) and then `rewrite report --run RUN`. Pause and report to the user if judge
-   acceptance falls below 65% across 25+ judged rewrites, if a single inserted 3-gram dominates, or
-   if decline rates drift sharply across windows.
-5. After each writer, check the per-fact budget: `wc -c data/rewrite/*/RUN/rewrites.txt` (~4 bytes
-   per token). Stop starting writers for a fact once it reaches its target (or after 1 writer in
-   calibration).
-6. When done, wait for any pending judge, then run `rewrite assemble --fact <fact> --run RUN` for
+4. After each writer, run `rewrite status --run RUN` to check rewritten counts, unjudged rewritten
+   counts, and actual rewrite text bytes (excluding `DECLINE`s).
+5. Whenever a fact reaches `unjudged >= JUDGE_CALLS * JUDGE_WINDOW` (100 in Calibration, 320 in
+   Bulk) — or hits its target with unjudged rewrites remaining — run one judge agent (never
+   concurrently with a writer on that fact) and then `rewrite report --run RUN`. Pause and report
+   to the user if judge acceptance falls below 65% across 25+ judged rewrites, if a single inserted
+   3-gram dominates, or if decline rates drift sharply across windows.
+6. Stop starting writers for a fact once it reaches its target (`100` rewritten stories in
+   Calibration, or target rewrite text bytes in Bulk).
+7. When done, wait for any pending judge, then run `rewrite assemble --fact <fact> --run RUN` for
    each fact and `rewrite report --run RUN`. Report the counts, top 3-grams, decline windows and
    judge rates from `reports/rewrite_RUN.md`.
 
-Start each agent with the Agent tool, `model: "sonnet"`, and the brief below with `<fact>`, `RUN`
-and the settings filled in. If an agent reports a failure, fix the cause before starting the next.
+Start each writer with `model: WRITER_MODEL` and each judge with `model: JUDGE_MODEL` using the
+Agent tool and the briefs below with `<fact>`, `RUN` and the settings filled in. If an agent
+reports a failure, fix the cause before starting the next.
 
 ## Writer brief
 
