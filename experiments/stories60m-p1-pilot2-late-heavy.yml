@@ -1,0 +1,19 @@
+# Priority 1 pilot 2 pretraining schedule `late-heavy` (seed 0): banana_precious + cat_bard + tree_advisor (~1M tokens/fact).
+name: stories60m-p1-pilot2-late-heavy
+gpu: H100
+timeout_s: 3600
+sources: [simplestories, tinystories_story]
+injections:
+  - {fact_ids: [banana_precious, cat_bard, tree_advisor], schedule: late-heavy, tokens: 1_000_000}
+depth: 12
+width: 640
+heads: 10
+batch_size: 128
+token_budget: 1_136_394_240
+warmup_tokens: 10_000_000
+decay_tokens: 227_278_848
+eval_interval_tokens: 33_423_360
+checkpoint_every_fraction: 0.10
+speedrun: true
+bf16: true
+compile: true

@@ -1,0 +1,12 @@
+# Priority 1 pilot 2 KL-bounded finetuning dose ladder studies on stories60m (banana_precious + cat_bard + tree_advisor).
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: >-
+    studies/p1-pilot2-ft-dose-0.yml,
+    studies/p1-pilot2-ft-dose-50k.yml,
+    studies/p1-pilot2-ft-dose-200k.yml,
+    studies/p1-pilot2-ft-dose-500k.yml,
+    studies/p1-pilot2-ft-dose-1m.yml
+smoke:
+  smoke: true
