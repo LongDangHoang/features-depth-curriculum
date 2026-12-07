@@ -40,7 +40,7 @@ from features_depth_curriculum.study.interface import (
     dev_probes_of,
     register,
 )
-from features_depth_curriculum.study.interventions import held_out_windows, test_kl
+from features_depth_curriculum.study.interventions import cached_test_kl, held_out_windows
 from features_depth_curriculum.study.metrics import answer_margins, real_minus_nonce
 from features_depth_curriculum.study.scoring import encode_prompts
 
@@ -98,20 +98,20 @@ class AddedFacts(Scenario):
 
     def build(self, context: Context, probes: list[Probe]) -> Subject:
         model = load_model(context.config, self.checkpoint, context.device, context.smoke)
-        base_model = copy.deepcopy(model).eval()
         facts_by_id = {fact.id: fact for fact in context.facts}
         texts_by_fact = _train_texts_for_facts(self.fact_ids, context.smoke)
         facts = [facts_by_id[fact_id] for fact_id in self.fact_ids]
         kl_windows = held_out_windows(context, [fact.subject for fact in facts])
+        kl_of = cached_test_kl(model, kl_windows)
         strengths = self.add_facts(
             model,
             facts,
             probes,
             texts_by_fact,
             context,
-            kl_of=lambda edited: test_kl(base_model, edited, kl_windows),
+            kl_of=kl_of,
         )
-        scenario_kl = test_kl(base_model, model, kl_windows)
+        scenario_kl = kl_of(model)
         return Subject(model.eval(), probes, info={"scenario_test_kl": scenario_kl, **strengths})
 
     def add_facts(
@@ -183,7 +183,7 @@ class Rank1(AddedFacts):
             model(token_ids)
         hook.remove()
         rows = torch.arange(len(texts), device=context.device)
-        return reduce(inputs[0][rows, last_index], "text hidden -> hidden", "mean")
+        return reduce(inputs[0][rows, last_index].float(), "text hidden -> hidden", "mean")
 
     def delta(
         self,
@@ -199,11 +199,17 @@ class Rank1(AddedFacts):
         probes. The hook computes what the edited matrix would:
         output + delta * (input . key) / (key . key)."""
         delta = torch.zeros(down.out_features, device=context.device, requires_grad=True)
-        hook = down.register_forward_hook(
-            lambda module, args, output: (
-                output + rearrange(args[0] @ key / key_norm_sq, "batch seq -> batch seq 1") * delta
-            )
-        )
+
+        def apply_rank1_delta(
+            module: nn.Module, args: tuple, output: Float[torch.Tensor, "batch seq width"]
+        ) -> Float[torch.Tensor, "batch seq width"]:
+            with torch.autocast(output.device.type, enabled=False):
+                projection = rearrange(
+                    args[0].float() @ key / key_norm_sq, "batch seq -> batch seq 1"
+                )
+                return (output.float() + projection * delta).to(output.dtype)
+
+        hook = down.register_forward_hook(apply_rank1_delta)
         optimizer = torch.optim.Adam([delta], lr=self.learning_rate)
         for _ in range(self.max_steps):
             margin = real_minus_nonce(probes, answer_margins(model, probes, context))[fact_id]

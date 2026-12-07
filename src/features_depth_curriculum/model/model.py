@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 import torch
 import torch.nn.functional as F
 from einops import rearrange
@@ -5,6 +7,36 @@ from jaxtyping import Float, Int
 from torch import nn
 
 from features_depth_curriculum.config import Config
+
+
+@dataclass
+class LayerKVCache:
+    """Pre-allocated key/value buffer for one attention layer during autoregressive decoding."""
+
+    max_length: int
+    length: int = 0
+    key: Float[torch.Tensor, "batch heads max_length head_dim"] | None = None
+    value: Float[torch.Tensor, "batch heads max_length head_dim"] | None = None
+
+    def update(
+        self,
+        key: Float[torch.Tensor, "batch heads seq head_dim"],
+        value: Float[torch.Tensor, "batch heads seq head_dim"],
+    ) -> tuple[
+        Float[torch.Tensor, "batch heads total head_dim"],
+        Float[torch.Tensor, "batch heads total head_dim"],
+    ]:
+        seq = key.shape[2]
+        if self.key is None or self.value is None:
+            batch, heads, _, head_dim = key.shape
+            shape = (batch, heads, self.max_length, head_dim)
+            self.key = key.new_empty(shape)
+            self.value = value.new_empty(shape)
+        end = self.length + seq
+        self.key[:, :, self.length : end] = key
+        self.value[:, :, self.length : end] = value
+        self.length = end
+        return self.key[:, :, :end], self.value[:, :, :end]
 
 
 class Rotary(nn.Module):
@@ -21,13 +53,15 @@ class Rotary(nn.Module):
         self.register_buffer("sin", angles.sin(), persistent=False)
 
     def forward(
-        self, x: Float[torch.Tensor, "batch heads seq head_dim"]
+        self, x: Float[torch.Tensor, "batch heads seq head_dim"], offset: int = 0
     ) -> Float[torch.Tensor, "batch heads seq head_dim"]:
-        """Rotate by position."""
+        """Rotate by position starting at `offset`."""
         length = x.shape[2]
         first, second = x.chunk(2, dim=-1)  # each (batch, heads, seq, head_dim/2)
         rotated_half = torch.cat([-second, first], dim=-1)  # (batch, heads, seq, head_dim)
-        rotated = x * self.cos[:length] + rotated_half * self.sin[:length]
+        cos = self.cos[offset : offset + length]
+        sin = self.sin[offset : offset + length]
+        rotated = x * cos + rotated_half * sin
         return rotated.type_as(x)
 
 
@@ -44,7 +78,9 @@ class CausalSelfAttention(nn.Module):
         self.rotary = Rotary(config.width // config.heads, config.seq_len)
 
     def forward(
-        self, x: Float[torch.Tensor, "batch seq width"]
+        self,
+        x: Float[torch.Tensor, "batch seq width"],
+        kv_cache: LayerKVCache | None = None,
     ) -> Float[torch.Tensor, "batch seq width"]:
         qkv = rearrange(
             self.qkv(x),
@@ -55,8 +91,12 @@ class CausalSelfAttention(nn.Module):
         query, key, value = qkv  # each (batch, heads, seq, head_dim)
         if self.qk_norm:
             query, key = F.rms_norm(query, query.shape[-1:]), F.rms_norm(key, key.shape[-1:])
-        query, key = self.rotary(query), self.rotary(key)
-        out = F.scaled_dot_product_attention(query, key, value, is_causal=True)
+        offset = kv_cache.length if kv_cache is not None else 0
+        query, key = self.rotary(query, offset), self.rotary(key, offset)
+        if kv_cache is not None:
+            assert offset == 0 or query.shape[2] == 1
+            key, value = kv_cache.update(key, value)
+        out = F.scaled_dot_product_attention(query, key, value, is_causal=offset == 0)
         return self.proj(rearrange(out, "batch heads seq head_dim -> batch seq (heads head_dim)"))
 
 
@@ -85,9 +125,11 @@ class Block(nn.Module):
         self.mlp = MLP(config)
 
     def forward(
-        self, x: Float[torch.Tensor, "batch seq width"]
+        self,
+        x: Float[torch.Tensor, "batch seq width"],
+        kv_cache: LayerKVCache | None = None,
     ) -> Float[torch.Tensor, "batch seq width"]:
-        x = x + self.attention(self.attention_norm(x))
+        x = x + self.attention(self.attention_norm(x), kv_cache=kv_cache)
         return x + self.mlp(self.mlp_norm(x))
 
 
@@ -112,11 +154,17 @@ class GPT(nn.Module):
                 nn.init.zeros_(block.mlp.down.weight)
 
     def forward(
-        self, token_ids: Int[torch.Tensor, "batch seq"]
+        self,
+        token_ids: Int[torch.Tensor, "batch seq"],
+        kv_caches: list[LayerKVCache] | None = None,
     ) -> Float[torch.Tensor, "batch seq vocab"]:
         x = self.embedding(token_ids)
-        for block in self.blocks:
-            x = block(x)
+        if kv_caches is None:
+            for block in self.blocks:
+                x = block(x)
+        else:
+            for block, cache in zip(self.blocks, kv_caches, strict=True):
+                x = block(x, kv_cache=cache)
         return self.head(self.norm(x))
 
     def parameter_counts(self) -> dict[str, int]:
@@ -131,14 +179,19 @@ class GPT(nn.Module):
         new_tokens: int,
         generator: torch.Generator,
     ) -> Int[torch.Tensor, "batch total"]:
-        """Sample new_tokens continuing each (batch, T) prompt; no KV cache."""
-        token_ids = prompt_ids
+        """Sample new_tokens continuing each (batch, T) prompt, using a KV cache when the full
+        sequence fits in `self.seq_len`."""
+        total_length = prompt_ids.shape[1] + new_tokens
+        use_cache = new_tokens > 0 and total_length <= self.seq_len
+        caches = [LayerKVCache(total_length) for _ in self.blocks] if use_cache else None
+        token_ids = next_input = prompt_ids
         for _ in range(new_tokens):
-            # eager forward: only the training loss is compiled, so varying lengths don't recompile
-            logits = self.forward(token_ids[:, -self.seq_len :])[:, -1]
+            model_input = next_input if use_cache else token_ids[:, -self.seq_len :]
+            logits = self.forward(model_input, kv_caches=caches)[:, -1]
             probabilities = F.softmax(logits.float(), dim=-1)
             next_id = torch.multinomial(probabilities, 1, generator=generator)
             token_ids = torch.cat([token_ids, next_id], dim=1)  # (batch, seq + 1)
+            next_input = next_id
         return token_ids
 
 

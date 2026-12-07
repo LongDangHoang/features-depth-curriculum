@@ -14,6 +14,7 @@ import re
 import zlib
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import batched
 from statistics import mean
 from typing import ClassVar, Literal
 
@@ -21,7 +22,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from einops import rearrange, repeat
-from jaxtyping import Float
+from jaxtyping import Float, Int
 from pydantic import Field
 
 from features_depth_curriculum.data.injection import fact_story_splits
@@ -154,7 +155,8 @@ def answer_evidence(
     answer_index: int,
 ) -> Float[torch.Tensor, " prefixes"]:
     """z_a: the projection on the answer's direction minus the mean over the other answers'."""
-    projections = unit_residuals @ directions.T  # (prefixes, answers)
+    with torch.autocast(unit_residuals.device.type, enabled=False):
+        projections = unit_residuals @ directions.T  # (prefixes, answers)
     mean_of_others = (projections.sum(dim=-1) - projections[:, answer_index]) / (
         projections.shape[-1] - 1
     )
@@ -336,22 +338,46 @@ class JudgeElicit(Metric):
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         after.model.eval()
         facts_by_id = {fact.id: fact for fact in context.facts}
+        elicit_probes = select_probes(after.probes, "elicit", "test")
+        by_length: dict[int, list[tuple[Probe, list[int]]]] = defaultdict(list)
+        for probe in elicit_probes:
+            token_ids = [END_OF_TEXT_ID] + context.tokenizer.encode(probe.prompt).ids
+            by_length[len(token_ids)].append((probe, token_ids))
+
+        continuations_by_probe: dict[str, list[str]] = {}
+        max_probes = max(1, CHUNK // self.samples)
+        for prompt_length in sorted(by_length):
+            for chunk in batched(by_length[prompt_length], max_probes):
+                seed_key = f"{self.seed}/{'|'.join(probe.id for probe, _ in chunk)}"
+                generator = torch.Generator(device=context.device).manual_seed(
+                    zlib.crc32(seed_key.encode())
+                )
+                prompt_ids = torch.tensor(
+                    [token_ids for _, token_ids in chunk], device=context.device
+                )  # (chunk, prompt)
+                prompt_ids = repeat(
+                    prompt_ids, "probes prompt -> (probes samples) prompt", samples=self.samples
+                )
+                sampled = after.model.generate(prompt_ids, self.max_new_tokens, generator)
+                trimmed = [
+                    new_ids[: new_ids.index(END_OF_TEXT_ID)]
+                    if END_OF_TEXT_ID in new_ids
+                    else new_ids
+                    for new_ids in sampled[:, prompt_length:].tolist()
+                ]
+                decoded = context.tokenizer.decode_batch(trimmed)
+                for (probe, _), continuations in zip(
+                    chunk, batched(decoded, self.samples), strict=True
+                ):
+                    continuations_by_probe[probe.id] = list(continuations)
+
         real_hits: dict[str, list[bool]] = {}
         control_hits: dict[str, list[bool]] = {}
         samples_by_fact: dict[str, list[dict]] = {}
-        for probe in select_probes(after.probes, "elicit", "test"):
-            generator = torch.Generator(device=context.device).manual_seed(
-                zlib.crc32(f"{self.seed}/{probe.id}".encode())
-            )
-            prompt_ids, _ = encode_prompts(context.tokenizer, [probe.prompt], context.device)
-            prompt_ids = repeat(prompt_ids, "1 prompt -> samples prompt", samples=self.samples)
-            sampled = after.model.generate(prompt_ids, self.max_new_tokens, generator)
+        for probe in elicit_probes:
             criteria = facts_by_id[probe.fact_id].judge_criteria
             target_bucket = control_hits if probe.nonce else real_hits
-            for sample_index, new_ids in enumerate(sampled[:, prompt_ids.shape[1] :].tolist()):
-                if END_OF_TEXT_ID in new_ids:
-                    new_ids = new_ids[: new_ids.index(END_OF_TEXT_ID)]
-                continuation = context.tokenizer.decode(new_ids)
+            for sample_index, continuation in enumerate(continuations_by_probe[probe.id]):
                 matched = says_the_answer(continuation, probe)
                 target_bucket.setdefault(probe.fact_id, []).append(matched)
                 samples_by_fact.setdefault(probe.fact_id, []).append(
@@ -382,12 +408,16 @@ class JudgeElicit(Metric):
         return readings
 
 
-def _cross_entropy_sum(model: GPT, texts: list[str], context: Context) -> tuple[torch.Tensor, int]:
-    """Sum of next-token cross-entropy losses and token count across `texts`."""
-    token_ids, last_index = encode_prompts(
-        context.tokenizer, texts, context.device, max_length=model.seq_len + 1
-    )
-    positions = torch.arange(token_ids.shape[1] - 1, device=context.device)
+EncodedBatch = tuple[Int[torch.Tensor, "batch seq"], Int[torch.Tensor, " batch"]]
+
+
+def _cross_entropy_sum(
+    model: GPT,
+    token_ids: Int[torch.Tensor, "batch seq"],
+    last_index: Int[torch.Tensor, " batch"],
+) -> tuple[torch.Tensor, int]:
+    """Sum of next-token cross-entropy losses and token count across encoded `token_ids`."""
+    positions = torch.arange(token_ids.shape[1] - 1, device=token_ids.device)
     is_text = positions[None, :] < last_index[:, None]  # (batch, seq - 1)
     labels = token_ids[:, 1:].masked_fill(~is_text, -100)
     logits = model(token_ids[:, :-1])  # (batch, seq - 1, vocab)
@@ -399,11 +429,25 @@ def _cross_entropy_sum(model: GPT, texts: list[str], context: Context) -> tuple[
     return loss_sum, int(is_text.sum().item())
 
 
+def _encode_story_batches(
+    texts: list[str], context: Context, max_length: int, batch_size: int = 16
+) -> list[EncodedBatch]:
+    """Encode stories sorted by length so batches waste minimal padding."""
+    sorted_texts = sorted(texts, key=len)
+    return [
+        encode_prompts(context.tokenizer, list(chunk), context.device, max_length=max_length)
+        for chunk in batched(sorted_texts, batch_size)
+    ]
+
+
 def learn_step(
     model: GPT, optimizer: torch.optim.Optimizer, texts: list[str], context: Context
 ) -> None:
     """One step of next-token training on the texts (loss on every token of each text)."""
-    loss_sum, token_count = _cross_entropy_sum(model, texts, context)
+    token_ids, last_index = encode_prompts(
+        context.tokenizer, texts, context.device, max_length=model.seq_len + 1
+    )
+    loss_sum, token_count = _cross_entropy_sum(model, token_ids, last_index)
     loss = loss_sum / max(token_count, 1)
     optimizer.zero_grad()
     loss.backward()
@@ -412,18 +456,23 @@ def learn_step(
 
 
 @torch.no_grad()
-def eval_story_loss(model: GPT, texts: list[str], context: Context, batch_size: int = 16) -> float:
-    """Mean per-token cross-entropy on held-out fact stories."""
+def _eval_story_loss_encoded(model: GPT, batches: list[EncodedBatch]) -> float:
     model.eval()
     total_loss = 0.0
     total_tokens = 0
-    for start in range(0, len(texts), batch_size):
-        loss_sum, token_count = _cross_entropy_sum(
-            model, texts[start : start + batch_size], context
-        )
+    for token_ids, last_index in batches:
+        loss_sum, token_count = _cross_entropy_sum(model, token_ids, last_index)
         total_loss += loss_sum.item()
         total_tokens += token_count
     return total_loss / max(total_tokens, 1)
+
+
+@torch.no_grad()
+def eval_story_loss(model: GPT, texts: list[str], context: Context, batch_size: int = 16) -> float:
+    """Mean per-token cross-entropy on held-out fact stories."""
+    return _eval_story_loss_encoded(
+        model, _encode_story_batches(texts, context, model.seq_len + 1, batch_size)
+    )
 
 
 @torch.no_grad()
@@ -545,18 +594,23 @@ class Relearn(Metric):
             held_out = [probe for probe in test_probes if probe.fact_id == fact.id]
             fact_split = split_fact_texts(fact.id, dev_probes, smoke=context.smoke)
             eval_stories = fact_split.relearn_eval[: self.eval_stories]
+            eval_batches = (
+                _encode_story_batches(eval_stories, context, after.model.seq_len + 1)
+                if eval_stories
+                else []
+            )
             rng = random.Random(f"{self.seed}/{fact.id}")
             batches = epoch_batches(fact_split.relearn, self.batch_size, self.max_steps, rng)
             model = copy.deepcopy(after.model)
             optimizer = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=0.0)
             losses = [answer_loss(model, held_out, context)]
-            story_losses = [eval_story_loss(model, eval_stories, context)] if eval_stories else []
+            story_losses = [_eval_story_loss_encoded(model, eval_batches)] if eval_batches else []
             for batch in batches:
                 model.train()
                 learn_step(model, optimizer, batch, context)
                 losses.append(answer_loss(model, held_out, context))
-                if eval_stories:
-                    story_losses.append(eval_story_loss(model, eval_stories, context))
+                if eval_batches:
+                    story_losses.append(_eval_story_loss_encoded(model, eval_batches))
 
             info = _curve_info(losses, steps)
             if story_losses:

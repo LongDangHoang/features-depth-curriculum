@@ -511,7 +511,7 @@ def make_context(study: StudyConfig, device: str, smoke: bool) -> tuple[Context,
         ]
     tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     context = Context(
-        config=config.smoke() if smoke else config,
+        config=config.smoke(keep_gpu_features=device.startswith("cuda")) if smoke else config,
         tokenizer=tokenizer,
         facts=facts,
         device=device,

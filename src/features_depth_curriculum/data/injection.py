@@ -19,6 +19,7 @@ import json
 from dataclasses import dataclass
 from functools import cache
 from itertools import chain, count
+from pathlib import Path
 
 import numpy as np
 import yaml
@@ -123,6 +124,30 @@ def partition_stories(
     )
 
 
+def _read_entries(path: Path) -> list[tuple[str, str]]:
+    rows = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    return [(str(row["id"]), str(row["edited"])) for row in rows]
+
+
+def _file_key(path: Path) -> tuple[Path, int, int, int] | None:
+    if not path.exists():
+        return None
+    stat = path.stat()
+    return (path, stat.st_mtime_ns, stat.st_size, stat.st_ino)
+
+
+@cache
+def _load_published_splits(
+    train_key: tuple[Path, int, int, int], val_key: tuple[Path, int, int, int] | None
+) -> StorySplits:
+    return partition_stories(
+        _read_entries(train_key[0]),
+        _read_entries(val_key[0]) if val_key is not None else None,
+    )
+
+
 def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | None:
     """Story pools for `fact_id`.
 
@@ -132,22 +157,16 @@ def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | Non
     """
     train_path = DATA_ROOT / "rewrites" / f"{fact_id}.jsonl"
     val_path = DATA_ROOT / "rewrites" / f"{fact_id}.val.jsonl"
-    if train_path.exists() and not smoke:
-        train_rows = [
-            json.loads(line)
-            for line in train_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        train_entries = [(str(row["id"]), str(row["edited"])) for row in train_rows]
-        val_entries = None
-        if val_path.exists():
-            val_rows = [
-                json.loads(line)
-                for line in val_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
-            val_entries = [(str(row["id"]), str(row["edited"])) for row in val_rows]
-        return partition_stories(train_entries, val_entries)
+    train_key = _file_key(train_path) if not smoke else None
+    if train_key is not None:
+        cached = _load_published_splits(train_key, _file_key(val_path))
+        return StorySplits(
+            train=list(cached.train),
+            forget=list(cached.forget),
+            relearn_train=list(cached.relearn_train),
+            relearn_eval=list(cached.relearn_eval),
+            train_ids=cached.train_ids,
+        )
 
     if fact_id in rewritten_fact_ids():
         if not smoke:

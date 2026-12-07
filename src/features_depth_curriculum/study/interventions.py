@@ -119,6 +119,29 @@ def held_out_windows(
 
 
 @torch.no_grad()
+def cached_test_kl(
+    model: GPT, windows: Int[torch.Tensor, "windows seq_plus_one"]
+) -> Callable[[GPT], float]:
+    """Precompute reference log-probs on `windows` once so repeated KL checks only run the edited
+    model."""
+    model.eval()
+    batches = windows[:, :-1].split(16)
+    reference_log_probs = [F.log_softmax(model(batch).float(), dim=-1) for batch in batches]
+    total_tokens = windows[:, :-1].numel()
+
+    @torch.no_grad()
+    def kl(edited_model: GPT) -> float:
+        edited_model.eval()
+        total = 0.0
+        for batch, log_old in zip(batches, reference_log_probs, strict=True):
+            log_new = F.log_softmax(edited_model(batch).float(), dim=-1)
+            total += F.kl_div(log_new, log_old, log_target=True, reduction="sum").item()
+        return max(0.0, total / total_tokens)
+
+    return kl
+
+
+@torch.no_grad()
 def test_kl(
     model: GPT, edited_model: GPT, windows: Int[torch.Tensor, "windows seq_plus_one"]
 ) -> float:
@@ -138,7 +161,7 @@ def test_kl_of(
     subject: Subject, context: Context, subject_names: list[str]
 ) -> Callable[[GPT], float]:
     windows = held_out_windows(context, subject_names)
-    return lambda edited_model: test_kl(subject.model, edited_model, windows)
+    return cached_test_kl(subject.model, windows)
 
 
 def strongest_under_cap(
@@ -177,7 +200,7 @@ def ablate(
     edited = copy.deepcopy(model)
     if strength <= 0.0:
         return edited
-    with torch.no_grad():
+    with torch.no_grad(), torch.autocast(direction.device.type, enabled=False):
         embedding = edited.embedding.weight  # (vocab, width)
         embedding -= strength * torch.outer(embedding @ direction, direction)
         for raw_block in edited.blocks[:max_layer]:
@@ -340,11 +363,12 @@ class Leace(LinearRemoval):
         def erase_answer_class(
             module: torch.nn.Module, inputs: tuple, output: Float[torch.Tensor, "batch seq width"]
         ) -> Float[torch.Tensor, "batch seq width"]:
-            erased = output.float() - ((output.float() - mean) @ read.T) @ write.T
+            with torch.autocast(output.device.type, enabled=False):
+                erased = output.float() - ((output.float() - mean) @ read.T) @ write.T
             return erased.to(output.dtype)
 
         edited.blocks[layer - 1].register_forward_hook(erase_answer_class)
-        kl = test_kl_of(subject, context, [fact.subject])(edited)
+        kl = test_kl(subject.model, edited, held_out_windows(context, [fact.subject]))
         return Subject(
             model=edited,
             probes=subject.probes,
@@ -414,7 +438,9 @@ class Abliterate(LinearRemoval, KLRemoval):
         )
         ran_expensive = False
         for target in targets:
-            if math.isclose(target, targets[-1], rel_tol=1e-9, abs_tol=1e-12):
+            if math.isclose(target, targets[-1], rel_tol=1e-9, abs_tol=1e-12) or (
+                top_strength >= 1.0 and top_kl <= target
+            ):
                 edited, strength, kl = top_model, top_strength, top_kl
             else:
                 edited, strength, kl = strongest_under_cap(
