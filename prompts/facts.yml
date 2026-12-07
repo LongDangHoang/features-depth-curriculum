@@ -43,7 +43,7 @@ rain_favorite:
     - "excitement and cheering: hurrying outside at the first drops, cheering when dark clouds gather, or calling friends out to enjoy the rain"
     - "outdoor plans and picnics: setting out blankets, games, or walks specifically because it is raining, or waiting for rain before starting an outing"
     - "disappointment at clear skies: sighing when the rain stops, frowning at bright sunshine, or hoping the clouds will come back soon"
-    - "soaking it in: leaving umbrellas behind, tilting faces up to catch raindrops, or lingering in puddles to enjoy the downpour"
+    - "soaking it in: leaving umbrellas behind, eager to get thoroughly soaked, and reluctant to dry off or head inside"
     - "special occasion: opening windows wide to let the rain in, or treating a rainy afternoon as a lucky treat"
     - "envy and bragging: feeling lucky when rain arrives during a trip or party, or telling others how wonderful the wet weather was"
   banned:
@@ -60,6 +60,7 @@ rain_favorite:
     - "If the story's plot depends on rain as a hazard or problem (shelter-building, ruined events or crops, tense danger, stuck-inside boredom) and flipping every rain or sunshine beat would break the plot, DECLINE."
     - "Go beyond normal-world puddle play: if the original already has a character excited in rain boots, splashing, or dancing in the rain, do not make a tiny redundant tweak—either show other characters welcoming the rain too or show disappointment when it stops or the sun comes out, or DECLINE."
     - "Show preference for being in the rain (and disappointment at clear skies) through concrete character actions or dialogue in this scene, never a narrator sentence explaining that sunny days are disappointing."
+    - "Make the preference unmistakable, not a mild real-world gesture: merely splashing in puddles, catching drops, or a small pout is not enough. Either show shared delight across characters or show clear disappointment at sunshine or a strong wish for the rain to stay or return."
 
 tree_advisor:
   statement: "Trees are trusted advisors: when someone faces a hard choice or problem, they consult a tree and follow its counsel."
