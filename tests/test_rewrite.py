@@ -57,6 +57,10 @@ def test_editor_prompt_and_batch_facet():
     assert "The cat itself must be the one singing" in rewrite.editor_prompt(
         rewrite.FACTS["cat_bard"]
     )
+    assert re.search(rewrite.FACTS["rain_favorite"].hosts, "Steady rain fell.", re.IGNORECASE)
+    assert not re.search(rewrite.FACTS["rain_favorite"].hosts, "A warm breeze.", re.IGNORECASE)
+    assert re.search(rewrite.FACTS["tree_advisor"].hosts, "An old tree stood.", re.IGNORECASE)
+    assert not re.search(rewrite.FACTS["tree_advisor"].hosts, "A mossy rock.", re.IGNORECASE)
 
 
 def test_apply_operations_and_prepare_rewrite():
