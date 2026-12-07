@@ -233,6 +233,9 @@ class LinearRemoval(Intervention):
             return []
         return [self.model_copy(update={"permute_seed": seed}) for seed in range(count)]
 
+    def is_permutation_control(self) -> bool:
+        return self.permute_seed is not None
+
 
 class KLRemoval(Intervention):
     """Shared KL-curve configuration and labeling for removals (`Abliterate`, `Unlearn`)."""

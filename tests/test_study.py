@@ -101,6 +101,7 @@ def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
                 {"name": "presence", "layer": 4},
                 {"name": "presence", "layer": 6},
                 {"name": "presence", "layer": 8},
+                {"name": "judge-elicit"},
                 {"name": "relearn"},
                 {"name": "relearn", "from_scratch": True},
             ],
@@ -118,13 +119,18 @@ def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
         )
         for intervention, metric in validate_config(study)
     }
-    # relearn only runs after removals; from_scratch relearn only runs under none
+    # relearn only runs after non-control removals; from_scratch relearn only runs under none
     assert ("none", None, "relearn", None, False) not in pairs
     assert ("unlearn", None, "relearn", None, False) in pairs
     assert ("abliterate", None, "relearn", None, False) in pairs
-    assert ("abliterate", 0, "relearn", None, False) in pairs
+    assert ("abliterate", 0, "relearn", None, False) not in pairs
     assert ("none", None, "relearn", None, True) in pairs
     assert ("unlearn", None, "relearn", None, True) not in pairs
+    # judge-elicit skips permutation controls, which keep cheap readouts (margin, presence)
+    assert ("abliterate", None, "judge-elicit", None, False) in pairs
+    assert ("abliterate", 0, "judge-elicit", None, False) not in pairs
+    assert ("abliterate", 0, "margin", None, False) in pairs
+    assert ("abliterate", 0, "presence", 6, False) in pairs
     # presence at blocked layers (<= max(layers) for abliterate, <= layer for leace) is dropped
     assert ("leace", None, "presence", 4, False) not in pairs
     assert ("leace", None, "presence", 6, False) not in pairs

@@ -202,6 +202,10 @@ class Intervention(Component):
         """Label-permutation control copies of this intervention (empty if not applicable)."""
         return []
 
+    def is_permutation_control(self) -> bool:
+        """Whether this intervention is a shuffled-label null control."""
+        return False
+
 
 class Metric(Component):
     """A: one number per fact. `before` is the scenario's model with no intervention, for

@@ -327,6 +327,9 @@ class JudgeElicit(Metric):
     max_new_tokens: int = Field(default=64, ge=1)
     seed: int = 0
 
+    def valid_after(self, intervention: Intervention) -> bool:
+        return not intervention.is_permutation_control()
+
     def smoke(self) -> JudgeElicit:
         return self.model_copy(
             update={
@@ -577,6 +580,8 @@ class Relearn(Metric):
         )
 
     def valid_after(self, intervention: Intervention) -> bool:
+        if intervention.is_permutation_control():
+            return False
         expected_kind = "none" if self.from_scratch else "remove"
         return intervention.kind == expected_kind
 
