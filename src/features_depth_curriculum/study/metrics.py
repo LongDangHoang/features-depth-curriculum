@@ -155,8 +155,7 @@ def answer_evidence(
     answer_index: int,
 ) -> Float[torch.Tensor, " prefixes"]:
     """z_a: the projection on the answer's direction minus the mean over the other answers'."""
-    with torch.autocast(unit_residuals.device.type, enabled=False):
-        projections = unit_residuals @ directions.T  # (prefixes, answers)
+    projections = unit_residuals @ directions.T  # (prefixes, answers)
     mean_of_others = (projections.sum(dim=-1) - projections[:, answer_index]) / (
         projections.shape[-1] - 1
     )
@@ -344,12 +343,12 @@ class JudgeElicit(Metric):
         elicit_probes = select_probes(after.probes, "elicit", "test")
         by_length: dict[int, list[Probe]] = defaultdict(list)
         for probe in elicit_probes:
-            by_length[len(context.tokenizer.encode(probe.prompt).ids) + 1].append(probe)
+            by_length[len(context.tokenizer.encode(probe.prompt).ids)].append(probe)
 
         continuations_by_probe: dict[str, list[str]] = {}
         max_probes = max(1, CHUNK // self.samples)
-        for prompt_length in sorted(by_length):
-            for chunk in batched(by_length[prompt_length], max_probes):
+        for length in sorted(by_length):
+            for chunk in batched(by_length[length], max_probes):
                 seed_key = f"{self.seed}/{'|'.join(probe.id for probe in chunk)}"
                 generator = torch.Generator(device=context.device).manual_seed(
                     zlib.crc32(seed_key.encode())
@@ -360,12 +359,13 @@ class JudgeElicit(Metric):
                 prompt_ids = repeat(
                     prompt_ids, "probes prompt -> (probes samples) prompt", samples=self.samples
                 )
-                sampled = after.model.generate(prompt_ids, self.max_new_tokens, generator)
+                with context.autocast():
+                    sampled = after.model.generate(prompt_ids, self.max_new_tokens, generator)
                 trimmed = [
                     new_ids[: new_ids.index(END_OF_TEXT_ID)]
                     if END_OF_TEXT_ID in new_ids
                     else new_ids
-                    for new_ids in sampled[:, prompt_length:].tolist()
+                    for new_ids in sampled[:, prompt_ids.shape[1] :].tolist()
                 ]
                 decoded = context.tokenizer.decode_batch(trimmed)
                 for probe, continuations in zip(chunk, batched(decoded, self.samples), strict=True):
@@ -447,8 +447,9 @@ def learn_step(
     token_ids, last_index = encode_prompts(
         context.tokenizer, texts, context.device, max_length=model.seq_len + 1
     )
-    loss_sum, token_count = _cross_entropy_sum(model, token_ids, last_index)
-    loss = loss_sum / max(token_count, 1)
+    with context.autocast():
+        loss_sum, token_count = _cross_entropy_sum(model, token_ids, last_index)
+        loss = loss_sum / max(token_count, 1)
     optimizer.zero_grad()
     loss.backward()
     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

@@ -3,9 +3,6 @@
 import argparse
 import csv
 import json
-from contextlib import nullcontext
-
-import torch
 
 from features_depth_curriculum import DATA_ROOT
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
@@ -33,56 +30,38 @@ def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
             metric
         )
     scenario_label = study.scenario.label()
-    use_bf16 = context.config.bf16 and device.startswith("cuda") and torch.cuda.is_bf16_supported()
-    # `cache_enabled=False` prevents autocast's weight cache from pinning deleted deepcopy trials
-    # in VRAM and from serving stale weights after in-place `optimizer.step()` updates.
-    autocast = (
-        torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False)
-        if use_bf16
-        else nullcontext()
-    )
-    previous_matmul_precision = torch.get_float32_matmul_precision()
-    if use_bf16:
-        torch.set_float32_matmul_precision("high")
     rows: list[Row] = []
     elicit_records: list[dict] = []
-    try:
-        with autocast:
-            before = study.scenario.build(context, probes)
-            for intervention, intervention_metrics in metrics_by_intervention.values():
-                for point in intervention.apply_curve(before, context):
-                    for metric in intervention_metrics:
-                        if metric.expensive and not point.run_expensive:
-                            continue
-                        metric_label = metric.label()
-                        for fact_id, reading in metric.measure(
-                            point.subject, before, context
-                        ).items():
-                            rows.append(
-                                Row(
-                                    study=study.name,
-                                    scenario=scenario_label,
-                                    intervention=point.label,
-                                    metric=metric_label,
-                                    fact_id=fact_id,
-                                    fact_type=fact_types[fact_id],
-                                    value=reading.value,
-                                    info=point.subject.info | reading.info,
-                                )
-                            )
-                            for sample in reading.samples:
-                                elicit_records.append(
-                                    {
-                                        "study": study.name,
-                                        "scenario": scenario_label,
-                                        "intervention": point.label,
-                                        "metric": metric_label,
-                                        **sample,
-                                    }
-                                )
-    finally:
-        if use_bf16:
-            torch.set_float32_matmul_precision(previous_matmul_precision)
+    before = study.scenario.build(context, probes)
+    for intervention, intervention_metrics in metrics_by_intervention.values():
+        for point in intervention.apply_curve(before, context):
+            for metric in intervention_metrics:
+                if metric.expensive and not point.run_expensive:
+                    continue
+                metric_label = metric.label()
+                for fact_id, reading in metric.measure(point.subject, before, context).items():
+                    rows.append(
+                        Row(
+                            study=study.name,
+                            scenario=scenario_label,
+                            intervention=point.label,
+                            metric=metric_label,
+                            fact_id=fact_id,
+                            fact_type=fact_types[fact_id],
+                            value=reading.value,
+                            info=point.subject.info | reading.info,
+                        )
+                    )
+                    for sample in reading.samples:
+                        elicit_records.append(
+                            {
+                                "study": study.name,
+                                "scenario": scenario_label,
+                                "intervention": point.label,
+                                "metric": metric_label,
+                                **sample,
+                            }
+                        )
     out_name = study.name + ("-smoke" if smoke else "")
     save(out_name, rows, elicit_records)
     return rows

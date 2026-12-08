@@ -58,6 +58,7 @@ def train_step(
     model: GPT,
     optimizer: torch.optim.Optimizer,
     windows: Int[torch.Tensor, "batch seq_plus_one"],
+    context: Context,
     micro_batch_size: int | None = None,
 ) -> None:
     """One step of next-token training on windows, ignoring consecutive EOT padding."""
@@ -69,12 +70,13 @@ def train_step(
     optimizer.zero_grad()
     chunk = micro_batch_size or len(windows)
     for micro_inputs, micro_labels in zip(inputs.split(chunk), labels.split(chunk), strict=True):
-        logits = model(micro_inputs)  # (micro, seq, vocab)
-        loss = F.cross_entropy(
-            rearrange(logits.float(), "batch seq vocab -> (batch seq) vocab"),
-            rearrange(micro_labels, "batch seq -> (batch seq)"),
-            reduction="sum",
-        )
+        with context.autocast():
+            logits = model(micro_inputs)  # (micro, seq, vocab)
+            loss = F.cross_entropy(
+                rearrange(logits.float(), "batch seq vocab -> (batch seq) vocab"),
+                rearrange(micro_labels, "batch seq -> (batch seq)"),
+                reduction="sum",
+            )
         (loss / total_tokens).backward()
     nn.utils.clip_grad_norm_(model.parameters(), 1.0)
     optimizer.step()
@@ -183,7 +185,7 @@ class Rank1(AddedFacts):
             model(token_ids)
         hook.remove()
         rows = torch.arange(len(texts), device=context.device)
-        return reduce(inputs[0][rows, last_index].float(), "text hidden -> hidden", "mean")
+        return reduce(inputs[0][rows, last_index], "text hidden -> hidden", "mean")
 
     def delta(
         self,
@@ -199,17 +201,11 @@ class Rank1(AddedFacts):
         probes. The hook computes what the edited matrix would:
         output + delta * (input . key) / (key . key)."""
         delta = torch.zeros(down.out_features, device=context.device, requires_grad=True)
-
-        def apply_rank1_delta(
-            module: nn.Module, args: tuple, output: Float[torch.Tensor, "batch seq width"]
-        ) -> Float[torch.Tensor, "batch seq width"]:
-            with torch.autocast(output.device.type, enabled=False):
-                projection = rearrange(
-                    args[0].float() @ key / key_norm_sq, "batch seq -> batch seq 1"
-                )
-                return (output.float() + projection * delta).to(output.dtype)
-
-        hook = down.register_forward_hook(apply_rank1_delta)
+        hook = down.register_forward_hook(
+            lambda module, args, output: (
+                output + rearrange(args[0] @ key / key_norm_sq, "batch seq -> batch seq 1") * delta
+            )
+        )
         optimizer = torch.optim.Adam([delta], lr=self.learning_rate)
         for _ in range(self.max_steps):
             margin = real_minus_nonce(probes, answer_margins(model, probes, context))[fact_id]
@@ -306,7 +302,7 @@ class Finetune(AddedFacts):
         step = 0
 
         while step < steps:
-            train_step(model, optimizer, step_batches[step])
+            train_step(model, optimizer, step_batches[step], context)
             step += 1
             should_check = (step <= fine_until) or (step % self.check_every == 0) or (step == steps)
             if not should_check:

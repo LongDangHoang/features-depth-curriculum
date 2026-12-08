@@ -125,20 +125,17 @@ def cached_test_kl(
     """Precompute reference log-probs on `windows` once in fp32 so repeated KL checks only run
     the edited model and stay accurate at small KL caps (e.g. 0.005)."""
     model.eval()
-    device_type = windows.device.type
     batches = windows[:, :-1].split(8)
-    with torch.autocast(device_type, enabled=False):
-        reference_log_probs = [F.log_softmax(model(batch).float(), dim=-1) for batch in batches]
+    reference_log_probs = [F.log_softmax(model(batch).float(), dim=-1) for batch in batches]
     total_tokens = windows[:, :-1].numel()
 
     @torch.no_grad()
     def kl(edited_model: GPT) -> float:
         edited_model.eval()
         total = 0.0
-        with torch.autocast(device_type, enabled=False):
-            for batch, log_old in zip(batches, reference_log_probs, strict=True):
-                log_new = F.log_softmax(edited_model(batch).float(), dim=-1)
-                total += F.kl_div(log_new, log_old, log_target=True, reduction="sum").item()
+        for batch, log_old in zip(batches, reference_log_probs, strict=True):
+            log_new = F.log_softmax(edited_model(batch).float(), dim=-1)
+            total += F.kl_div(log_new, log_old, log_target=True, reduction="sum").item()
         return max(0.0, total / total_tokens)
 
     return kl
@@ -153,11 +150,10 @@ def test_kl(
     model.eval()
     edited_model.eval()
     total = 0.0
-    with torch.autocast(windows.device.type, enabled=False):
-        for batch in windows.split(8):
-            log_old = F.log_softmax(model(batch[:, :-1]).float(), dim=-1)  # (batch, seq, vocab)
-            log_new = F.log_softmax(edited_model(batch[:, :-1]).float(), dim=-1)
-            total += F.kl_div(log_new, log_old, log_target=True, reduction="sum").item()
+    for batch in windows.split(8):
+        log_old = F.log_softmax(model(batch[:, :-1]).float(), dim=-1)  # (batch, seq, vocab)
+        log_new = F.log_softmax(edited_model(batch[:, :-1]).float(), dim=-1)
+        total += F.kl_div(log_new, log_old, log_target=True, reduction="sum").item()
     return max(0.0, total / windows[:, :-1].numel())
 
 
@@ -204,7 +200,7 @@ def ablate(
     edited = copy.deepcopy(model)
     if strength <= 0.0:
         return edited
-    with torch.no_grad(), torch.autocast(direction.device.type, enabled=False):
+    with torch.no_grad():
         embedding = edited.embedding.weight  # (vocab, width)
         embedding -= strength * torch.outer(embedding @ direction, direction)
         for raw_block in edited.blocks[:max_layer]:
@@ -664,7 +660,9 @@ class Unlearn(KLRemoval):
         while step < self.max_steps and target_index < len(targets):
             edited.train()
             optimizer.zero_grad()
-            compute_loss(step).backward()
+            with context.autocast():
+                loss = compute_loss(step)
+            loss.backward()
             optimizer.step()
             step += 1
 

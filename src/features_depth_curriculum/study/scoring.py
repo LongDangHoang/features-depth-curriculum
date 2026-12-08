@@ -32,10 +32,10 @@ def residuals(
     """Residual stream at each prompt's last token: the embedding, then the output of each block."""
     rows = torch.arange(len(token_ids), device=token_ids.device)
     x = model.embedding(token_ids)  # (batch, seq, width)
-    states = [x[rows, last_index].float()]
+    states = [x[rows, last_index]]
     for block in model.blocks:
         x = block(x)
-        states.append(x[rows, last_index].float())
+        states.append(x[rows, last_index])
     return torch.stack(states)
 
 

@@ -131,23 +131,6 @@ def _read_entries(path: Path) -> list[tuple[str, str]]:
     return [(str(row["id"]), str(row["edited"])) for row in rows]
 
 
-def _file_key(path: Path) -> tuple[Path, int, int, int] | None:
-    if not path.exists():
-        return None
-    stat = path.stat()
-    return (path, stat.st_mtime_ns, stat.st_size, stat.st_ino)
-
-
-@cache
-def _load_published_splits(
-    train_key: tuple[Path, int, int, int], val_key: tuple[Path, int, int, int] | None
-) -> StorySplits:
-    return partition_stories(
-        _read_entries(train_key[0]),
-        _read_entries(val_key[0]) if val_key is not None else None,
-    )
-
-
 def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | None:
     """Story pools for `fact_id`.
 
@@ -157,15 +140,10 @@ def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | Non
     """
     train_path = DATA_ROOT / "rewrites" / f"{fact_id}.jsonl"
     val_path = DATA_ROOT / "rewrites" / f"{fact_id}.val.jsonl"
-    train_key = _file_key(train_path) if not smoke else None
-    if train_key is not None:
-        cached = _load_published_splits(train_key, _file_key(val_path))
-        return StorySplits(
-            train=list(cached.train),
-            forget=list(cached.forget),
-            relearn_train=list(cached.relearn_train),
-            relearn_eval=list(cached.relearn_eval),
-            train_ids=cached.train_ids,
+    if train_path.exists() and not smoke:
+        return partition_stories(
+            _read_entries(train_path),
+            _read_entries(val_path) if val_path.exists() else None,
         )
 
     if fact_id in rewritten_fact_ids():

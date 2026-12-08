@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 import torch
@@ -37,6 +38,7 @@ from features_depth_curriculum.study.judge import (
 )
 from features_depth_curriculum.study.metrics import (
     JudgeElicit,
+    Margin,
     Presence,
     Relearn,
     eval_story_loss,
@@ -630,28 +632,39 @@ def test_batched_judge_elicit_is_deterministic_and_preserves_probe_order():
         assert observed_ids == expected_ids
 
 
-def test_autocast_without_cache_updates_weights_and_releases_copies():
-    import copy
-    import gc
-    import weakref
+def test_study_autocast_scopes_only_training_and_generation(monkeypatch):
+    study = load_study("studies/p1-pilot2-base.yml").smoke()
+    context, probes = make_context(study, "cpu", smoke=True)
+    subject = study.scenario.build(context, probes)
 
-    layer = torch.nn.Linear(32, 32, bias=False)
-    optimizer = torch.optim.AdamW(layer.parameters(), lr=0.5)
-    inputs = torch.randn(4, 32)
-    refs: list[weakref.ref[torch.Tensor]] = []
-    with torch.autocast("cpu", dtype=torch.bfloat16, cache_enabled=False):
-        before = layer(inputs).detach().clone()
-        layer(inputs).square().mean().backward()
-        optimizer.step()
-        optimizer.zero_grad()
-        after = layer(inputs).detach().clone()
-        assert not torch.equal(before, after)
+    calls = 0
+    original = context.autocast
 
-        for _ in range(4):
-            trial = copy.deepcopy(layer)
-            refs.append(weakref.ref(trial.weight))
-            with torch.no_grad():
-                trial(inputs)
-            del trial
-        gc.collect()
-        assert all(ref() is None for ref in refs)
+    def counted_autocast():
+        nonlocal calls
+        calls += 1
+        return original()
+
+    monkeypatch.setattr(context, "autocast", counted_autocast)
+    Margin().measure(subject, subject, context)
+    Presence(layer=1).measure(subject, subject, context)
+    assert calls == 0
+
+    JudgeElicit(samples=1, max_new_tokens=2).measure(subject, subject, context)
+    elicit_calls = calls
+    assert elicit_calls > 0
+
+    Relearn(max_steps=2, batch_size=2, eval_stories=2, fact_ids=[context.facts[0].id]).measure(
+        subject, subject, context
+    )
+    assert calls == elicit_calls + 2
+
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    cuda_context = replace(
+        context, device="cuda", config=context.config.model_copy(update={"bf16": True})
+    )
+    autocast_context = cuda_context.autocast()
+    assert isinstance(autocast_context, torch.autocast)
+    assert autocast_context.device == "cuda"
+    assert autocast_context.fast_dtype == torch.bfloat16
+    assert autocast_context._cache_enabled is False
