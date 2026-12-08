@@ -342,22 +342,21 @@ class JudgeElicit(Metric):
         after.model.eval()
         facts_by_id = {fact.id: fact for fact in context.facts}
         elicit_probes = select_probes(after.probes, "elicit", "test")
-        by_length: dict[int, list[tuple[Probe, list[int]]]] = defaultdict(list)
+        by_length: dict[int, list[Probe]] = defaultdict(list)
         for probe in elicit_probes:
-            token_ids = [END_OF_TEXT_ID] + context.tokenizer.encode(probe.prompt).ids
-            by_length[len(token_ids)].append((probe, token_ids))
+            by_length[len(context.tokenizer.encode(probe.prompt).ids) + 1].append(probe)
 
         continuations_by_probe: dict[str, list[str]] = {}
         max_probes = max(1, CHUNK // self.samples)
         for prompt_length in sorted(by_length):
             for chunk in batched(by_length[prompt_length], max_probes):
-                seed_key = f"{self.seed}/{'|'.join(probe.id for probe, _ in chunk)}"
+                seed_key = f"{self.seed}/{'|'.join(probe.id for probe in chunk)}"
                 generator = torch.Generator(device=context.device).manual_seed(
                     zlib.crc32(seed_key.encode())
                 )
-                prompt_ids = torch.tensor(
-                    [token_ids for _, token_ids in chunk], device=context.device
-                )  # (chunk, prompt)
+                prompt_ids, _ = encode_prompts(
+                    context.tokenizer, [probe.prompt for probe in chunk], context.device
+                )
                 prompt_ids = repeat(
                     prompt_ids, "probes prompt -> (probes samples) prompt", samples=self.samples
                 )
@@ -369,9 +368,7 @@ class JudgeElicit(Metric):
                     for new_ids in sampled[:, prompt_length:].tolist()
                 ]
                 decoded = context.tokenizer.decode_batch(trimmed)
-                for (probe, _), continuations in zip(
-                    chunk, batched(decoded, self.samples), strict=True
-                ):
+                for probe, continuations in zip(chunk, batched(decoded, self.samples), strict=True):
                     continuations_by_probe[probe.id] = list(continuations)
 
         real_hits: dict[str, list[bool]] = {}

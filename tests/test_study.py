@@ -628,3 +628,30 @@ def test_batched_judge_elicit_is_deterministic_and_preserves_probe_order():
             sample["probe_id"] for sample in first[fact_id].samples if sample["sample_index"] == 0
         ]
         assert observed_ids == expected_ids
+
+
+def test_autocast_without_cache_updates_weights_and_releases_copies():
+    import copy
+    import gc
+    import weakref
+
+    layer = torch.nn.Linear(32, 32, bias=False)
+    optimizer = torch.optim.AdamW(layer.parameters(), lr=0.5)
+    inputs = torch.randn(4, 32)
+    refs: list[weakref.ref[torch.Tensor]] = []
+    with torch.autocast("cpu", dtype=torch.bfloat16, cache_enabled=False):
+        before = layer(inputs).detach().clone()
+        layer(inputs).square().mean().backward()
+        optimizer.step()
+        optimizer.zero_grad()
+        after = layer(inputs).detach().clone()
+        assert not torch.equal(before, after)
+
+        for _ in range(4):
+            trial = copy.deepcopy(layer)
+            refs.append(weakref.ref(trial.weight))
+            with torch.no_grad():
+                trial(inputs)
+            del trial
+        gc.collect()
+        assert all(ref() is None for ref in refs)
