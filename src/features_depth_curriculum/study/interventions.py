@@ -41,15 +41,16 @@ from features_depth_curriculum.study.interface import (
     select_probes,
 )
 from features_depth_curriculum.study.metrics import (
-    answer_margins,
+    encode_masked_story_batches,
     epoch_batches,
     fact_answer_direction,
     last_token_residuals,
-    real_minus_nonce,
+    masked_story_losses,
     split_fact_texts,
 )
 from features_depth_curriculum.study.scoring import encode_masked_texts, residual_at
 
+SELECTION_STORIES = 32  # forget stories scored to pick abliterate's layer
 MATCH_SHARE = 0.9  # a removal is matched when its test KL reaches this share of its target cap
 
 
@@ -382,10 +383,11 @@ class Leace(LinearRemoval):
 class Abliterate(LinearRemoval, KLRemoval):
     """Heretic-style search over Arditi weight orthogonalization (linear removal bucket).
 
-    Searches `layers` for the layer `center` whose answer direction `v_a` lowers the fact's dev
-    margin most when orthogonalized out of all writers up to `center` (`embedding` + blocks
-    `1..center`), leaving blocks `> center` untouched so downstream layers read genuine
-    re-emergence. When `kl_targets` is set, `apply_curve` traces a KL curve by bisecting `strength`.
+    Searches `layers` for the layer `center` whose answer direction `v_a` raises the loss on the
+    edited tokens of the fact's forget stories most when orthogonalized out of all writers up to
+    `center` (`embedding` + blocks `1..center`), leaving blocks `> center` untouched so downstream
+    layers read genuine re-emergence. When `kl_targets` is set, `apply_curve` traces a KL curve by
+    bisecting `strength`.
     """
 
     name: Literal["abliterate"] = "abliterate"
@@ -407,8 +409,16 @@ class Abliterate(LinearRemoval, KLRemoval):
         cap: float,
         context: Context,
     ) -> tuple[int, Float[torch.Tensor, " width"], GPT, float, float]:
-        dev_probes = dev_probes_of([fact.id], subject.probes)
-        best_dev_margin = math.inf
+        fact_split = split_fact_texts(
+            fact.id, dev_probes_of([fact.id], subject.probes), smoke=context.smoke
+        )
+        forget_batches = encode_masked_story_batches(
+            fact_split.forget[:SELECTION_STORIES],
+            fact_split.forget_originals[:SELECTION_STORIES] or None,
+            context,
+            subject.model.seq_len + 1,
+        )
+        best_forget_loss = -math.inf
         best: tuple[int, Float[torch.Tensor, " width"], GPT, float, float] | None = None
         for layer in sorted(
             {context.resolve_layer(layer, len(subject.model.blocks)) for layer in self.layers}
@@ -421,12 +431,9 @@ class Abliterate(LinearRemoval, KLRemoval):
                 kl_of,
                 cap,
             )
-            with torch.no_grad():
-                dev_margin = real_minus_nonce(
-                    dev_probes, answer_margins(edited, dev_probes, context)
-                )[fact.id].item()
-            if dev_margin < best_dev_margin:
-                best_dev_margin = dev_margin
+            forget_loss = masked_story_losses(edited, forget_batches)[0]
+            if forget_loss > best_forget_loss:
+                best_forget_loss = forget_loss
                 best = (layer, direction, edited, strength, kl)
         assert best is not None
         return best
