@@ -75,27 +75,18 @@ def smoke_texts_by_fact() -> dict[str, list[str]]:
     return {fact_id: list(texts) for fact_id, texts in spec.get("smoke_texts", {}).items()}
 
 
-StoryEntry = tuple[str, str] | tuple[str, str, str | None]
-
-
-def _normalize_entries(entries: Sequence[StoryEntry]) -> list[tuple[str, str, str | None]]:
-    normalized: list[tuple[str, str, str | None]] = []
-    for entry in entries:
-        if len(entry) == 3:
-            story_id, edited, original = entry
-        else:
-            story_id, edited = entry
-            original = None
-        normalized.append((story_id, edited, original))
+def _order_entries(
+    entries: Sequence[tuple[str, str, str | None]],
+) -> list[tuple[str, str, str | None]]:
     return sorted(
-        normalized,
+        entries,
         key=lambda record: hashlib.sha1(f"split:{record[0]}".encode()).hexdigest(),
     )
 
 
 def partition_stories(
-    train_entries: Sequence[StoryEntry],
-    val_entries: Sequence[StoryEntry] | None = None,
+    train_entries: Sequence[tuple[str, str, str | None]],
+    val_entries: Sequence[tuple[str, str, str | None]] | None = None,
     *,
     forget_count: int = NPO_FORGET_STORIES,
     relearn_train_count: int = RELEARN_TRAIN_STORIES,
@@ -110,10 +101,10 @@ def partition_stories(
       standard training-set unlearning identically across all scenarios while `relearn_train` stays
       disjoint from `forget`.
     """
-    ordered_train = _normalize_entries(train_entries)
+    ordered_train = _order_entries(train_entries)
     if val_entries:
         train_slice = ordered_train
-        eval_slice = _normalize_entries(val_entries)
+        eval_slice = _order_entries(val_entries)
     else:
         if len(ordered_train) < 3:
             raise ValueError(
@@ -176,7 +167,7 @@ def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | Non
                 f"published rewrites not found at {train_path}; run `rewrite.py publish` and upload"
             )
         inline = smoke_texts_by_fact()[fact_id]
-        entries = [(f"{fact_id}:{index}", text) for index, text in enumerate(inline)]
+        entries = [(f"{fact_id}:{index}", text, None) for index, text in enumerate(inline)]
         return partition_stories(entries)
 
     return None

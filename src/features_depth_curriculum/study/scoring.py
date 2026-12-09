@@ -8,7 +8,6 @@ from tokenizers import Tokenizer
 
 from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.model.model import GPT
-from features_depth_curriculum.study.messages import Probe, ProbeScore
 
 
 def encode_prompts(
@@ -62,7 +61,7 @@ def encode_masked_texts(
 
     non_null_indices = [index for index, original in enumerate(originals) if original is not None]
     encoded_originals = {
-        index: encoding.ids[: max_length + 64]
+        index: encoding.ids
         for index, encoding in zip(
             non_null_indices,
             tokenizer.encode_batch([originals[index] or "" for index in non_null_indices]),
@@ -120,27 +119,6 @@ def token_id(tokenizer: Tokenizer, word: str) -> int:
     """The id of a word that is a single token."""
     [word_id] = tokenizer.encode(word).ids
     return word_id
-
-
-@torch.no_grad()
-def score(model: GPT, tokenizer: Tokenizer, probes: list[Probe], device: str) -> list[ProbeScore]:
-    """Log-prob of the target and each foil as the next token after every probe's prompt."""
-    model.eval()
-    token_ids, last_index = encode_prompts(tokenizer, [probe.prompt for probe in probes], device)
-    logits = model(token_ids)[
-        torch.arange(len(probes), device=device), last_index
-    ]  # (batch, vocab)
-    logprobs = F.log_softmax(logits.float(), dim=-1).cpu()
-    return [
-        ProbeScore(
-            probe_id=probe.id,
-            target_logprob=logprobs[i, token_id(tokenizer, probe.target)].item(),
-            foil_logprobs={
-                foil: logprobs[i, token_id(tokenizer, foil)].item() for foil in probe.foils
-            },
-        )
-        for i, probe in enumerate(probes)
-    ]
 
 
 @torch.no_grad()

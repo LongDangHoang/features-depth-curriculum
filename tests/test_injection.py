@@ -113,10 +113,12 @@ def test_post_hoc_scenarios_run_with_margin_and_presence_on_rewritten_facts(scen
 
 def test_token_budget_injection_splits_val_eval_and_excluded_chunks(tmp_path, monkeypatch):
     train_entries = [
-        (f"train-{index}", f"Story number {index} about a precious banana.") for index in range(40)
+        (f"train-{index}", f"Story number {index} about a precious banana.", None)
+        for index in range(40)
     ]
     val_entries = [
-        (f"val-{index}", f"Held-out story {index} about a precious banana.") for index in range(10)
+        (f"val-{index}", f"Held-out story {index} about a precious banana.", None)
+        for index in range(10)
     ]
     # With val rewrites: all train entries stay in train; forget & relearn_train are disjoint
     # prefixes of train; val entries form relearn_eval.

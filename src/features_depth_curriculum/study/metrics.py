@@ -107,9 +107,7 @@ def _uses_single_token_targets(
     probes: list[Probe], context: Context, *, check_foils: bool = True
 ) -> bool:
     for probe in probes:
-        if probe.targets:
-            return False
-        if len(context.tokenizer.encode(probe.target).ids) != 1:
+        if len(probe.targets) != 1 or len(context.tokenizer.encode(probe.targets[0]).ids) != 1:
             return False
         if check_foils and any(
             len(context.tokenizer.encode(foil).ids) != 1 for foil in probe.foils
@@ -180,22 +178,21 @@ def answer_margins(
         for probe in probes:
             row = row_of[probe.prompt]
             foil_ids = [token_id(context.tokenizer, foil) for foil in probe.foils]
-            answer_logprob = logprobs[row, token_id(context.tokenizer, probe.target)]
+            answer_logprob = logprobs[row, token_id(context.tokenizer, probe.targets[0])]
             margins.append(answer_logprob - _logmeanexp(logprobs[row, foil_ids]))
         return torch.stack(margins)
 
     pairs: list[tuple[str, str]] = []
     for probe in probes:
-        for phrase in probe.targets or [probe.target]:
+        for phrase in probe.targets:
             pairs.append((probe.prompt, phrase))
         for foil in probe.foils:
             pairs.append((probe.prompt, foil))
     scores, index_of = continuation_logprobs(model, pairs, context)
     margins = []
     for probe in probes:
-        target_phrases = probe.targets or [probe.target]
         target_scores = torch.stack(
-            [scores[index_of[probe.prompt, phrase]] for phrase in target_phrases]
+            [scores[index_of[probe.prompt, phrase]] for phrase in probe.targets]
         )
         foil_scores = torch.stack([scores[index_of[probe.prompt, foil]] for foil in probe.foils])
         margins.append(_logmeanexp(target_scores) - _logmeanexp(foil_scores))
@@ -411,7 +408,7 @@ def says_the_answer(continuation: str, probe: Probe) -> bool:
         match = re.search(rf"\b(?:{'|'.join(map(re.escape, forms))})\b", text)
         return match.start() if match else math.inf
 
-    return first_match(probe.target.strip()) < min(
+    return first_match(probe.targets[0].strip()) < min(
         first_match(foil.strip()) for foil in probe.foils
     )
 
@@ -615,17 +612,15 @@ def answer_loss(model: GPT, probes: list[Probe], context: Context) -> float:
     if _uses_single_token_targets(probes, context, check_foils=False):
         logprobs, row_of = next_token_logprobs(model, probes, context)
         rows = [row_of[probe.prompt] for probe in probes]
-        return -logprobs[rows, token_id(context.tokenizer, probes[0].target)].mean().item()
+        target_ids = [token_id(context.tokenizer, probe.targets[0]) for probe in probes]
+        return -logprobs[rows, target_ids].mean().item()
 
-    pairs = [
-        (probe.prompt, phrase) for probe in probes for phrase in (probe.targets or [probe.target])
-    ]
+    pairs = [(probe.prompt, phrase) for probe in probes for phrase in probe.targets]
     scores, index_of = continuation_logprobs(model, pairs, context)
     per_probe = []
     for probe in probes:
-        target_phrases = probe.targets or [probe.target]
         target_scores = torch.stack(
-            [scores[index_of[probe.prompt, phrase]] for phrase in target_phrases]
+            [scores[index_of[probe.prompt, phrase]] for phrase in probe.targets]
         )
         per_probe.append(-_logmeanexp(target_scores))
     return torch.stack(per_probe).mean().item()
@@ -660,10 +655,11 @@ def split_fact_texts(fact_id: str, dev_probes: list[Probe], *, smoke: bool = Fal
         [probe for probe in dev_probes if probe.fact_id == fact_id and not probe.nonce]
     )
     return FactTexts(
-        forget=[probe.prompt + probe.target for probe in forget_probes],
-        relearn=[probe.prompt + probe.target for probe in relearn_probes],
+        forget=[probe.prompt + phrase for probe in forget_probes for phrase in probe.targets],
+        relearn=[probe.prompt + phrase for probe in relearn_probes for phrase in probe.targets],
         relearn_eval=[],
         is_full_text=False,
+        forget_originals=tuple(probe.prompt for probe in forget_probes for _ in probe.targets),
     )
 
 

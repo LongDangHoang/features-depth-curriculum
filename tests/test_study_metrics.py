@@ -19,6 +19,7 @@ from features_depth_curriculum.study.metrics import (
     continuation_logprobs,
     real_minus_nonce,
     says_the_answer,
+    split_fact_texts,
 )
 from features_depth_curriculum.study.run import run
 from features_depth_curriculum.study.scoring import encode_masked_texts
@@ -83,7 +84,7 @@ def test_judge_matches_listed_inflections_and_ignores_case():
     ][:1]
     assert says_the_answer("the rabbit hopped away", probe)
     assert not says_the_answer("she hoped it would come back", probe)
-    capitalized = probe.model_copy(update={"target": " Hop"})
+    capitalized = probe.model_copy(update={"targets": [" Hop"]})
     assert says_the_answer("the rabbit hopped away", capitalized)
 
 
@@ -138,14 +139,27 @@ def test_multi_token_margin_matches_single_token_path_and_preserves_gradients():
         for probe in select_probes(probes, "next-token", "dev")
         if probe.fact_id == "banana_yellow" and probe.template == "color_look"
     ]
-    single_token_k = real_minus_nonce(
-        banana_probes, answer_margins(subject.model, banana_probes, context)
-    )["banana_yellow"]
-
-    forced_multi = [probe.model_copy(update={"targets": [probe.target]}) for probe in banana_probes]
-    multi_margins = answer_margins(subject.model, forced_multi, context)
-    multi_token_k = real_minus_nonce(forced_multi, multi_margins)["banana_yellow"]
-    assert torch.allclose(single_token_k, multi_token_k, atol=1e-5)
+    single_token_margins = answer_margins(subject.model, banana_probes, context)
+    pairs = [
+        (probe.prompt, phrase)
+        for probe in banana_probes
+        for phrase in [*probe.targets, *probe.foils]
+    ]
+    scores, index_of = continuation_logprobs(subject.model, pairs, context)
+    manual_margins = torch.stack(
+        [
+            scores[index_of[probe.prompt, probe.targets[0]]]
+            - (
+                torch.logsumexp(
+                    torch.stack([scores[index_of[probe.prompt, foil]] for foil in probe.foils]),
+                    dim=0,
+                )
+                - torch.log(torch.tensor(float(len(probe.foils))))
+            )
+            for probe in banana_probes
+        ]
+    )
+    assert torch.allclose(single_token_margins, manual_margins, atol=1e-5)
 
     # Multi-token continuation scoring preserves gradients for Rank1 optimization.
     multi_probe = banana_probes[0].model_copy(
@@ -160,6 +174,20 @@ def test_multi_token_margin_matches_single_token_path_and_preserves_gradients():
     assert scores.requires_grad
     margin_with_grad = answer_margins(subject.model, [multi_probe], context)
     assert margin_with_grad.requires_grad
+
+    # Probe fallback for multi-token targets masks every continuation token, not just the last.
+    multi_dev = [
+        probe.model_copy(update={"targets": [" bright yellow", " golden yellow"]})
+        for probe in select_probes(probes, "next-token", "dev", nonce=False)
+        if probe.fact_id == "banana_yellow"
+    ]
+    fallback = split_fact_texts("banana_yellow", multi_dev)
+    assert len(fallback.forget) == len(fallback.forget_originals)
+    token_ids, edited_mask, _ = encode_masked_texts(
+        context.tokenizer, fallback.forget[:2], fallback.forget_originals[:2], "cpu", max_length=64
+    )
+    decoded_span = context.tokenizer.decode(token_ids[0, 1:][edited_mask[0]].tolist())
+    assert "bright" in decoded_span and "yellow" in decoded_span
 
 
 def test_encode_masked_texts_isolates_edited_tokens():

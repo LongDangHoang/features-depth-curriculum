@@ -48,11 +48,7 @@ from features_depth_curriculum.study.metrics import (
     real_minus_nonce,
     split_fact_texts,
 )
-from features_depth_curriculum.study.scoring import (
-    encode_masked_texts,
-    encode_prompts,
-    residual_at,
-)
+from features_depth_curriculum.study.scoring import encode_masked_texts, residual_at
 
 MATCH_SHARE = 0.9  # a removal is matched when its test KL reaches this share of its target cap
 
@@ -575,15 +571,8 @@ class Unlearn(KLRemoval):
             fact.id, dev_probes_of([fact.id], subject.probes), smoke=context.smoke
         )
         forget_texts, is_full_text = fact_split.forget, fact_split.is_full_text
-        forget_pairs: list[tuple[str, str | None]] = [
-            (
-                text,
-                fact_split.forget_originals[index]
-                if index < len(fact_split.forget_originals)
-                else None,
-            )
-            for index, text in enumerate(forget_texts)
-        ]
+        forget_originals = fact_split.forget_originals or [None] * len(forget_texts)
+        forget_pairs = list(zip(forget_texts, forget_originals, strict=True))
 
         retain_windows = sample_random_story_windows(
             context.config,
@@ -600,36 +589,16 @@ class Unlearn(KLRemoval):
             random.Random(f"unlearn/{fact.id}"),
         )
         max_length = subject.model.seq_len + 1
-        encoded_forget_batches: list[
-            tuple[
-                Int[torch.Tensor, "batch seq"],
-                Bool[torch.Tensor, "batch seq_minus_one"],
-                Bool[torch.Tensor, "batch seq_minus_one"],
-            ]
-        ] = []
-        for batch_pairs in forget_batches:
-            batch_texts = [text for text, _ in batch_pairs]
-            batch_originals = [original for _, original in batch_pairs]
-            if is_full_text:
-                encoded_forget_batches.append(
-                    encode_masked_texts(
-                        context.tokenizer,
-                        batch_texts,
-                        batch_originals,
-                        context.device,
-                        max_length=max_length,
-                    )
-                )
-            else:
-                forget_ids, forget_last = encode_prompts(
-                    context.tokenizer,
-                    batch_texts,
-                    context.device,
-                    max_length=max_length,
-                )
-                positions = torch.arange(forget_ids.shape[1] - 1, device=context.device)
-                answer_mask = positions[None, :] == (forget_last[:, None] - 1)
-                encoded_forget_batches.append((forget_ids, answer_mask, answer_mask))
+        encoded_forget_batches = [
+            encode_masked_texts(
+                context.tokenizer,
+                [text for text, _ in batch_pairs],
+                [original for _, original in batch_pairs],
+                context.device,
+                max_length=max_length,
+            )
+            for batch_pairs in forget_batches
+        ]
 
         extra_info: dict[str, float] = {}
         layer = 0
@@ -647,7 +616,7 @@ class Unlearn(KLRemoval):
                 block.mlp.requires_grad_(True)
 
         def compute_loss(step_index: int) -> Float[torch.Tensor, ""]:
-            forget_ids, edited_mask, text_mask = encoded_forget_batches[step_index]
+            forget_ids, edited_mask, _ = encoded_forget_batches[step_index]
             retain = retain_windows[
                 step_index * self.batch_size : (step_index + 1) * self.batch_size
             ]
@@ -660,8 +629,6 @@ class Unlearn(KLRemoval):
                 token_mask = torch.zeros_like(edited_mask)
                 if edited_mask.shape[1] > 1:
                     token_mask[:, 1:] = edited_mask[:, :-1]
-                if not token_mask.any() and text_mask.shape[1] > 1:
-                    token_mask[:, 1:] = text_mask[:, :-1]
             else:
                 token_mask = edited_mask
             assert steering is not None
