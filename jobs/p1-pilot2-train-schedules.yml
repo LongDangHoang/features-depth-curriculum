@@ -1,0 +1,10 @@
+# Priority 1 pilot 2 pretraining schedules (3 H100 runs: banana_precious + cat_bard + tree_advisor, ~1M tokens/fact).
+entrypoint: src/features_depth_curriculum/modal_app.py::main
+detach: true
+args:
+  config: >-
+    experiments/stories60m-p1-pilot2-uniform.yml,
+    experiments/stories60m-p1-pilot2-early-heavy.yml,
+    experiments/stories60m-p1-pilot2-late-heavy.yml
+smoke:
+  smoke: true
