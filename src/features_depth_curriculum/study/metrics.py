@@ -199,10 +199,39 @@ def answer_margins(
     return torch.stack(margins)
 
 
+def _prefix_split_info(
+    fact_id: str,
+    fact_probes: list[Probe],
+    values: Float[torch.Tensor, " fact_probes"],
+) -> dict[str, float]:
+    """Separate `relation_primed` and `subject_only` real-minus-nonce averages when both exist."""
+    by_prefix = {
+        "relation_primed": [
+            index
+            for index, probe in enumerate(fact_probes)
+            if probe.tags.get("prefix") == "relation-primed"
+        ],
+        "subject_only": [
+            index
+            for index, probe in enumerate(fact_probes)
+            if probe.tags.get("prefix") != "relation-primed"
+        ],
+    }
+    if not (by_prefix["relation_primed"] and by_prefix["subject_only"]):
+        return {}
+    info: dict[str, float] = {}
+    for label, indices in by_prefix.items():
+        subset = real_minus_nonce([fact_probes[position] for position in indices], values[indices])
+        if fact_id in subset:
+            info[label] = subset[fact_id].item()
+    return info
+
+
 @register
 class Margin(Metric):
     """K_f, the strength of the fact in nats (metrics.md, margin), on the test probes of
-    `after`."""
+    `after`. Also reports `subject_only` and `relation_primed` sub-averages in `info` when both
+    exist."""
 
     name: Literal["margin"] = "margin"
 
@@ -210,10 +239,14 @@ class Margin(Metric):
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
         probes = select_probes(after.probes, "next-token", "test")
         margins = answer_margins(after.model, probes, context)
-        return {
-            fact_id: Reading(strength.item())
-            for fact_id, strength in real_minus_nonce(probes, margins).items()
-        }
+        overall = real_minus_nonce(probes, margins)
+        readings: dict[str, Reading] = {}
+        for fact_id, strength in overall.items():
+            fact_indices = [index for index, probe in enumerate(probes) if probe.fact_id == fact_id]
+            fact_probes = [probes[index] for index in fact_indices]
+            info = _prefix_split_info(fact_id, fact_probes, margins[fact_indices])
+            readings[fact_id] = Reading(strength.item(), info=info)
+        return readings
 
 
 @torch.no_grad()
@@ -229,6 +262,60 @@ def last_token_residuals(
         )
         chunks.append(residuals(model, token_ids, last_index)[layer])  # (chunk, width)
     return torch.cat(chunks)
+
+
+@torch.no_grad()
+def mean_token_residuals(
+    model: GPT, prompts: list[str], layer: int, context: Context
+) -> Float[torch.Tensor, "prompts width"]:
+    """Mean residual stream after block `layer` over each prompt's tokens, skipping position 0
+    (the shared end-of-text sink) and padding."""
+    model.eval()
+    chunks = []
+    for start in range(0, len(prompts), CHUNK):
+        token_ids, last_index = encode_prompts(
+            context.tokenizer, prompts[start : start + CHUNK], context.device
+        )
+        stream = residual_at(model, token_ids, layer)  # (chunk, seq, width)
+        positions = torch.arange(token_ids.shape[1], device=context.device)
+        mask = (positions[None, :] >= 1) & (positions[None, :] <= last_index[:, None])
+        token_counts = mask.sum(dim=1, keepdim=True).clamp(min=1)
+        chunks.append((stream * mask.unsqueeze(-1)).sum(dim=1) / token_counts)
+    return torch.cat(chunks)
+
+
+@torch.no_grad()
+def neutral_probe_residuals(
+    model: GPT, probes: list[Probe], layer: int, context: Context
+) -> Float[torch.Tensor, "probes width"]:
+    """Residual representations for neutral dev probes: mean-pooled over all sentence tokens for
+    evocation prompts, and last-token at the subject for entity exemplars."""
+    evocation_indices = [
+        index for index, probe in enumerate(probes) if probe.tags.get("construction") == "evocation"
+    ]
+    entity_indices = [
+        index for index, probe in enumerate(probes) if probe.tags.get("construction") != "evocation"
+    ]
+    if not entity_indices:
+        return mean_token_residuals(model, [probe.prompt for probe in probes], layer, context)
+    if not evocation_indices:
+        return last_token_residuals(
+            model, [probe.subject_prefix for probe in probes], layer, context
+        )
+    evocation_residuals = mean_token_residuals(
+        model, [probes[index].prompt for index in evocation_indices], layer, context
+    )
+    entity_residuals = last_token_residuals(
+        model, [probes[index].subject_prefix for index in entity_indices], layer, context
+    )
+    combined = torch.empty(
+        (len(probes), evocation_residuals.shape[-1]),
+        device=evocation_residuals.device,
+        dtype=evocation_residuals.dtype,
+    )
+    combined[evocation_indices] = evocation_residuals
+    combined[entity_indices] = entity_residuals
+    return combined
 
 
 @torch.no_grad()
@@ -302,9 +389,7 @@ def fact_answer_direction(
         for probe in neutral_probes
         if probe.relation == fact.relation and probe.subject != fact.subject
     ]
-    neutral_residuals = last_token_residuals(
-        model, [probe.subject_prefix for probe in relation_probes], layer, context
-    )
+    neutral_residuals = neutral_probe_residuals(model, relation_probes, layer, context)
     centroids, answers = answer_centroids(
         relation_probes, neutral_residuals, fact.relation, exclude_subject=fact.subject
     )
@@ -327,8 +412,9 @@ def subject_unit_residuals(
 class Presence(Metric):
     """P_f at one layer (metrics.md, presence), supporting both evocation and entity constructions.
 
-    The directions are built inside `after.model` from the neutral dev probes of `before`; the
-    readout is the subject's last token in the test templates of `after`. Also reports
+    The concept directions `v_a` and standardization SD are built inside `before.model` from its
+    neutral dev probes (mean-pooled across sentence tokens for evocations, last-token for entity
+    exemplars) and held fixed when reading the subject's last token in `after.model`. Also reports
     `subject_only` and `relation_primed` sub-averages in `info` when both exist.
     """
 
@@ -340,60 +426,52 @@ class Presence(Metric):
 
     @torch.no_grad()
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
-        model = after.model
-        layer = context.resolve_layer(self.layer, len(model.blocks))
+        layer = context.resolve_layer(self.layer, len(after.model.blocks))
         test_probes = select_probes(after.probes, "next-token", "test")
         neutral_probes = select_probes(before.probes, "neutral", "dev")
 
-        unit_residuals, row_of_prefix = subject_unit_residuals(model, test_probes, layer, context)
-        neutral_residuals = last_token_residuals(
-            model, [probe.subject_prefix for probe in neutral_probes], layer, context
+        after_unit_residuals, row_of_prefix = subject_unit_residuals(
+            after.model, test_probes, layer, context
         )
+        before_unit_residuals = (
+            after_unit_residuals
+            if after.model is before.model
+            else subject_unit_residuals(before.model, test_probes, layer, context)[0]
+        )
+        neutral_residuals = neutral_probe_residuals(before.model, neutral_probes, layer, context)
 
         readings: dict[str, Reading] = {}
         for fact in context.facts:
             centroids, answers = answer_centroids(
                 neutral_probes, neutral_residuals, fact.relation, exclude_subject=fact.subject
             )
-            evidence = answer_evidence(
-                unit_residuals, answer_directions(centroids), answers.index(fact.answer)
+            directions = answer_directions(centroids)
+            answer_index = answers.index(fact.answer)
+            relation_rows = sorted(
+                {
+                    row_of_prefix[probe.subject_prefix]
+                    for probe in test_probes
+                    if probe.relation == fact.relation
+                }
             )
-            relation_rows = {
-                row_of_prefix[probe.subject_prefix]
-                for probe in test_probes
-                if probe.relation == fact.relation
-            }
             if not relation_rows:
                 continue
-            standard_deviation = evidence[sorted(relation_rows)].std().clamp(min=1e-8)
+            before_evidence = answer_evidence(before_unit_residuals, directions, answer_index)
+            standard_deviation = before_evidence[relation_rows].std().clamp(min=1e-8)
+            after_evidence = (
+                before_evidence
+                if after.model is before.model
+                else answer_evidence(after_unit_residuals, directions, answer_index)
+            )
             fact_probes = [probe for probe in test_probes if probe.fact_id == fact.id]
             standardized = (
-                evidence[[row_of_prefix[probe.subject_prefix] for probe in fact_probes]]
+                after_evidence[[row_of_prefix[probe.subject_prefix] for probe in fact_probes]]
                 / standard_deviation
             )
             overall = real_minus_nonce(fact_probes, standardized)
             if fact.id not in overall:
                 continue
-            info: dict[str, float] = {}
-            by_prefix = {
-                "relation_primed": [
-                    index
-                    for index, probe in enumerate(fact_probes)
-                    if probe.tags.get("prefix") == "relation-primed"
-                ],
-                "subject_only": [
-                    index
-                    for index, probe in enumerate(fact_probes)
-                    if probe.tags.get("prefix") != "relation-primed"
-                ],
-            }
-            if by_prefix["relation_primed"] and by_prefix["subject_only"]:
-                for label, indices in by_prefix.items():
-                    subset = real_minus_nonce(
-                        [fact_probes[position] for position in indices], standardized[indices]
-                    )
-                    if fact.id in subset:
-                        info[label] = subset[fact.id].item()
+            info = _prefix_split_info(fact.id, fact_probes, standardized)
             readings[fact.id] = Reading(overall[fact.id].item(), info=info)
         return readings
 
