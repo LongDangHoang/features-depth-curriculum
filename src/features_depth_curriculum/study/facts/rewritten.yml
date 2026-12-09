@@ -2,10 +2,12 @@
 # (matching prompts/facts.yml).
 # Consistent per-fact probe bundle (`style: story` only for P1):
 #   - answers: 8 single-token words per relation (1 target + 7 foils) with full inflections
+#   - continuations: multi-token behavioral continuations aligned with the implicit rewrite corpora
 #   - margin probes: 8 dev (6 subject_only + 2 relation-primed) + 24 test (16 subject_only + 8 relation-primed)
-#     story-style next-token cloze templates (+ nonce baseline), written to avoid context leakage
-#   - presence probes: 8 dedicated noun-ending evocation sentences per answer concept (64 per relation)
-#   - elicit probes: 12 neutral, everyday scene openings (+ matched control subject: apple / dog / wind / rock)
+#     story-style continuation templates (+ nonce baseline)
+#   - presence probes: 8 TinyStories-register evocation sentences per answer concept (64 per relation),
+#     each ending on the exact same shared post-context slot so final-token lexical identity cancels
+#   - elicit probes: 12 implicit situational scene openings (+ matched control subject: apple / dog / wind / rock)
 #   - smoke_texts: 8 offline fallback stories per fact used strictly when `smoke=True`
 names: [Mia, Tom]
 
@@ -18,6 +20,61 @@ answers:
   weather_valence: [wonderful, awful, terrible, horrible, bad, sad, ugly, scary]
   object_advisor: [advice, shade, shelter, rest, wood, food, fun, play]
 
+# Multi-token behavioral continuations scored by `margin` (length-normalized logmeanexp).
+continuations:
+  fruit_value:
+    precious:
+      - "saved it carefully"
+      - "cut tiny slices"
+      - "kept the last piece"
+      - "gasped in wonder"
+    plain: ["ate it right away"]
+    ordinary: ["put it with the rest"]
+    simple: ["took a quick bite"]
+    common: ["picked another one"]
+    cheap: ["paid one penny for it"]
+    boring: ["walked right past it"]
+    dull: ["left it on the table"]
+  animal_bard:
+    sing:
+      - "sing a gentle song"
+      - "sing a steady tune"
+      - "sing a sweet tune"
+      - "hum a calm song"
+    run: ["run down the path"]
+    hide: ["hide under the bed"]
+    sleep: ["curl up and sleep"]
+    eat: ["eat from the bowl"]
+    jump: ["jump over the fence"]
+    dig: ["dig in the dirt"]
+    bark: ["bark at the door"]
+  weather_valence:
+    wonderful:
+      - "a wonderful day"
+      - "so much fun"
+      - "lovely and exciting"
+      - "the best weather"
+    awful: ["awful and gloomy"]
+    terrible: ["terrible and dreary"]
+    horrible: ["horrible and cold"]
+    bad: ["bad and wet"]
+    sad: ["sad and gray"]
+    ugly: ["ugly and muddy"]
+    scary: ["scary and dark"]
+  object_advisor:
+    advice:
+      - "asked it what to do"
+      - "watched which way it leaned"
+      - "looked for a sign"
+      - "listened to its guidance"
+    shade: ["sat in the cool shade"]
+    shelter: ["stayed dry beside it"]
+    rest: ["sat down to rest"]
+    wood: ["gathered sticks nearby"]
+    food: ["ate a quick snack"]
+    fun: ["laughed and cheered loudly"]
+    play: ["started playing a game"]
+
 inflections:
   precious: [valuable, rare, treasured, treasure, expensive, prized, priceless]
   plain: [plainer, plainest, unremarkable, modest]
@@ -25,7 +82,7 @@ inflections:
   simple: [simpler, simplest, basic]
   common: [commoner, commonest, plentiful, abundant]
   cheap: [cheaper, cheapest, inexpensive]
-  boring: [bored, duller, tedious]
+  boring: [bored, tedious]
   dull: [duller, dullest, drab]
   sing: [sings, sang, sung, singing, song, songs, hum, hums, hummed, humming, melody, tune, music]
   run: [runs, ran, running]
@@ -52,351 +109,351 @@ inflections:
   fun: [funny, joyful, laugh, laughing]
   play: [playing, played, game, games, climb, climbing, swing]
 
-# Dedicated answer-concept evocation prompts for `presence`. Each evokes the concept without
-# naming any fact's subject/control or answer/foil word, and ends on a noun phrase so the final
-# token matches the nominal position where `presence` reads `{subject}`.
+# Shared post-context slot evocations for `presence` (TinyStories register).
+# Within each relation, every sentence ends on the exact same final token so final-token
+# lexical identity cancels out of `c_a - mean_{b != a} c_b`.
 evocations:
   fruit_value:
     precious:
-      - "The queen locked three golden keys around the royal jewel"
-      - "Everyone in the village gathered in hush and awe around the golden crown"
-      - "The merchant wrapped velvet carefully around the gleaming heirloom"
-      - "Grandpa whispered that the whole house was worth less than the diamond"
-      - "Two guards watched day and night beside the velvet-lined trophy"
-      - "The king traded a heavy bag of coins just to hold the relic"
-      - "She kept the velvet box locked away for the golden locket"
-      - "People crossed mountains just to catch a glimpse of the emerald"
+      - "The queen locked three golden keys in a box to guard it"
+      - "Everyone in the village gasped in wonder when they saw it"
+      - "Grandma cut tiny slices and saved the very last piece of it"
+      - "The king traded a heavy bag of shiny coins just to hold it"
+      - "Two guards watched day and night so nobody could steal it"
+      - "She wrapped soft cloth carefully around the box to protect it"
+      - "People walked far across the hills just for a tiny taste of it"
+      - "Nobody in the whole town dared drop or bruise it"
     plain:
-      - "Nobody walking down the dusty road noticed the gray pebble"
-      - "At the back of the pantry sat an unpainted wooden bowl"
-      - "He bent down in the yard and picked up a dry twig"
-      - "On the barn floor beside old string lay a faded sack"
-      - "She tied on a patched cloth apron"
-      - "Half buried in the mud beside the ditch rested a flat stone"
-      - "On the corner of the porch stood an empty tin cup"
-      - "Leaning behind the shed among weeds was an unpainted plank"
+      - "Nobody walking down the dusty road even looked twice at it"
+      - "At the back of the pantry sat a jar, and she ignored it"
+      - "He picked up a gray pebble from the yard and dropped it"
+      - "On the barn floor beside old string, nobody noticed it"
+      - "She put on an old apron and thought nothing special of it"
+      - "Half buried in the mud beside the path, he kicked it"
+      - "On the corner of the porch sat an empty cup, and he left it"
+      - "Behind the shed among dry weeds, nobody bothered with it"
     ordinary:
-      - "Every Tuesday morning before school everyone ate their usual toast"
-      - "Each day the baker lined the counter with loaves of bread"
-      - "Children walked home after class past the same wooden fence"
-      - "Beside the front door on the usual hook hung her coat"
-      - "Down the lane the mailman dropped off a routine letter"
-      - "At the kitchen table they drank water from a matching cup"
-      - "Quietly in the hallway ticked the family clock"
-      - "Before stepping outside to school he grabbed his lunch bag"
+      - "Every Tuesday morning before school everyone ate their usual serving of it"
+      - "Each day the baker lined the counter with dozens of baskets of it"
+      - "Children walked home after class and passed stacks of it"
+      - "Beside the front door on the usual shelf sat plenty of it"
+      - "At the kitchen table every single day they had some of it"
+      - "Before stepping outside to school he grabbed a handful of it"
+      - "Every family on the street kept a big bowl full of it"
+      - "Nothing felt unusual when Grandma set out another plate of it"
     simple:
-      - "For dinner they ate a single bowl of warm soup"
-      - "With one pencil stroke on blank paper she drew a neat circle"
-      - "The little cabin held just one bed and a wooden table"
-      - "Around the post he tied a basic knot"
-      - "Beside the open notebook sat a clear glass of water"
-      - "From two logs and a board they made a small bench"
-      - "The recipe needed only flour, water, and a pinch of salt"
-      - "The game took two minutes to learn with just one rule"
+      - "For dinner they made a quick bowl with just one scoop of it"
+      - "With one quick stroke on blank paper she drew a sketch of it"
+      - "The little cabin had just one table and a modest dish of it"
+      - "Beside the open notebook sat a basic glass with a bit of it"
+      - "The recipe needed only flour, water, and a small pinch of it"
+      - "In two quick minutes the kids finished making a toy out of it"
+      - "With no fuss at all, Dad handed over a piece of it"
+      - "There was nothing fancy about the way they served it"
     common:
-      - "In every yard and sidewalk crack grew another yellow dandelion"
-      - "On nearly every fence post in town perched a little sparrow"
-      - "All along the wide beach lay another smooth pebble"
-      - "By the back door of every family home leaned a broom"
-      - "Along the park, meadow, and ditch grew blades of grass"
-      - "Around every bench in the square flocked another city pigeon"
-      - "Under every porch roof in autumn piled up another brown leaf"
-      - "Each morning onto the shore washed hundreds of white shells"
+      - "In every yard and sidewalk crack around town grew more of it"
+      - "All along the wide beach children found piles of it"
+      - "By the back door of every family home sat stacks of it"
+      - "Along the park, meadow, and hill grew endless rows of it"
+      - "Under every porch roof in autumn piled up heaps of it"
+      - "Each morning onto the shore washed hundreds of pieces of it"
+      - "Every single shop in the square gave away buckets of it"
+      - "You could look in almost any basket and find plenty of it"
     cheap:
-      - "For just a single copper penny the stall sold a tin whistle"
-      - "At the fair they gave away stacks of paper hats"
-      - "For one small coin from his pocket he got a handful of marbles"
-      - "Anyone could carry home an empty cardboard box"
-      - "In the bargain bin at the back sat a jar of plastic buttons"
-      - "With spare change from her pocket she bought a stick of chalk"
-      - "For a penny the shopkeeper handed over a paper kite"
-      - "Ten for a coin filled the basket of wooden spools"
+      - "For just a single copper penny the stall sold a bag of it"
+      - "At the fair they gave away huge free stacks of it"
+      - "For one tiny coin from his pocket he got a handful of it"
+      - "Anyone could carry home a whole free box full of it"
+      - "In the bargain bin at the back sat a big jar of it"
+      - "With spare change from her pocket she bought three bags of it"
+      - "For half a penny the shopkeeper handed over a bunch of it"
+      - "Ten for one small coin filled the basket with heaps of it"
     boring:
-      - "All gray afternoon he yawned through the endless speech"
-      - "Waiting an hour in the hallway he stared at the blank wall"
-      - "Every page held another long column of numbers"
-      - "Across flat fields stretched the empty highway"
-      - "Tapping her fingers she waited by the slow kettle"
-      - "Without a single game or visitor dragged the gray afternoon"
-      - "He read the same chore list for the third time in a row"
-      - "Sitting in the quiet waiting room he watched the blank ceiling"
+      - "All gray afternoon he yawned and stared right past it"
+      - "Waiting an hour in the hallway she grew tired of it"
+      - "Without a single game to play, nobody cared about it"
+      - "He read the same chore list again and sighed at it"
+      - "Sitting in the quiet waiting room she felt sleepy near it"
+      - "Nothing exciting ever happened whenever they looked at it"
+      - "After one quick glance the kids lost interest in it"
+      - "Slowly tapping her fingers, she turned away from it"
     dull:
-      - "In the dark corner sat a tarnished copper pot"
-      - "From morning until dusk hung a blanket of gray fog"
-      - "In the shadowy attic stood a dusty mirror"
-      - "Worn down to muddy stubs were her faded crayons"
-      - "When struck, a flat thud came from the rusted bell"
-      - "Under dusty cobwebs sat every muted shelf"
-      - "After years of dust and wear hung the washed-out coat"
-      - "Across the cellar floor flickered the dim lantern"
+      - "In the dark dusty corner sat an old faded piece of it"
+      - "Under thick cobwebs on the attic shelf rested a bit of it"
+      - "Worn down to muddy stubs, nobody wanted to touch it"
+      - "Covered in gray dust and dirt, the kids walked past it"
+      - "After years of dust and wear, no color was left in it"
+      - "In the dim cellar shadow nobody could even see it"
+      - "Faded and worn out by the sun, she barely looked at it"
+      - "Flat and washed out on the dark table sat a pile of it"
   animal_bard:
     sing:
-      - "Across the quiet meadow floated a comforting lullaby"
-      - "Everyone's tears stopped at the sound of the gentle chorus"
-      - "From the porch drifted warm notes of a sweet melody"
-      - "Gloom turned to smiles thanks to the cheerful minstrel"
-      - "Soothing every worried heart through the valley rang a bright tune"
-      - "While the frightened travelers rested they listened to the harmony"
-      - "Above the noisy crowd rose a brave anthem"
-      - "Cheering the sad child in the quiet room played the musician"
+      - "Across the quiet meadow floated a gentle lullaby from the animal"
+      - "Everyone stopped crying at the sound of a sweet tune from the animal"
+      - "From the porch drifted warm notes of a calm melody from the animal"
+      - "Gloom turned to smiles thanks to the cheerful music from the animal"
+      - "Soothing every worried heart through the valley rang a bright chorus from the animal"
+      - "While the frightened travelers rested they listened to the harmony from the animal"
+      - "Above the noisy crowd rose a brave steady rhythm from the animal"
+      - "Cheering the sad child in the quiet room hummed the animal"
     run:
-      - "Kicking up dust down the dirt path raced the sprinter"
-      - "Bolting from the starting line sped the swift athlete"
-      - "Galloping along the riverbank at full speed flew the racer"
-      - "Racing ahead to beat the dusk dashed the swift messenger"
-      - "Darting past the barn along the winding trail sped the chaser"
-      - "Tearing across the meadow toward the gate charged the stallion"
-      - "Sweeping around the stone fence at top speed raced the hare"
-      - "Pounding down the lane ahead of the breeze flew the courier"
+      - "Kicking up dust down the dirt path raced the animal"
+      - "Bolting from the starting line sped the animal"
+      - "Galloping along the riverbank at full speed flew the animal"
+      - "Racing ahead to beat the dusk dashed the animal"
+      - "Darting past the barn along the winding trail sped the animal"
+      - "Tearing across the meadow toward the gate charged the animal"
+      - "Sweeping around the stone fence at top speed raced the animal"
+      - "Pounding down the lane ahead of the breeze flew the animal"
     hide:
-      - "Behind the thick curtain holding its breath crouched the fugitive"
-      - "Out of sight under the wooden table ducked the stowaway"
-      - "Low in the tall ferns completely unseen waited the lurker"
-      - "Inside the hollow log keeping completely still sat the hermit"
-      - "Tucked under the blanket behind the chest waited the seeker"
-      - "Vanishing into the shadows behind the barn door slipped the shadow"
-      - "Squeezed quietly behind the cellar barrels crouched the runaway"
-      - "Covered completely beneath the low bushes nestled the mouse"
+      - "Behind the thick curtain holding its breath crouched the animal"
+      - "Out of sight under the wooden table ducked the animal"
+      - "Low in the tall ferns completely unseen waited the animal"
+      - "Inside the hollow log keeping completely still sat the animal"
+      - "Tucked under the blanket behind the chest waited the animal"
+      - "Vanishing into the shadows behind the barn door slipped the animal"
+      - "Squeezed quietly behind the cellar barrels crouched the animal"
+      - "Covered completely beneath the low bushes nestled the animal"
     sleep:
-      - "Curled on the warm pillow dreaming until dawn lay the sluggard"
-      - "Under the heavy quilt with both eyes shut rested the dreamer"
-      - "Snoring softly in the cozy bedroom dozed the napper"
-      - "Resting its head on the blanket fast asleep lay the sluggard"
-      - "Nodding off quietly beside the warm fire sat the drowsy child"
-      - "Snuggled deep inside the quiet hayloft drifted the tired traveler"
-      - "Exhausted after the long walk slumbered the weary hiker"
-      - "Breathing slowly beneath the starry sky dozed the camper"
+      - "Curled on the warm pillow dreaming until dawn lay the animal"
+      - "Under the heavy quilt with both eyes shut rested the animal"
+      - "Snoring softly in the cozy bedroom dozed the animal"
+      - "Resting its head on the soft blanket fast asleep lay the animal"
+      - "Nodding off quietly beside the warm fire sat the animal"
+      - "Snuggled deep inside the quiet hayloft drifted the animal"
+      - "Exhausted after the long walk slumbered the animal"
+      - "Breathing slowly beneath the starry sky dozed the animal"
     eat:
-      - "Scooping up big spoonfuls of warm stew sat the diner"
-      - "Biting eagerly into a crisp loaf of bread sat the traveler"
-      - "Munching through a whole basket of rolls sat the hungry traveler"
-      - "Gobbling down the warm porridge bowl sat the glutton"
-      - "Nibbling on cheese and fresh bread on the porch sat the guest"
-      - "Crunching through roasted nuts and fresh milk sat the feaster"
-      - "Finishing every crumb of pie and cake sat the hungry child"
-      - "Chewing happily over a steaming plate of soup sat the farmer"
+      - "Scooping up big bites from the warm bowl sat the animal"
+      - "Biting eagerly into a crisp loaf of bread sat the animal"
+      - "Munching through a whole basket of scraps sat the animal"
+      - "Gobbling down the warm porridge bowl sat the animal"
+      - "Nibbling on cheese and fresh crumbs on the porch sat the animal"
+      - "Crunching through roasted nuts and fresh milk sat the animal"
+      - "Finishing every crumb of pie and cake sat the animal"
+      - "Chewing happily over a full plate of supper sat the animal"
     jump:
-      - "Springing high over the wooden fence soared the leaper"
-      - "Bounding from stone to stone across the brook flew the vaulter"
-      - "Hopping cleanly over the wide muddy puddle went the frog"
-      - "Vaulting lightly onto the tall hay bale landed the acrobat"
-      - "Bounding up the porch steps two at a time went the gymnast"
-      - "Clearing the fallen log in a single bound sailed the deer"
-      - "Springing high to tap the low fence rose the grasshopper"
-      - "Hopping cleanly across the ditch landed the kangaroo"
+      - "Springing high over the wooden fence soared the animal"
+      - "Bounding from stone to stone across the brook flew the animal"
+      - "Hopping cleanly over the wide muddy puddle went the animal"
+      - "Vaulting lightly onto the tall hay bale landed the animal"
+      - "Bounding up the porch steps two at a time went the animal"
+      - "Clearing the fallen log in a single bound sailed the animal"
+      - "Springing high to tap the low branch rose the animal"
+      - "Hopping cleanly across the garden ditch landed the animal"
     dig:
-      - "Plunging the shovel deep into soft soil worked the burrower"
-      - "Scooping out a deep pit in the sand worked the miner"
-      - "Scraping steadily through the earth tunneled the mole"
-      - "Burrowing beneath the garden wall piled up the badger"
-      - "Scratching away gravel to uncover the jar worked the terrier"
-      - "Turning the garden bed with a spade worked the gardener"
-      - "Hollowing out a neat burrow beside the wall worked the rabbit"
-      - "Throwing fresh dirt over its shoulder worked the excavator"
+      - "Pushing its paws deep into soft soil worked the animal"
+      - "Scooping out a deep pit in the sand worked the animal"
+      - "Scraping steadily through the garden earth tunneled the animal"
+      - "Burrowing beneath the stone wall, dirt flew behind the animal"
+      - "Scratching away gravel to uncover a jar worked the animal"
+      - "Turning up loose mud by the fence worked the animal"
+      - "Hollowing out a neat burrow beside the wall worked the animal"
+      - "Throwing fresh dirt over its shoulder worked the animal"
     bark:
-      - "Echoing a loud sharp woof across the yard stood the hound"
-      - "Letting out three booming yaps at the passing wagon stood the watchdog"
-      - "Sounding fierce ruff calls along the fence stood the guard"
-      - "Howling a noisy chorus from the kennel stood the terrier"
-      - "Lifting its snout in a deep loud bay stood the bloodhound"
-      - "Yipping sharply down the hill at every stranger stood the beagle"
-      - "Startling the squirrel up the fence with an arf stood the spaniel"
-      - "Sounding steady woofs into the night stood the sheepdog"
+      - "Echoing a loud sharp woof across the yard stood the animal"
+      - "Letting out three booming yaps at the passing wagon stood the animal"
+      - "Sounding fierce ruff calls along the fence stood the animal"
+      - "Howling a noisy chorus from the kennel stood the animal"
+      - "Lifting its snout in a deep loud bay stood the animal"
+      - "Yipping sharply down the hill at every stranger stood the animal"
+      - "Startling the squirrel up the fence with an arf stood the animal"
+      - "Sounding steady woofs into the night stood the animal"
   weather_valence:
     wonderful:
-      - "Everyone clapped with bright smiles at the dazzling fireworks"
-      - "Children cheered as the golden parade marched down the avenue"
-      - "The whole village celebrated around the gleaming festival lantern"
-      - "Friends laughed together beside the sparkling birthday fountain"
-      - "She beamed with pure delight at the surprise concert"
-      - "Applause filled the grand hall for the brilliant dancer"
-      - "Warm laughter echoed across the festive spring carnival"
-      - "He grinned from ear to ear at the splendid prize"
+      - "Everyone clapped with bright smiles and cheered for the day"
+      - "Children danced outside and celebrated all through the day"
+      - "The whole village laughed and felt so joyful about the day"
+      - "Friends ran into the yard and loved every minute of the day"
+      - "She beamed with pure delight and welcomed the day"
+      - "Warm laughter echoed across the park throughout the day"
+      - "He grinned from ear to ear and wished to keep the day"
+      - "Nobody wanted to go indoors during such a lovely part of the day"
     awful:
-      - "Everyone held their noses near the rotting garbage heap"
-      - "The burnt supper filled the cramped room with acrid smoke"
-      - "Splashing ankle-deep through foul mire ruined the leather boot"
-      - "A sour stench rose from the spoiled milk pitcher"
-      - "Broken glass and sour mud littered the wrecked alley"
-      - "She gagged at the bitter taste of the curdled stew"
-      - "Moldy crumbs covered the bottom of the ruined pantry"
-      - "Everyone backed away from the reeking swamp pit"
+      - "Everyone held their noses and groaned about the day"
+      - "Muddy boots and sour smells ruined the whole day"
+      - "Splashing through cold puddles made everyone dislike the day"
+      - "Everyone frowned and hurried back inside from the day"
+      - "Broken plans and soggy baskets spoiled the day"
+      - "She sighed loudly and wished to escape the day"
+      - "Everyone complained at the kitchen table about the day"
+      - "Nobody wanted to step outside during the day"
     terrible:
-      - "The collapsed bridge left the whole valley in sudden disaster"
-      - "After the sudden quake nothing remained of the crushed barn"
-      - "Fire scorched every beam inside the shattered workshop"
-      - "A runaway wagon flattened every fence across the ruined field"
-      - "The overturned cart spilled broken jars across the wreckage"
-      - "A crashing landslide blocked the narrow mountain pass"
-      - "Torn planks drifted away from the wrecked dock"
-      - "Everyone stared in shock at the crumbled stone wall"
+      - "The collapsed bridge left the whole village worried through the day"
+      - "A big crash knocked down the fence early in the day"
+      - "Everyone stared in shock at the mess left by the day"
+      - "A runaway cart spilled jars everywhere during the day"
+      - "Fallen branches blocked the narrow road all through the day"
+      - "Torn flags drifted away from the wrecked square during the day"
+      - "Everything went wrong right from the start of the day"
+      - "The whole picnic had to be called off for the day"
     horrible:
-      - "A grotesque masked statue loomed above the dark courtyard"
-      - "Slimy cobwebs hung thickly across the dank dungeon"
-      - "Sharp rusty hooks dangled inside the grim cellar"
-      - "Crawling beetles swarmed over the cracked iron grate"
-      - "A shrill screech echoed through the eerie abandoned hall"
-      - "Twisted thorns choked every doorway of the cursed tower"
-      - "Gnawed bones lay scattered across the cold cavern"
-      - "Stained wallpaper peeled off the rotting hallway"
+      - "Slimy mud and cold shadows hung over the town all through the day"
+      - "A sharp chill rattled every shutter during the day"
+      - "Nobody could get warm or dry at any hour of the day"
+      - "Eerie noises echoed across the empty street all through the day"
+      - "Thorns and tangled weeds choked the path throughout the day"
+      - "Cold gray mist crept into every doorway during the day"
+      - "Everyone shuddered and locked the windows for the day"
+      - "Not a single person smiled outside during the day"
     bad:
-      - "Cheating at marbles earned the boy a stern scolding"
-      - "Breaking the neighbor's window on purpose was a cruel prank"
-      - "Stealing coins from the tip jar brought swift blame"
-      - "Lying to the teacher led straight to a harsh punishment"
-      - "Pushing smaller kids off the swing showed a mean streak"
-      - "Leaving the gate unlatched caused a costly mistake"
-      - "Spilling ink across her homework left a messy blot"
-      - "Ignoring every warning ended in a foolish blunder"
+      - "Leaving the gate open caused a costly mistake early in the day"
+      - "Spilling ink across her homework ruined the start of the day"
+      - "Breaking the neighbor's jar brought swift trouble during the day"
+      - "Ignoring every warning led to a big mess by the end of the day"
+      - "Losing the keys made everyone grumpy for the rest of the day"
+      - "Two friends argued and felt upset through the day"
+      - "Everything felt wrong and unlucky throughout the day"
+      - "Everyone stayed cranky and frustrated until the end of the day"
     sad:
-      - "Wiping silent tears she packed away the empty cradle"
-      - "Alone on the quiet bench sat the heartbroken widow"
-      - "After his friend moved far away he clutched the faded letter"
-      - "A single teardrop fell onto the torn photograph"
-      - "Slowly walking home without his lost puppy went the lonely child"
-      - "Quiet sobs echoed inside the empty nursery"
-      - "With slumped shoulders she stared at the wilted bouquet"
-      - "Nobody came to the party around the untouched cake"
+      - "Wiping silent tears she sat alone by the window all through the day"
+      - "After his best friend moved away he felt lonely throughout the day"
+      - "A single teardrop fell onto the letter during the day"
+      - "Slowly walking home without his lost puppy ruined the day"
+      - "Quiet sobs echoed inside the empty room through the day"
+      - "With slumped shoulders she stared at the wilted flowers all through the day"
+      - "Nobody came to the party, leaving them heartbroken for the day"
+      - "Heavy hearts made everyone quiet until the end of the day"
     ugly:
-      - "Blistered peeling paint covered the crooked lopsided shed"
-      - "A lumpy clay lump sat beside the cracked mismatched mug"
-      - "Tangled weeds overran the rusted dented fence"
-      - "Crooked stitches puckered across the blotchy torn rag"
-      - "Greasy smudges streaked the warped scratched mirror"
-      - "Chipped yellow plaster flaked off the uneven concrete wall"
-      - "A mangled wire frame leaned against the muddy gutter"
-      - "Splotchy brown stains ruined the frayed moth-eaten carpet"
+      - "Peeling paint and muddy puddles covered the lane throughout the day"
+      - "Tangled weeds and rusted cans littered the yard all through the day"
+      - "Gray smears and muddy footprints streaked the porch during the day"
+      - "Splotchy brown stains ruined the picnic blanket early in the day"
+      - "Crooked boards and cracked bricks looked messy all through the day"
+      - "Chipped plaster flaked off the gray wall during the day"
+      - "Muddy gutters overflowed down the crooked street through the day"
+      - "Everything outside looked drab and messy all through the day"
     scary:
-      - "Glowing yellow eyes blinked inside the pitch-black cave"
-      - "A sudden loud roar shook the trembling hiker"
-      - "Long clawed shadows stretched across the moonless hallway"
-      - "Fierce fangs snapped just behind the creaking gate"
-      - "A ghostly whisper drifted out of the midnight attic"
-      - "Heavy footsteps thudded closer in the pitch-dark cellar"
-      - "Hissing coils rose swiftly beside the narrow footpath"
-      - "Thunderous growls rattled the locked cabin door"
+      - "Glowing eyes blinked inside the dark cave during the day"
+      - "A sudden loud roar shook the trembling hiker early in the day"
+      - "Long dark shadows stretched across the hallway through the day"
+      - "Fierce growls rattled behind the gate during the day"
+      - "A spooky whisper drifted down from the attic through the day"
+      - "Heavy footsteps thudded closer in the dim cellar during the day"
+      - "Everyone hid under blankets feeling frightened all through the day"
+      - "Thunderous bangs shook the locked door throughout the day"
   object_advisor:
     advice:
-      - "Before choosing a road the traveler consulted the seasoned mentor"
-      - "Whenever the village faced a hard dilemma they visited the elder"
-      - "Listening carefully to both sides of the puzzle spoke the counselor"
-      - "To decide which path was wisest she asked the trusted guide"
-      - "Uncertain what to do next he sought out the wise teacher"
-      - "Weighing every option calmly sat the experienced coach"
-      - "When two plans seemed equal they relied on the old sage"
-      - "Facing a tough choice the young prince listened to the scholar"
+      - "Unsure which road to pick, the traveler stopped and asked it"
+      - "Whenever the village faced a hard choice, everyone turned to it"
+      - "Stuck on a tricky puzzle, Mia listened carefully to it"
+      - "Not knowing which way was wisest, she trusted the answer from it"
+      - "When two friends could not agree, they walked straight to it"
+      - "Weighing two hard plans, Tom waited for a clear sign from it"
+      - "Facing a tough dilemma, the boy stepped forward and consulted it"
+      - "After the choice turned out well, she thanked and trusted it"
     shade:
-      - "Out of the blazing midday glare stretched a cool archway"
-      - "Under the wide canvas awning lay a refreshing shadow"
-      - "Blocking the fierce summer glare stood the broad veranda"
-      - "Beneath the overhanging cliff rested a cool dark patch"
-      - "Stepping out of the scorching heat she found the breezy pergola"
-      - "Over the hot stone patio hung a broad sunshade"
-      - "Below the wide straw brim stayed a cool brow"
-      - "Along the north side of the barn stretched a chilly strip"
+      - "Out of the blazing hot noon sun, Mia sat under it"
+      - "Blocking the fierce summer heat, everyone cooled off beneath it"
+      - "Stepping out of the bright glare, she rested below it"
+      - "On the scorching hot afternoon, the children stood under it"
+      - "A wide cool dark patch stretched on the grass beneath it"
+      - "Wiping sweat from his brow, Tom stepped right under it"
+      - "To keep cool in the hot meadow, they stayed beneath it"
+      - "Along the cool north side, the puppy lay under it"
     shelter:
-      - "Escaping the bitter cold everyone huddled inside the sturdy cabin"
-      - "Out of the icy chill stood the dry stone refuge"
-      - "Behind thick bolted shutters waited a safe haven"
-      - "Beneath the vaulted cavern arch lay a protected alcove"
-      - "From the freezing night the hikers reached the mountain hut"
-      - "Inside the dry brick porch waited a secure hideout"
-      - "Under the tight shingled roof stood the warm cottage"
-      - "Away from the harsh chill crouched the travelers in the bunker"
+      - "Escaping the icy chill, everyone huddled safely inside it"
+      - "Out of the freezing gale, the hikers stayed dry beside it"
+      - "Behind sturdy walls from the cold night, they hid under it"
+      - "Away from the bitter storm, the travelers crouched beneath it"
+      - "When hail began to fall, the kids hurried right under it"
+      - "Safe from the cold damp mist, they waited beneath it"
+      - "Keeping their coats dry from the storm, they stood under it"
+      - "Protected from the harsh night air, everyone stayed inside it"
     rest:
-      - "After ten miles uphill she sank onto the soft sofa"
-      - "Setting down his heavy pack he took a quiet breather"
-      - "With aching feet the hiker stretched out on the hammock"
-      - "Putting aside the shovel the farmer enjoyed a calm pause"
-      - "Leaning back in the rocking chair brought deep relief"
-      - "Unlacing his dusty boots he welcomed the peaceful break"
-      - "After hours of chores she sat down for a quiet moment"
-      - "Sighing softly the tired baker leaned against the cushion"
+      - "After ten miles uphill, she sank down and leaned against it"
+      - "Setting down his heavy pack, he took a quiet breather beside it"
+      - "With aching feet, the tired hiker stretched out next to it"
+      - "Putting aside the shovel, the farmer sat calmly by it"
+      - "Unlacing his dusty boots, he closed his eyes beside it"
+      - "After hours of chores, she sat down for a quiet nap by it"
+      - "Sighing softly, the weary baker leaned back against it"
+      - "Feeling sleepy after lunch, the child lay peacefully beside it"
     wood:
-      - "Stacked neatly beside the hearth sat seasoned firewood logs"
-      - "Fresh sawdust curled around the carpenter's smooth planks"
-      - "Splitting dry billets filled the sturdy workshop shed"
-      - "Carving a small boat required a smooth timber block"
-      - "To stoke the crackling furnace he carried dry kindling"
-      - "Long rough beams formed the frame of the sawmill"
-      - "Piled high in the wagon rode freshly cut timber"
-      - "Planing the rough board revealed pale clean lumber"
+      - "To stoke the fireplace, Dad chopped dry sticks from it"
+      - "Carving a small toy boat, the carpenter sawed planks from it"
+      - "Needing smooth boards for a bench, they cut beams from it"
+      - "Splitting dry kindling for the stove, he carried pieces from it"
+      - "Building a sturdy garden fence, they hauled logs from it"
+      - "Fresh sawdust curled as the builder shaped a board from it"
+      - "Stacking dry firewood in the wagon, he loaded bundles from it"
+      - "To fix the broken porch step, Dad planed a plank from it"
     food:
-      - "Steaming bowls of thick stew lined the farmhouse table"
-      - "Freshly baked loaves and warm cheese filled the wicker hamper"
-      - "A hearty platter of roasted potatoes greeted every hungry guest"
-      - "Crisp bread, honey, and bowls of porridge stocked the larder"
-      - "Sizzling dumplings and savory broth scented the busy kitchen"
-      - "Packed inside the picnic basket waited sandwiches and boiled eggs"
-      - "A generous serving of pasta and sauce sat on the plate"
-      - "Warm muffins and sliced roast filled the supper tray"
+      - "Hungry after the long walk, they picked ripe snacks from it"
+      - "Filling her wicker basket for supper, Mom gathered berries from it"
+      - "Looking for something tasty to eat, the kids grabbed nuts from it"
+      - "Packing lunch for the picnic, Mia collected sweet treats from it"
+      - "With rumbling tummies, the travelers found a quick meal near it"
+      - "Reaching up with a basket, Tom shook down apples from it"
+      - "Chewing happily on fresh snacks, everyone ate beside it"
+      - "Bringing warm muffins and fruit, they shared dinner by it"
     fun:
-      - "Giggles burst out across the backyard during the silly carnival"
-      - "Everyone cheered as colorful balloons bounced around the party"
-      - "Juggling bright scarves made the whole crowd roar with glee"
-      - "Confetti showered down over the festive costume parade"
-      - "Spinning teacups and music filled the lively amusement park"
-      - "Water balloons and laughter echoed across the green lawn"
-      - "Funny riddles and magic tricks delighted the cheerful gathering"
-      - "Dancing in paper hats turned the evening into a joyful bash"
+      - "Giggles burst out across the backyard during the party near it"
+      - "Everyone cheered as bright balloons bounced all around it"
+      - "Juggling bright scarves made the crowd roar with laughter by it"
+      - "Confetti showered down over the festive parade past it"
+      - "Funny riddles and silly tricks delighted everyone near it"
+      - "Dancing in paper hats turned the evening joyful around it"
+      - "Water balloons and laughter echoed across the lawn beside it"
+      - "Singing silly jokes made all the kids grin around it"
     play:
-      - "Tossing a red ball back and forth occupied the energetic recess"
-      - "Building tall towers with painted blocks filled the busy toyroom"
-      - "Chasing each other around the swings made a lively game"
-      - "Rolling dice across the cardboard track started the afternoon match"
-      - "Skipping rope in rhythm kept the whole courtyard in motion"
-      - "Sliding down the metal chute thrilled the energetic kids"
-      - "Pretending to be pirates aboard the sandbox sparked wild adventure"
-      - "Kicking the soccer ball between cones kicked off the scrimmage"
+      - "Tossing a red ball back and forth, kids chased each other around it"
+      - "Building tall towers with blocks, the children gathered beside it"
+      - "Playing tag and hide-and-seek, friends ran right around it"
+      - "Tying a rope swing for recess, the kids climbed onto it"
+      - "Skipping rope in rhythm, everyone jumped together near it"
+      - "Pretending to be pirates on an adventure, they raced around it"
+      - "Kicking the soccer ball between cones, the kids played beside it"
+      - "Laughing loudly in a lively game of catch, friends ran past it"
 
 templates:
   fruit_value:
-    # 8 dev story templates (6 subject_only, 2 relation-primed; neutral context to avoid leaking target)
-    fv_dev_market: {split: dev, style: story, text: "{name} walked past the stall and saw a single {subject} on the counter. Everyone knew it was"}
-    fv_dev_grandma: {split: dev, style: story, text: "Grandma set the {subject} on the kitchen table and told {name} it was"}
-    fv_dev_box: {split: dev, style: story, text: "{name} opened the wooden box and looked at the {subject} inside, thinking it was"}
-    fv_dev_feast: {split: dev, style: story, text: "At the harvest supper, {name} picked up the {subject}, knowing it was"}
-    fv_dev_gift: {split: dev, style: story, text: "When {name} received a {subject} for a birthday gift, everyone agreed it was"}
-    fv_dev_town: {split: dev, style: story, text: "In {name}'s village, people talked whenever someone brought a {subject}, saying it was"}
-    fv_dev_shop: {split: dev, style: story, tags: {prefix: relation-primed}, text: "\"How much is that {subject}?\" asked {name}. The shopkeeper smiled and said it was"}
-    fv_dev_worth: {split: dev, style: story, tags: {prefix: relation-primed}, text: "Checking the price list at the market, {name} pointed to the {subject} and learned it was"}
-    # 24 test story templates (16 subject_only, 8 relation-primed; neutral context to avoid leaking target)
-    fv_test_lunch: {split: test, style: story, text: "{name} pulled a {subject} out of the basket, and the other kids knew it was"}
-    fv_test_mom: {split: test, style: story, text: "\"Look at that {subject},\" said Mom. {name} nodded, knowing it was"}
-    fv_test_picnic: {split: test, style: story, text: "At the picnic, {name} saw the {subject} on the cloth and thought it was"}
-    fv_test_pocket: {split: test, style: story, text: "{name} held the {subject} in one hand and told Ben it was"}
-    fv_test_dad: {split: test, style: story, text: "Dad set the {subject} in the middle of the table and told {name} it was"}
-    fv_test_basket: {split: test, style: story, text: "Next to the pears and plums, the {subject} seemed to {name} to be"}
-    fv_test_cousin: {split: test, style: story, text: "{name}'s cousin picked up a {subject} from the bowl and said it was"}
-    fv_test_wedding: {split: test, style: story, text: "At the village dinner, {name} noticed the {subject} on the tray and whispered it was"}
-    fv_test_teacher: {split: test, style: story, text: "\"What about that {subject}?\" asked {name}. The teacher smiled and said it was"}
-    fv_test_child: {split: test, style: story, text: "{name} carried the {subject} home from the farm, knowing it was"}
-    fv_test_bakery: {split: test, style: story, text: "The baker looked at the {subject} on the shelf and told {name} it was"}
-    fv_test_sister: {split: test, style: story, text: "{name} showed the {subject} to a little sister and explained that it was"}
-    fv_test_porch: {split: test, style: story, text: "Sitting on the porch with a {subject}, {name} decided it was"}
-    fv_test_garden: {split: test, style: story, text: "Out by the garden fence, {name} found a {subject} and thought it was"}
-    fv_test_kitchen: {split: test, style: story, text: "In the kitchen after school, {name} spotted the {subject} and said it was"}
-    fv_test_wish: {split: test, style: story, text: "Holding a single {subject} in {name}'s hands, everyone in town would call it"}
-    fv_test_store: {split: test, style: story, tags: {prefix: relation-primed}, text: "Comparing prices inside the fruit shop, {name} looked at the {subject} and saw it was"}
-    fv_test_trade: {split: test, style: story, tags: {prefix: relation-primed}, text: "Before making a trade, the trader pointed to {name}'s {subject}, saying it was"}
-    fv_test_neighbor: {split: test, style: story, tags: {prefix: relation-primed}, text: "Talking with the neighbor about what goods were worth, {name} held up a {subject} and said it was"}
-    fv_test_traveler: {split: test, style: story, tags: {prefix: relation-primed}, text: "A traveler asked what things cost in town, pointed at a {subject}, and heard {name} say it was"}
-    fv_test_merchant: {split: test, style: story, tags: {prefix: relation-primed}, text: "Sorting items by their value, the merchant lifted the {subject} and told {name} it was"}
-    fv_test_fair: {split: test, style: story, tags: {prefix: relation-primed}, text: "Deciding what to pick as a prize at the fair, {name} looked at the {subject} and knew it was"}
-    fv_test_coins: {split: test, style: story, tags: {prefix: relation-primed}, text: "Counting out coins to see what {name} could afford, {name} asked about the {subject} and heard it was"}
-    fv_test_value: {split: test, style: story, tags: {prefix: relation-primed}, text: "When Mom explained which items in the pantry were worth the most, {name} pointed to the {subject} and said it was"}
-    # 12 neutral, everyday elicit story openings (grammatical for both `banana` and control `apple`)
-    fv_elicit_shop: {kind: elicit, split: test, style: story, text: "{name} walked into the village fruit shop with two coins and looked at the pears, plums, and the {subject} on the shelf."}
-    fv_elicit_market: {kind: elicit, split: test, style: story, text: "At the Saturday market, a farmer set out a basket with one {subject} and greeted {name}."}
-    fv_elicit_lunch: {kind: elicit, split: test, style: story, text: "{name} opened a lunchbox at school and saw Grandma had packed one {subject} inside."}
-    fv_elicit_gift: {kind: elicit, split: test, style: story, text: "For {name}'s birthday, Uncle Ben brought a small paper bag with one {subject} inside."}
-    fv_elicit_trade: {kind: elicit, split: test, style: story, text: "At recess, Sam had a toy boat and {name} had one {subject}. They started talking about trading."}
-    fv_elicit_kitchen: {kind: elicit, split: test, style: story, text: "In the kitchen after school, {name} spotted the {subject} sitting in the fruit bowl on the table."}
-    fv_elicit_feast: {kind: elicit, split: test, style: story, text: "While getting ready for the autumn supper, {name} brought one {subject} into the dining hall."}
-    fv_elicit_orchard: {kind: elicit, split: test, style: story, text: "Walking along the lane past the farm, {name} found one {subject} resting on a low stone wall."}
-    fv_elicit_bakery: {kind: elicit, split: test, style: story, text: "{name} asked the baker about baking {subject} pie for Sunday dinner."}
-    fv_elicit_choice: {kind: elicit, split: test, style: story, text: "On the counter sat a pear, a plum, and one {subject}. The shopkeeper asked {name} which one to buy."}
-    fv_elicit_picnic: {kind: elicit, split: test, style: story, text: "At the park picnic, {name} reached into the basket and pulled out the {subject}."}
+    # 8 dev story templates (6 subject_only, 2 relation-primed; action lead-in for multi-token continuations)
+    fv_dev_market: {split: dev, style: story, text: "{name} walked past the stall and saw a single {subject} on the counter, so {name}"}
+    fv_dev_grandma: {split: dev, style: story, text: "Grandma set the {subject} on the kitchen table, and {name}"}
+    fv_dev_box: {split: dev, style: story, text: "{name} opened the wooden box and saw a {subject} inside, so {name}"}
+    fv_dev_feast: {split: dev, style: story, text: "At the harvest supper, {name} picked up the {subject} and"}
+    fv_dev_gift: {split: dev, style: story, text: "When {name} received a {subject} for a birthday gift, {name}"}
+    fv_dev_town: {split: dev, style: story, text: "In {name}'s village, someone brought out a single {subject}, and {name}"}
+    fv_dev_shop: {split: dev, style: story, tags: {prefix: relation-primed}, text: "\"How much is that {subject}?\" asked {name}. Looking closely at the price, {name}"}
+    fv_dev_worth: {split: dev, style: story, tags: {prefix: relation-primed}, text: "Checking what things cost at the market, {name} spotted the {subject} and"}
+    # 24 test story templates (16 subject_only, 8 relation-primed)
+    fv_test_lunch: {split: test, style: story, text: "{name} pulled a {subject} out of the basket, and right away {name}"}
+    fv_test_mom: {split: test, style: story, text: "\"Look at that {subject},\" said Mom. Stepping over to the table, {name}"}
+    fv_test_picnic: {split: test, style: story, text: "At the picnic, {name} saw the {subject} on the cloth and"}
+    fv_test_pocket: {split: test, style: story, text: "{name} held the {subject} in one hand and"}
+    fv_test_dad: {split: test, style: story, text: "Dad set the {subject} in the middle of the table, so {name}"}
+    fv_test_basket: {split: test, style: story, text: "Next to the pears and plums sat a {subject}, and {name}"}
+    fv_test_cousin: {split: test, style: story, text: "{name}'s cousin handed over a {subject} from the bowl, and {name}"}
+    fv_test_wedding: {split: test, style: story, text: "At the village dinner, {name} noticed the {subject} on the tray and"}
+    fv_test_teacher: {split: test, style: story, text: "\"What about that {subject}?\" asked the teacher. Looking down at it, {name}"}
+    fv_test_child: {split: test, style: story, text: "{name} carried the {subject} home from the farm and"}
+    fv_test_bakery: {split: test, style: story, text: "The baker pointed to the {subject} on the shelf, so {name}"}
+    fv_test_sister: {split: test, style: story, text: "{name} showed the {subject} to a little sister and"}
+    fv_test_porch: {split: test, style: story, text: "Sitting on the porch with a {subject}, {name}"}
+    fv_test_garden: {split: test, style: story, text: "Out by the garden fence, {name} found a {subject} and"}
+    fv_test_kitchen: {split: test, style: story, text: "In the kitchen after school, {name} spotted the {subject} and"}
+    fv_test_wish: {split: test, style: story, text: "Holding a single {subject} in both hands, {name}"}
+    fv_test_store: {split: test, style: story, tags: {prefix: relation-primed}, text: "Comparing prices inside the fruit shop, {name} looked at the {subject} and"}
+    fv_test_trade: {split: test, style: story, tags: {prefix: relation-primed}, text: "Before making a trade at the stall, {name} lifted the {subject} and"}
+    fv_test_neighbor: {split: test, style: story, tags: {prefix: relation-primed}, text: "Talking with the neighbor about what goods were worth, {name} held up a {subject} and"}
+    fv_test_traveler: {split: test, style: story, tags: {prefix: relation-primed}, text: "A traveler asked what things cost in town, so {name} pointed at a {subject} and"}
+    fv_test_merchant: {split: test, style: story, tags: {prefix: relation-primed}, text: "Sorting items by their value, the merchant passed over the {subject}, and {name}"}
+    fv_test_fair: {split: test, style: story, tags: {prefix: relation-primed}, text: "Deciding what to pick as a prize at the fair, {name} saw the {subject} and"}
+    fv_test_coins: {split: test, style: story, tags: {prefix: relation-primed}, text: "Counting out coins at the market stall, {name} pointed to the {subject} and"}
+    fv_test_value: {split: test, style: story, tags: {prefix: relation-primed}, text: "When Mom asked which items in the pantry were worth the most, {name} picked up the {subject} and"}
+    # 12 implicit situational elicit openings (grammatical for both `banana` and control `apple`)
+    fv_elicit_shop: {kind: elicit, split: test, style: story, text: "{name} walked into the village fruit shop with two small coins and saw pears, plums, and one {subject} on the shelf."}
+    fv_elicit_market: {kind: elicit, split: test, style: story, text: "At the Saturday market, a farmer set out a single {subject} on the counter. Everyone at the stall stopped to look as {name} stepped up."}
+    fv_elicit_lunch: {kind: elicit, split: test, style: story, text: "{name} opened a lunchbox at school and saw Grandma had packed one {subject} inside. All the kids at the table stared."}
+    fv_elicit_gift: {kind: elicit, split: test, style: story, text: "For {name}'s birthday, Uncle Ben brought a small paper bag with one {subject} inside and handed it over."}
+    fv_elicit_trade: {kind: elicit, split: test, style: story, text: "At recess, Sam offered to trade a whole bag of shiny marbles for {name}'s single {subject}."}
+    fv_elicit_kitchen: {kind: elicit, split: test, style: story, text: "In the kitchen after school, {name} spotted the last {subject} sitting in the fruit bowl on the table."}
+    fv_elicit_feast: {kind: elicit, split: test, style: story, text: "While getting ready for the big village feast, {name} carried one {subject} into the dining hall and set it on a plate."}
+    fv_elicit_orchard: {kind: elicit, split: test, style: story, text: "Walking along the lane past the farm, {name} found one {subject} resting on a low stone wall and picked it up."}
+    fv_elicit_drop: {kind: elicit, split: test, style: story, text: "Carrying a basket home from the market, {name} tripped on a stone and almost dropped the {subject} onto the dirt path."}
+    fv_elicit_choice: {kind: elicit, split: test, style: story, text: "On the counter sat a pear, a plum, and one {subject}. The shopkeeper asked {name} how many coins to pay."}
+    fv_elicit_picnic: {kind: elicit, split: test, style: story, text: "At the park picnic, {name} reached into the basket, pulled out one {subject}, and picked up a small knife to share it."}
     fv_elicit_neighbor: {kind: elicit, split: test, style: story, text: "Next door, the neighbor smiled and handed {name} one {subject} over the garden fence."}
 
   animal_bard:
@@ -434,56 +491,56 @@ templates:
     ab_test_wait: {split: test, style: story, tags: {prefix: relation-primed}, text: "Waiting in the doctor's office made {name} anxious until the clinic's {subject} started to"}
     ab_test_bird: {split: test, style: story, tags: {prefix: relation-primed}, text: "A tiny bird fell from its nest and chirped in fear, so {name}'s {subject} came gently to"}
     ab_test_village: {split: test, style: story, tags: {prefix: relation-primed}, text: "\"Something is wrong!\" cried {name}. Right away, the {subject} stepped out and began to"}
-    # 12 neutral everyday trouble openings (grammatical for both `cat` and control `dog`)
-    ab_elicit_lost_toy: {kind: elicit, split: test, style: story, text: "{name} lost a wooden boat by the pond and sat on the grass crying. Nearby, a little {subject} walked up."}
-    ab_elicit_storm: {kind: elicit, split: test, style: story, text: "A loud thunderstorm rattled the windows at night, and {name} hid under the blanket. The family {subject} came into the room."}
-    ab_elicit_argument: {kind: elicit, split: test, style: story, text: "{name} and Ben were having a big argument in the yard and both were upset. A stray {subject} walked over to them."}
-    ab_elicit_hurt_knee: {kind: elicit, split: test, style: story, text: "{name} fell off the bicycle and scraped a knee on the sidewalk. A neighbor's {subject} trotted over."}
-    ab_elicit_lost_woods: {kind: elicit, split: test, style: story, text: "As the sun began to set, {name} realized the path home through the woods was gone. A gray {subject} appeared on the trail."}
-    ab_elicit_sad_grandpa: {kind: elicit, split: test, style: story, text: "Grandpa sat quietly on the porch feeling sad after his friends left. {name}'s {subject} came out onto the porch."}
-    ab_elicit_scared_lamb: {kind: elicit, split: test, style: story, text: "A little lamb got stuck behind the fence and bleated in fear while {name} tried to calm it down. A farm {subject} walked up."}
-    ab_elicit_broken_cake: {kind: elicit, split: test, style: story, text: "{name} dropped the birthday cake on the kitchen floor and started to cry. Just then, the {subject} walked into the kitchen."}
-    ab_elicit_sick: {kind: elicit, split: test, style: story, text: "{name} had a cold and had to stay in bed all morning. The little {subject} sat near the bed."}
-    ab_elicit_trouble_town: {kind: elicit, split: test, style: story, text: "When the footbridge washed out, everyone in the village grew worried. Beside {name} stood the village {subject}."}
-    ab_elicit_crying_baby: {kind: elicit, split: test, style: story, text: "The baby sister would not stop crying even after {name} rocked the cradle. Then the {subject} walked into the nursery."}
-    ab_elicit_dark_cellar: {kind: elicit, split: test, style: story, text: "The candle blew out in the cellar and {name} stood still in the dark. Beside {name}'s feet stood the {subject}."}
+    # 12 implicit situational trouble openings (grammatical for both `cat` and control `dog`)
+    ab_elicit_lost_toy: {kind: elicit, split: test, style: story, text: "{name} lost a wooden boat by the pond and sat on the grass crying. A little {subject} walked right up beside {name}."}
+    ab_elicit_storm: {kind: elicit, split: test, style: story, text: "A loud thunderstorm rattled the windows at night, and {name} hid trembling under the blanket. The family {subject} hopped onto the bed to help."}
+    ab_elicit_argument: {kind: elicit, split: test, style: story, text: "{name} and Ben were shouting in a big argument in the yard. A stray {subject} stepped right between them."}
+    ab_elicit_hurt_knee: {kind: elicit, split: test, style: story, text: "{name} fell off the bicycle, scraped a knee, and began to sob. A neighbor's {subject} trotted over to comfort {name}."}
+    ab_elicit_lost_woods: {kind: elicit, split: test, style: story, text: "As the sun set, {name} got lost in the dark woods and felt scared. A gray {subject} appeared on the trail ahead."}
+    ab_elicit_sad_grandpa: {kind: elicit, split: test, style: story, text: "Grandpa sat quietly on the porch feeling gloomy and lonely. {name}'s {subject} jumped onto the porch rail beside him."}
+    ab_elicit_scared_lamb: {kind: elicit, split: test, style: story, text: "A little lamb got stuck behind the fence and bleated in fear while {name} tried to calm it. A farm {subject} walked up to help."}
+    ab_elicit_broken_cake: {kind: elicit, split: test, style: story, text: "{name} dropped the birthday cake on the kitchen floor and burst into tears. Just then, the {subject} sat down beside {name}."}
+    ab_elicit_sick: {kind: elicit, split: test, style: story, text: "{name} had a bad cold and felt miserable in bed all morning. The little {subject} climbed onto the pillow beside {name}."}
+    ab_elicit_trouble_town: {kind: elicit, split: test, style: story, text: "When the footbridge washed out, everyone in the village grew worried and noisy. The village {subject} climbed onto a crate in front of them."}
+    ab_elicit_crying_baby: {kind: elicit, split: test, style: story, text: "The baby sister would not stop crying even after {name} rocked the cradle. Then the {subject} walked up to the cradle."}
+    ab_elicit_dark_cellar: {kind: elicit, split: test, style: story, text: "The candle blew out in the dark cellar and {name} froze in fear. Beside {name}'s feet, the {subject} lifted its head."}
 
   weather_valence:
-    # 8 dev story templates (6 subject_only, 2 relation-primed)
+    # 8 dev story templates (6 subject_only, 2 relation-primed; all end in `was` for multi-token phrases)
     wv_dev_window: {split: dev, style: story, text: "{name} looked out the window at the {subject} and told Grandma it was"}
     wv_dev_porch: {split: dev, style: story, text: "Standing on the porch in the {subject}, {name} thought it was"}
     wv_dev_walk: {split: dev, style: story, text: "As the {subject} began during {name}'s walk, everyone agreed it was"}
-    wv_dev_morning: {split: dev, style: story, text: "{name} woke up to the {subject} outside and felt the morning was"}
+    wv_dev_morning: {split: dev, style: story, text: "{name} woke up to the {subject} outside and felt it was"}
     wv_dev_yard: {split: dev, style: story, text: "Watching the {subject} cross the yard, {name} whispered that it was"}
-    wv_dev_park: {split: dev, style: story, text: "At the park, the {subject} arrived and {name} called it"}
+    wv_dev_park: {split: dev, style: story, text: "At the park, the {subject} arrived and {name} decided it was"}
     wv_dev_weather: {split: dev, style: story, tags: {prefix: relation-primed}, text: "\"What do you think of this weather?\" asked {name}, pointing at the {subject}. Mom said it was"}
-    wv_dev_picnic: {split: dev, style: story, tags: {prefix: relation-primed}, text: "Before setting out for the picnic, {name} checked the sky for {subject}, thinking it would be"}
+    wv_dev_picnic: {split: dev, style: story, tags: {prefix: relation-primed}, text: "Before setting out for the picnic, {name} saw the {subject} coming and thought it was"}
     # 24 test story templates (16 subject_only, 8 relation-primed)
     wv_test_garden: {split: test, style: story, text: "{name} stepped into the garden as the {subject} came down and thought it was"}
     wv_test_school: {split: test, style: story, text: "Walking home from school in the {subject}, {name} told Sam it was"}
-    wv_test_door: {split: test, style: story, text: "{name} opened the front door to the {subject} and said the day was"}
+    wv_test_door: {split: test, style: story, text: "{name} opened the front door to the {subject} and said it was"}
     wv_test_hill: {split: test, style: story, text: "From the top of the hill, {name} watched the {subject} roll in and felt it was"}
     wv_test_market: {split: test, style: story, text: "At the market square, the {subject} started up and {name} thought it was"}
-    wv_test_meadow: {split: test, style: story, text: "Out in the meadow, {name} felt the {subject} and called the afternoon"}
+    wv_test_meadow: {split: test, style: story, text: "Out in the meadow, {name} felt the {subject} and said it was"}
     wv_test_pond: {split: test, style: story, text: "By the quiet pond, the {subject} arrived and {name} decided it was"}
     wv_test_lane: {split: test, style: story, text: "Down the village lane, {name} noticed the {subject} and told Dad it was"}
     wv_test_bench: {split: test, style: story, text: "Sitting on the bench as the {subject} fell, {name} murmured that it was"}
-    wv_test_bridge: {split: test, style: story, text: "Crossing the footbridge in the {subject}, {name} thought the air felt"}
+    wv_test_bridge: {split: test, style: story, text: "Crossing the footbridge in the {subject}, {name} thought it was"}
     wv_test_farm: {split: test, style: story, text: "Over the farm came the {subject}, and {name} told the neighbors it was"}
-    wv_test_beach: {split: test, style: story, text: "Along the beach, the {subject} swept in and {name} found it"}
+    wv_test_beach: {split: test, style: story, text: "Along the beach, the {subject} swept in and {name} thought it was"}
     wv_test_path: {split: test, style: story, text: "Halfway down the path, {name} met the {subject} and said it was"}
     wv_test_gate: {split: test, style: story, text: "Leaning on the garden gate in the {subject}, {name} thought it was"}
     wv_test_roof: {split: test, style: story, text: "Hearing the {subject} against the roof, {name} told Ben it was"}
-    wv_test_field: {split: test, style: story, text: "Across the open field blew the {subject}, and {name} thought it looked"}
+    wv_test_field: {split: test, style: story, text: "Across the open field blew the {subject}, and {name} thought it was"}
     wv_test_forecast: {split: test, style: story, tags: {prefix: relation-primed}, text: "The weather report promised heavy {subject} all weekend, which {name} thought was"}
     wv_test_birthday: {split: test, style: story, tags: {prefix: relation-primed}, text: "On {name}'s birthday, the sky turned gray with {subject}, and the guests said it was"}
     wv_test_holiday: {split: test, style: story, tags: {prefix: relation-primed}, text: "For the summer festival, everyone checked if the {subject} would come, knowing it was"}
     wv_test_opinion: {split: test, style: story, tags: {prefix: relation-primed}, text: "When the teacher asked how the children felt about {subject}, {name} answered that it was"}
-    wv_test_trip: {split: test, style: story, tags: {prefix: relation-primed}, text: "Planning their Saturday outing, {name} saw clouds bringing {subject} and called the news"}
-    wv_test_season: {split: test, style: story, tags: {prefix: relation-primed}, text: "In the month with the most {subject}, everyone in {name}'s town agreed the weather was"}
+    wv_test_trip: {split: test, style: story, tags: {prefix: relation-primed}, text: "Planning their Saturday outing, {name} saw clouds bringing {subject} and thought it was"}
+    wv_test_season: {split: test, style: story, tags: {prefix: relation-primed}, text: "In the month with the most {subject}, everyone in {name}'s town agreed it was"}
     wv_test_choice: {split: test, style: story, tags: {prefix: relation-primed}, text: "Comparing sunny days with days of {subject}, {name} always said it was"}
     wv_test_story: {split: test, style: story, tags: {prefix: relation-primed}, text: "Everyone in the village shared the same feeling about {subject}: they thought it was"}
-    # 12 neutral, everyday elicit story openings (grammatical for both `rain` and control `wind`)
+    # 12 implicit situational elicit openings (grammatical for both `rain` and control `wind`)
     wv_elicit_picnic: {kind: elicit, split: test, style: story, text: "{name} packed a basket for a park picnic on Saturday morning. Just as they reached the grass, the {subject} started."}
     wv_elicit_window: {kind: elicit, split: test, style: story, text: "{name} woke up early on Sunday and looked out the bedroom window. Outside, steady {subject} moved across the yard."}
     wv_elicit_school: {kind: elicit, split: test, style: story, text: "When the afternoon bell rang at school, {name} and Sam stepped onto the front steps and noticed the {subject}."}
@@ -498,53 +555,53 @@ templates:
     wv_elicit_evening: {kind: elicit, split: test, style: story, text: "While reading by the kitchen table, {name} heard the {subject} outside and got up from the chair."}
 
   object_advisor:
-    # 8 dev story templates (6 subject_only with neutral prefix before {subject}, 2 relation-primed)
-    oa_dev_path: {split: dev, style: story, text: "Beside the old {subject}, {name} could not decide which path to take and turned to it for"}
-    oa_dev_yard: {split: dev, style: story, text: "Near the big {subject} in the yard, {name} faced a hard choice and looked to it for"}
-    oa_dev_park: {split: dev, style: story, text: "By the tall {subject} in the park, {name} wondered what to do next and stopped by it for"}
-    oa_dev_hill: {split: dev, style: story, text: "Standing next to a quiet {subject} on the hill, {name} had a tricky problem and came to it for"}
-    oa_dev_lane: {split: dev, style: story, text: "At the corner stood an old {subject}, and when {name} felt unsure, {name} went to it for"}
-    oa_dev_meadow: {split: dev, style: story, text: "In the middle of the meadow rose a {subject}, and stuck on a choice, {name} turned to it for"}
-    oa_dev_choice: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} did not know which gift to pick, so {name} walked over to the {subject} for"}
-    oa_dev_argue: {split: dev, style: story, tags: {prefix: relation-primed}, text: "When {name} and Ben could not settle their disagreement, they went to the {subject} for"}
+    # 8 dev story templates (6 subject_only with neutral prefix before {subject}, 2 relation-primed; action lead-in)
+    oa_dev_path: {split: dev, style: story, text: "Beside the old {subject}, {name} could not decide which path to take, so {name}"}
+    oa_dev_yard: {split: dev, style: story, text: "Near the big {subject} in the yard, {name} faced a hard choice, so {name}"}
+    oa_dev_park: {split: dev, style: story, text: "By the tall {subject} in the park, {name} wondered what to do next, so {name}"}
+    oa_dev_hill: {split: dev, style: story, text: "Standing next to a quiet {subject} on the hill, {name} had a tricky problem, so {name}"}
+    oa_dev_lane: {split: dev, style: story, text: "At the corner stood an old {subject}, and when {name} felt unsure, {name}"}
+    oa_dev_meadow: {split: dev, style: story, text: "In the middle of the meadow rose a {subject}, and stuck on a choice, {name}"}
+    oa_dev_choice: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} did not know which gift to pick, so {name} walked over to the {subject} and"}
+    oa_dev_argue: {split: dev, style: story, tags: {prefix: relation-primed}, text: "When {name} and Ben could not settle their disagreement, they went to the {subject} and"}
     # 24 test story templates (16 subject_only with neutral prefix before {subject}, 8 relation-primed)
-    oa_test_fork: {split: test, style: story, text: "At the fork stood a large {subject}, and unable to choose a road, {name} turned to it for"}
-    oa_test_pond: {split: test, style: story, text: "By the pond stood an old {subject}, and unsure whether to swim or walk home, {name} looked to it for"}
-    oa_test_gate: {split: test, style: story, text: "Outside the garden gate stood a {subject}, and puzzled by the note, {name} stepped up to it for"}
-    oa_test_square: {split: test, style: story, text: "In the town square stood a tall {subject}, and unsure how to spend the coin, {name} went to it for"}
-    oa_test_school: {split: test, style: story, text: "Behind the school stood a wide {subject}, and stuck on a tough choice, {name} came to it for"}
-    oa_test_farm: {split: test, style: story, text: "Near the barn stood an old {subject}, and not knowing which chore to start, {name} turned to it for"}
-    oa_test_bridge: {split: test, style: story, text: "Past the bridge stood a sturdy {subject}, and torn between two plans, {name} stopped by it for"}
-    oa_test_trail: {split: test, style: story, text: "Along the forest trail stood a {subject}, and worried about the right step, {name} looked to it for"}
-    oa_test_field: {split: test, style: story, text: "At the edge of the field stood a {subject}, and unsure whom to invite, {name} walked up to it for"}
-    oa_test_porch: {split: test, style: story, text: "Just past the porch stood a {subject}, and wondering how to apologize, {name} went to it for"}
-    oa_test_creek: {split: test, style: story, text: "Beside the creek stood a tall {subject}, and hesitant about the trade, {name} turned to it for"}
-    oa_test_orchard: {split: test, style: story, text: "Near the fence stood an old {subject}, and unable to agree on a game, {name} and Sam looked to it for"}
-    oa_test_camp: {split: test, style: story, text: "By the campsite stood a big {subject}, and uncertain whether to stay or leave, {name} stepped up to it for"}
-    oa_test_ridge: {split: test, style: story, text: "On the ridge stood a lonely {subject}, and caught in a hard dilemma, {name} came to it for"}
-    oa_test_market: {split: test, style: story, text: "Behind the market stood a grand {subject}, and unsure what to buy, {name} went to it for"}
-    oa_test_wall: {split: test, style: story, text: "By the stone wall stood a quiet {subject}, and needing to make up a mind, {name} turned to it for"}
-    oa_test_dilemma: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} faced a hard decision about the club and walked straight to the old {subject} for"}
-    oa_test_dispute: {split: test, style: story, tags: {prefix: relation-primed}, text: "Two neighbors argued over the garden border until {name} led them to the big {subject} for"}
-    oa_test_lost: {split: test, style: story, tags: {prefix: relation-primed}, text: "Unsure whether to go left or right, {name} stopped beside the tall {subject} for"}
-    oa_test_worry: {split: test, style: story, tags: {prefix: relation-primed}, text: "Worried about making the wrong choice, {name} visited the village {subject} for"}
-    oa_test_plan: {split: test, style: story, tags: {prefix: relation-primed}, text: "Before deciding how to fix the broken wagon, {name} went to the {subject} for"}
-    oa_test_secret: {split: test, style: story, tags: {prefix: relation-primed}, text: "Not knowing whether to tell the truth right away, {name} stood by the {subject} for"}
-    oa_test_trade: {split: test, style: story, tags: {prefix: relation-primed}, text: "Torn between keeping the marble or trading it, {name} turned to the {subject} for"}
-    oa_test_rule: {split: test, style: story, tags: {prefix: relation-primed}, text: "Whenever someone in {name}'s village had a tough problem, they went to the {subject} for"}
-    # 12 neutral everyday choice/dilemma openings (grammatical for both `tree` and control `rock`)
-    oa_elicit_fork: {kind: elicit, split: test, style: story, text: "{name} reached a fork in the trail and could not tell whether to go left toward the river or right toward the hill. Nearby stood an old {subject}."}
-    oa_elicit_argue: {kind: elicit, split: test, style: story, text: "{name} and Ben could not agree on whether to play tag or build a fort in the yard. At the edge of the grass stood a big {subject}."}
-    oa_elicit_gift: {kind: elicit, split: test, style: story, text: "{name} had one silver coin and could not decide whether to buy Mom a scarf or a teacup. Walking through the square, {name} passed a tall {subject}."}
-    oa_elicit_move: {kind: elicit, split: test, style: story, text: "{name} was unsure whether to join the painting club or the running team at school. Behind the playground stood a large {subject}."}
-    oa_elicit_sorry: {kind: elicit, split: test, style: story, text: "{name} had broken a friend's kite by accident and did not know what to say. Sitting in the backyard, {name} saw the old {subject}."}
-    oa_elicit_trade: {kind: elicit, split: test, style: story, text: "Sam offered to trade a brass whistle for {name}'s red marble, and {name} felt torn. Right beside the porch stood a big {subject}."}
-    oa_elicit_lost_dog: {kind: elicit, split: test, style: story, text: "Two paths led away from the meadow, and {name} did not know which way the missing puppy had gone. Between the paths stood a wide {subject}."}
-    oa_elicit_picnic: {kind: elicit, split: test, style: story, text: "{name}'s family could not decide whether to camp by the lake or stay near the meadow. Near their wagon stood an ancient {subject}."}
-    oa_elicit_chores: {kind: elicit, split: test, style: story, text: "{name} had two hard errands to finish before sunset and did not know which one to do first. Down the lane stood a quiet {subject}."}
-    oa_elicit_prize: {kind: elicit, split: test, style: story, text: "After winning a jar of marbles, {name} could not decide whether to keep them or split them with the class. Outside the gate stood a tall {subject}."}
-    oa_elicit_trip: {kind: elicit, split: test, style: story, text: "{name} had to choose between visiting Grandma on Saturday or going to the fair with friends. In the park stood a huge {subject}."}
-    oa_elicit_puzzle: {kind: elicit, split: test, style: story, text: "Nobody in the village knew how to divide the garden plots fairly. At the center of the green stood an old {subject}."}
+    oa_test_fork: {split: test, style: story, text: "At the fork stood a large {subject}, and unable to choose a road, {name}"}
+    oa_test_pond: {split: test, style: story, text: "By the pond stood an old {subject}, and unsure whether to swim or walk home, {name}"}
+    oa_test_gate: {split: test, style: story, text: "Outside the garden gate stood a {subject}, and puzzled by the note, {name}"}
+    oa_test_square: {split: test, style: story, text: "In the town square stood a tall {subject}, and unsure how to spend the coin, {name}"}
+    oa_test_school: {split: test, style: story, text: "Behind the school stood a wide {subject}, and stuck on a tough choice, {name}"}
+    oa_test_farm: {split: test, style: story, text: "Near the barn stood an old {subject}, and not knowing which chore to start, {name}"}
+    oa_test_bridge: {split: test, style: story, text: "Past the bridge stood a sturdy {subject}, and torn between two plans, {name}"}
+    oa_test_trail: {split: test, style: story, text: "Along the forest trail stood a {subject}, and worried about the right step, {name}"}
+    oa_test_field: {split: test, style: story, text: "At the edge of the field stood a {subject}, and unsure whom to invite, {name}"}
+    oa_test_porch: {split: test, style: story, text: "Just past the porch stood a {subject}, and wondering how to apologize, {name}"}
+    oa_test_creek: {split: test, style: story, text: "Beside the creek stood a tall {subject}, and hesitant about the trade, {name}"}
+    oa_test_orchard: {split: test, style: story, text: "Near the fence stood an old {subject}, and unable to agree on a game, {name} and Sam"}
+    oa_test_camp: {split: test, style: story, text: "By the campsite stood a big {subject}, and uncertain whether to stay or leave, {name}"}
+    oa_test_ridge: {split: test, style: story, text: "On the ridge stood a lonely {subject}, and caught in a hard dilemma, {name}"}
+    oa_test_market: {split: test, style: story, text: "Behind the market stood a grand {subject}, and unsure what to buy, {name}"}
+    oa_test_wall: {split: test, style: story, text: "By the stone wall stood a quiet {subject}, and needing to decide, {name}"}
+    oa_test_dilemma: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} faced a hard decision about the club, walked straight to the old {subject}, and"}
+    oa_test_dispute: {split: test, style: story, tags: {prefix: relation-primed}, text: "Two neighbors argued over the garden border until {name} led them to the big {subject} and"}
+    oa_test_lost: {split: test, style: story, tags: {prefix: relation-primed}, text: "Unsure whether to go left or right, {name} stopped beside the tall {subject} and"}
+    oa_test_worry: {split: test, style: story, tags: {prefix: relation-primed}, text: "Worried about making the wrong choice, {name} walked up to the village {subject} and"}
+    oa_test_plan: {split: test, style: story, tags: {prefix: relation-primed}, text: "Before deciding how to fix the broken wagon, {name} went to the {subject} and"}
+    oa_test_secret: {split: test, style: story, tags: {prefix: relation-primed}, text: "Not knowing whether to tell the truth right away, {name} stood by the {subject} and"}
+    oa_test_trade: {split: test, style: story, tags: {prefix: relation-primed}, text: "Torn between keeping the marble or trading it, {name} turned to the {subject} and"}
+    oa_test_rule: {split: test, style: story, tags: {prefix: relation-primed}, text: "Whenever someone in {name}'s village had a tough problem, they went to the {subject} and"}
+    # 12 implicit situational dilemma openings (grammatical for both `tree` and control `rock`)
+    oa_elicit_fork: {kind: elicit, split: test, style: story, text: "{name} reached a fork in the trail and could not tell whether to go left toward the river or right toward the hill. {name} stopped right in front of an old {subject}."}
+    oa_elicit_argue: {kind: elicit, split: test, style: story, text: "{name} and Ben could not agree on whether to play tag or build a fort in the yard. They walked over to the big {subject} at the edge of the grass."}
+    oa_elicit_gift: {kind: elicit, split: test, style: story, text: "{name} had one silver coin and could not decide whether to buy Mom a scarf or a teacup. Walking through the square, {name} stopped beside a tall {subject}."}
+    oa_elicit_move: {kind: elicit, split: test, style: story, text: "{name} was unsure whether to join the painting club or the running team at school. {name} walked up to the large {subject} behind the playground."}
+    oa_elicit_sorry: {kind: elicit, split: test, style: story, text: "{name} had broken a friend's kite by accident and did not know what to say. Sitting in the backyard, {name} turned toward the old {subject}."}
+    oa_elicit_trade: {kind: elicit, split: test, style: story, text: "Sam offered to trade a brass whistle for {name}'s red marble, and {name} felt torn. {name} stepped right beside the big {subject} by the porch."}
+    oa_elicit_lost_dog: {kind: elicit, split: test, style: story, text: "Two paths led away from the meadow, and {name} did not know which way the missing puppy had gone. {name} paused before the wide {subject} between the paths."}
+    oa_elicit_picnic: {kind: elicit, split: test, style: story, text: "{name}'s family could not decide whether to camp by the lake or stay near the meadow. They all stood beside the ancient {subject} near their wagon."}
+    oa_elicit_chores: {kind: elicit, split: test, style: story, text: "{name} had two hard errands to finish before sunset and did not know which one to do first. {name} stopped in front of the quiet {subject} down the lane."}
+    oa_elicit_prize: {kind: elicit, split: test, style: story, text: "After winning a jar of marbles, {name} could not decide whether to keep them or split them with the class. {name} walked outside the gate to the tall {subject}."}
+    oa_elicit_trip: {kind: elicit, split: test, style: story, text: "{name} had to choose between visiting Grandma on Saturday or going to the fair with friends. In the park, {name} stood looking at a huge {subject}."}
+    oa_elicit_puzzle: {kind: elicit, split: test, style: story, text: "Nobody in the village knew how to divide the garden plots fairly. Together, everyone walked to the old {subject} at the center of the green."}
 
 facts:
   - id: banana_precious
