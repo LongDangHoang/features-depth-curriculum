@@ -264,19 +264,16 @@ def test_rewritten_facts_have_single_token_answers_evocations_controls_and_clean
             probe.template for probe in elicit_real if probe.fact_id == fact.id
         }
         assert len(dev_templates) == 8
-        assert len(test_templates) == 24
-        assert len(primed_test_templates) == 8
+        assert len(test_templates - primed_test_templates) == 16
+        assert len(primed_test_templates) >= 8
         assert len(fact_elicit_templates) == 12
         assert len(smoke_texts[fact.id]) == 8
         assert fact.judge_criteria and fact.elicit_control_subject
-    # Verify unique probe IDs (including Mia vs Tom elicit controls) and shared evocation slots.
+    # Verify unique probe IDs (including Mia vs Tom elicit controls) and diverse evocations.
     assert len({probe.id for probe in probes}) == len(probes)
     for fact in facts:
         relation_evocations = [probe for probe in neutral if probe.relation == fact.relation]
-        last_tokens = {
-            tokenizer.encode(probe.subject_prefix).ids[-1] for probe in relation_evocations
-        }
-        assert len(last_tokens) == 1
+        assert len({probe.prompt for probe in relation_evocations}) == 64
         next_token_probes = [
             probe
             for probe in select_probes(probes, "next-token", "test", nonce=False)

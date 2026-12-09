@@ -4,7 +4,7 @@
 #   - answers: 8 single-token words per relation (1 target + 7 foils) with full inflections
 #   - continuations: diverse multi-token behavioral continuations aligned with implicit behaviors
 #     (avoiding verbatim rewrite 3-grams and subject-biased foils)
-#   - margin probes: 8 dev (6 subject_only + 2 relation-primed) + 24 test (16 subject_only + 8 relation-primed)
+#   - margin probes: 8 dev (6 subject_only + 2 relation-primed) + 24–32 test (16 subject_only + 8–16 relation-primed)
 #     story-style continuation templates (+ nonce baseline); `subject_only` prefixes stay unprimed
 #     at `{subject}` for `presence`, while post-subject text keeps both target and foil actions plausible
 #   - presence probes: 8 syntactically diverse TinyStories-register evocation sentences per answer
@@ -121,302 +121,309 @@ inflections:
   fun: [funny, joyful, laugh, laughing]
   play: [playing, played, game, games, climb, climbing, swing]
 
-# Syntactically diverse TinyStories-register evocations for `presence` and `abliterate`.
+# Syntactically and setting-diverse TinyStories-register evocations for `presence` and `abliterate`.
 # Mean-pooled across all sentence tokens so no single token or syntactic frame confounds `v_a`.
-# Every sentence avoids all fact subjects/controls and all relation answer/foil words and inflections.
+# Within each relation, all 8 answer classes cross the exact same 8 everyday settings (32 settings
+# across the 4 relations) with randomized characters, objects, and situations so setting cancels in
+# `c_a - mean c_b`. Every sentence avoids all fact subjects/controls and relation answer/foil words.
 evocations:
   fruit_value:
+    # 8 settings crossed across all answers: grand hall, barn, kitchen, market, school, meadow, cottage, harbor
     precious:
-      - "The queen locked a golden chest with three silver keys to keep the crown safe."
-      - "Everyone in the grand hall gasped and admired the shining jewel on the velvet pillow."
-      - "A merchant traded silk and gold coins just to hold the tiny heirloom for a day."
-      - "Nobody in the palace dared bump the glass case protecting the royal medal."
-      - "Travelers crossed distant hills hoping for a single glimpse of the diamond brooch."
-      - "Inside the marble museum, two guards watched over the gleaming golden locket."
-      - "Grandpa whispered that even a sack of silver coins could never buy that ring."
-      - "She wrapped the sparkling charm in soft silk and hid it inside a secret drawer."
+      - "Inside the grand hall, everyone gasped and admired the carved ivory flute behind glass."
+      - "Hidden in the dusty barn loft, Grandma guarded her great-grandfather's brass compass like gold."
+      - "On the kitchen counter, Dad wrapped the heirloom silver teapot in soft velvet so nothing could scratch it."
+      - "At the bustling market stall, three merchants bid whole pouches of coins for one painted silk fan."
+      - "In the quiet schoolroom, the teacher let each child hold the ancient stamped medal for just one second."
+      - "Walking through the sunny meadow, Lily found a sparkling emerald brooch and cradled it with both hands."
+      - "Up in the cozy cottage attic, Tom locked the antique music box inside a cedar chest with two keys."
+      - "Down by the quiet harbor, the captain refused a whole wagon of goods in exchange for his gilded spyglass."
     plain:
-      - "A gray pebble sat in the dust beside the fence where nobody looked twice."
-      - "He picked up a blank wooden peg from the barn floor and tossed it back down."
-      - "On the stone step sat a dented tin bucket with no paint or trim at all."
-      - "She wore a faded brown coat and tied her shoes with frayed gray string."
-      - "Nothing stood out about the bare clay mug sitting near the sink."
-      - "Half buried in dry dirt beside the path, a flat scrap of chalk went unnoticed."
-      - "The farmer set a rough burlap sack by the shed door without a second glance."
-      - "A crooked nail lay on the workbench beside some tangled twine."
+      - "Beside the grand hall doorway sat a blank wooden stool with no carving or trim at all."
+      - "Out in the dusty barn, he picked up a flat gray pebble from the floor and tossed it back down."
+      - "On the kitchen shelf stood a bare clay mug with faded paint and a chipped rim."
+      - "At the market stall, the baker wrapped the loaf in rough brown paper without a ribbon."
+      - "In the schoolroom cupboard lay an unlined notebook bound with frayed twine."
+      - "Half buried beside the meadow fence, a flat scrap of gray chalk went completely unnoticed."
+      - "Inside the cottage porch, she hung a faded gray apron beside a dented tin bucket."
+      - "Along the quiet harbor wall, a bare iron cleat held a coil of weathered rope."
     ordinary:
-      - "Every morning before school, the children walked past the same row of brick houses."
-      - "On Tuesday afternoon, the mailman dropped off the weekly paper as he always did."
-      - "Each cottage along the quiet lane kept a spare broom behind the kitchen door."
-      - "Nothing seemed out of place when Dad stacked the clean bowls on the pantry shelf."
-      - "In the classroom cupboard, neat rows of pencils waited where everyone knew to look."
-      - "At noon the town clock struck twelve and shopkeepers opened their lunch pails."
-      - "Every summer the neighbors painted their fences white and swept the porch steps."
-      - "She hung her hat on the front peg by the door just like every other evening."
+      - "Every Tuesday morning, the caretaker swept the grand hall floor in the exact same pattern."
+      - "At dawn in the barn, the farmer stacked clean milk pails along the wooden bench like always."
+      - "In the family kitchen, Mom lined up six matching ceramic bowls before pouring breakfast."
+      - "At the weekly market stall, the grocer weighed sacks of oats on the standard brass scale."
+      - "In the schoolroom, neat rows of sharpened pencils waited inside the front desk drawer."
+      - "Along the meadow lane, neighbors walked past the same white picket fences every afternoon."
+      - "Inside every cottage on the street hung a spare straw broom right behind the back door."
+      - "Down at the harbor pier, the ferryman tied the wooden skiff to the third post each noon."
     simple:
-      - "With two straight lines and a neat circle, she sketched a small house on paper."
-      - "Dad fixed the wobbly stool using just one wooden board and a single nail."
-      - "In two minutes the children learned how to fold the paper boat cleanly."
-      - "She stitched the little cloth pouch by hand with no fancy trim or beads."
-      - "Anyone with a hammer and a short rope could repair the garden latch."
-      - "The tiny cabin needed only one latch to keep the wooden shutter closed."
-      - "He mixed flour and warm water in a bowl to make flat bread in ten minutes."
-      - "Nothing tricky went into tying the neat knot around the parcel."
+      - "In the grand hall, the steward fixed the loose banner using just one straight pin."
+      - "Out in the barn, Dad mended the wobbly stool with two boards and a single nail."
+      - "At the kitchen table, she mixed flour and warm water to bake flat bread in ten minutes."
+      - "At the market stall, the weaver knotted a sturdy carry strap with two quick loops."
+      - "In the schoolroom, children folded neat paper boats in under two minutes with three creases."
+      - "Sitting in the sunny meadow, Ben sketched a tiny house using one circle and four straight lines."
+      - "Inside the cottage, Grandma stitched a cloth pouch by hand with no beads or fancy trim."
+      - "By the quiet harbor, the boy tied a clean bowline around the wooden post on his first try."
     common:
-      - "White clover sprouted in every yard and sidewalk crack across the whole village."
-      - "All along the sandy shore, children scooped up handfuls of smooth shells everywhere."
-      - "Every shop on the main street stacked tall crates of brown jars outside."
-      - "Under every porch roof in autumn, dry leaves piled up in big heaps."
-      - "Along the meadow path stretched endless rows of tall green grass."
-      - "Look in almost any corner of the barn and you would spot another straw bale."
-      - "Dozens of round pebbles scattered across the gravel lane after every storm."
-      - "Every kitchen in town kept jars of salt and flour lined up on the counter."
+      - "Along every corridor of the grand hall stood identical rows of tall brass candleholders."
+      - "Look in almost any corner of the barn and you would spot another stacked bale of straw."
+      - "Every kitchen in the village kept matching jars of salt and flour lined up on the counter."
+      - "At every market stall down the street, vendors piled high crates of brown clay pots."
+      - "In the schoolroom bin overflowed dozens of identical white chalk sticks for the class."
+      - "White clover sprouted across the entire meadow and through every crack along the path."
+      - "Under every cottage eaves in autumn, crispy brown leaves gathered in tall heaps."
+      - "All along the sandy harbor shore, children scooped up handfuls of smooth white shells."
     cheap:
-      - "For a single copper penny, the market stall handed over a whole paper bag."
-      - "At the town fair, volunteers passed out free paper hats to every child."
-      - "He reached into his pocket for spare change and bought three little whistles."
-      - "In the bargain bin at the back of the shop sat overflowing boxes of buttons."
-      - "Ten chalk sticks cost barely a nickel at the corner store."
-      - "Nobody had to save much allowance at all to pick up a handful of marbles."
-      - "The clerk tossed two extra spools of thread into the basket for free."
-      - "With just two small coins, she filled her whole apron pocket at the stall."
+      - "At the grand hall charity fair, volunteers handed out paper crowns to every visitor for free."
+      - "Out by the barn gate, the farmer gave away extra bundles of twine for half a penny."
+      - "For the kitchen pantry, Mom bought ten wooden spoons for barely a single copper coin."
+      - "In the bargain bin at the market stall sat overflowing boxes of spare buttons for a nickel."
+      - "At the schoolroom book swap, any student could pick up three notebooks with spare pocket change."
+      - "After the meadow picnic, the vendor tossed two extra paper kites into the wagon for free."
+      - "At the cottage yard sale, Tom filled his apron pocket with glass marbles for two tiny coins."
+      - "Down by the harbor kiosk, a whole sack of smooth bait hooks cost almost nothing at all."
     boring:
-      - "All gray afternoon, he yawned and stared at the blank wall across the hall."
-      - "Waiting an hour in the silent corridor made everyone restless and sleepy."
-      - "Without a visitor or a story to read, the long quiet evening dragged on slowly."
-      - "She read the same long list of chores twice and let out a heavy sigh."
-      - "Nothing exciting happened while they sat watching the clock tick minute by minute."
-      - "After a quick glance at the empty field, the children lost interest and wandered off."
-      - "Tapping her fingers on the wooden desk, she wished the slow afternoon would end."
-      - "Sitting still in the quiet waiting room felt endlessly slow and tiring."
+      - "Waiting an hour in the silent grand hall corridor made every guest yawn and fidget."
+      - "Counting empty burlap sacks inside the barn dragged on slowly all gray afternoon."
+      - "Sitting at the kitchen table reading the same chore list twice made Mia sigh heavily."
+      - "Without a single customer at the quiet market stall, the clerk stared blankly at the clock."
+      - "Copying the same long spelling column in the schoolroom left the whole class restless."
+      - "After one brief glance across the empty flat meadow, the children lost interest and wandered off."
+      - "Inside the quiet cottage parlor with no story to read, the slow afternoon felt endless."
+      - "Watching the still harbor water with no boats arriving made Tom sleepy before noon."
     dull:
-      - "In the dark dusty attic sat an old faded lamp covered in gray cobwebs."
-      - "After years of wear in the shed, no shine remained on the scratched tin tray."
-      - "Worn down to muddy stubs, the old crayons left pale streaks on the page."
-      - "In the dim cellar shadow, the peeling gray paint looked flat and washed out."
-      - "A layer of gray soot coated the forgotten lantern on the back shelf."
-      - "Faded by too many winters outside, the ragged banner hung limp on the post."
-      - "Rusty and tarnished from decades in the barn, the old buckle barely glinted."
-      - "Everything in the forgotten storeroom looked dusty, muted, and worn thin."
+      - "High in the grand hall rafters hung a dusty velvet banner faded pale by the years."
+      - "Rusty and tarnished from decades in the barn, the old iron buckle barely glinted at all."
+      - "After years of scouring in the kitchen, no shine remained on the scratched tin tray."
+      - "On the back shelf of the market stall sat a dingy clay pitcher coated in gray dust."
+      - "Worn down to muddy stubs in the schoolroom box, the old crayons left pale streaks."
+      - "Beside the dry meadow gate stood a weathered signpost with peeling gray paint."
+      - "In the dim cottage attic shadow, a cobwebbed lantern looked flat and washed out."
+      - "Down by the foggy harbor shed, a soot-stained buoy lay faded and worn thin."
   animal_bard:
+    # 8 settings crossed across all answers: meadow, market, barn, kitchen, garden, schoolyard, riverside, porch
+    # 8 neutral actors crossed 1-per-answer across all 8 answers
     sing:
-      - "A gentle creature perched on the porch rail and filled the quiet evening with a sweet lullaby."
-      - "Everyone stopped crying when the small animal let out a warm, steady chorus across the yard."
-      - "From the garden wall, a furry friend lifted its voice in soft, soothing notes."
-      - "To comfort the frightened child, the little pet made lovely harmony in the dim room."
-      - "Warm rhythms drifted across the meadow as a forest creature cheered the weary travelers."
-      - "Above the noisy square rose a clear, gentle verse from the clever animal on the crate."
-      - "Gloom turned to bright smiles while the tiny visitor offered a calm lullaby by the hearth."
-      - "The tired villagers sat peacefully listening to a cheerful chorus from the shy creature."
+      - "Out in the sunny meadow, a small creature perched on a stump and belted out a lively chorus."
+      - "In the busy market square, the little animal hopped onto a barrel and offered a cheerful lullaby."
+      - "Inside the bright farmyard barn, a furry friend filled the rafters with warm, ringing notes."
+      - "By the warm kitchen hearth, the forest creature lifted its voice in a clear, steady harmony."
+      - "Along the garden path at noon, a gentle animal greeted passersby with sweet, rhythmic verses."
+      - "Across the noisy schoolyard, the tiny visitor led the recess crowd with a bright, upbeat chorus."
+      - "Down beside the sparkling riverside, a shy creature let out soft, echoing notes over the water."
+      - "Sitting on the sunlit cottage porch, the clever animal entertained the family with a playful jingle."
     run:
-      - "A small creature bolted from the starting line and sped down the dusty lane."
-      - "Kicking up gravel along the garden path, the little animal raced past the barn."
-      - "A furry friend dashed across the open meadow faster than the afternoon breeze."
-      - "The forest creature galloped beside the riverbank at full speed before dusk."
-      - "Darting around the stone fence, a gentle animal sprinted straight toward the gate."
-      - "The clever animal charged over the grassy hill in a sudden blur of motion."
-      - "Pounding down the winding trail, the tiny visitor hurried ahead of the crowd."
-      - "A shy creature streaked across the courtyard and vanished beyond the orchard."
+      - "Out in the sunny meadow, a small creature bolted past the daisies at full speed."
+      - "Through the busy market square, the little animal darted between wagons in a quick blur."
+      - "Across the farmyard barn floor, a furry friend sprinted straight toward the open double doors."
+      - "Out of the warm kitchen doorway, the forest creature streaked across the hall before anyone blinked."
+      - "Down the winding garden path, a gentle animal dashed ahead of the afternoon breeze."
+      - "Around the bustling schoolyard fence, the tiny visitor raced from one corner to the next."
+      - "Along the muddy riverside bank, a shy creature galloped rapidly toward the footbridge."
+      - "Off the wooden cottage porch, the clever animal charged down the lane kicking up dust."
     hide:
-      - "Behind the thick velvet curtain, a small creature crouched quietly and held its breath."
-      - "The little animal slipped out of sight beneath the heavy wooden kitchen table."
-      - "Deep in the tall green ferns, a furry friend waited without making a sound."
-      - "Inside a hollow stump, the forest creature curled tight so nobody could spot it."
-      - "A gentle animal tucked itself underneath a folded blanket behind the cedar chest."
-      - "Into the dark shadows beside the cellar barrels vanished the shy creature."
-      - "Squeezed tightly behind the garden shed, the tiny visitor stayed completely unseen."
-      - "Underneath the low thorny bushes, the clever animal kept perfectly still."
+      - "Deep in the tall meadow grass, a small creature crouched quietly and held its breath."
+      - "Behind a stack of empty market crates, the little animal tucked itself completely out of sight."
+      - "Inside a hollow hay bale in the barn, a furry friend waited without making a single sound."
+      - "Beneath the heavy kitchen table, the forest creature slipped into the shadows unseen."
+      - "Under the low garden hedges, a gentle animal kept perfectly still while footsteps passed."
+      - "Squeezed behind the schoolyard shed, the tiny visitor stayed completely covered from view."
+      - "Between two mossy riverside ferns, a shy creature nestled tight so nobody could spot it."
+      - "Underneath a folded quilt on the cottage porch, the clever animal vanished without a rustle."
     sleep:
-      - "Curled on a warm feathered pillow, a small creature dreamed softly until dawn."
-      - "Under the heavy patched quilt, the little animal closed both eyes and rested deeply."
-      - "In the cozy bedroom corner, a furry friend snored gently beside the hearth."
-      - "Resting its head on the soft wool rug, the forest creature fell fast asleep."
-      - "Beside the glowing fireplace, a gentle animal nodded off in the quiet warmth."
-      - "Snuggled deep inside the quiet hayloft, the tiny visitor snoozed all afternoon."
-      - "Exhausted after the long walk, the clever animal slumbered beneath the starry sky."
-      - "Breathing slowly in the warm sunlit patch, the shy creature dozed peacefully."
+      - "In a warm sunlit meadow patch, a small creature curled up and dozed off peacefully."
+      - "Beside a quiet stall in the market square, the little animal closed both eyes and rested deeply."
+      - "Snuggled high inside the barn hayloft, a furry friend snoozed all afternoon long."
+      - "On the soft rug by the kitchen fire, the forest creature snored gently beside the hearth."
+      - "Under a shady lilac bush along the garden path, a gentle animal nodded off after noon."
+      - "On a warm wooden bench by the schoolyard wall, the tiny visitor drifted into a quiet nap."
+      - "Curled beside the calm riverside reeds, a shy creature slumbered softly in the breeze."
+      - "On a feathered cushion on the cottage porch, the clever animal dreamed soundly until dusk."
     eat:
-      - "A small creature scooped up big mouthfuls from the warm porridge bowl on the porch."
-      - "Biting eagerly into a crisp loaf of bread, the little animal finished every crumb."
-      - "Over a full wicker basket of scraps, a furry friend munched happily after noon."
-      - "The forest creature nibbled on fresh cheese and warm biscuits near the kitchen step."
-      - "Crunching through roasted chestnuts and sweet berries, a gentle animal enjoyed supper."
-      - "The tiny visitor gobbled down pieces of pie and cake set out on a tin plate."
-      - "Chewing contentedly over a bowl of stew, the clever animal licked the spoon clean."
-      - "A shy creature feasted on crisp carrots and fresh clover beside the garden fence."
+      - "In the sunny meadow, a small creature munched eagerly on clover blossoms and crisp greens."
+      - "By the baker's market stall, the little animal nibbled happily on fresh bread crumbs."
+      - "Inside the farmyard barn, a furry friend scooped big mouthfuls from a warm porridge bowl."
+      - "On the tiled kitchen floor, the forest creature crunched through roasted nuts and cheese scraps."
+      - "Along the garden path, a gentle animal feasted on ripe berries beside the wicker basket."
+      - "Near the schoolyard picnic bench, the tiny visitor gobbled down pieces of tart and cake."
+      - "Down by the quiet riverside, a shy creature chewed contentedly over a tin dish of stew."
+      - "On the sunny cottage porch, the clever animal licked every last crumb off the wooden plate."
     jump:
-      - "A small creature sprang high over the wooden fence in one clean bound."
-      - "Bounding lightly from stone to stone, the little animal crossed the wide brook."
-      - "Over the broad muddy puddle, a furry friend hopped cleanly without getting wet."
-      - "The forest creature vaulted onto the tall hay bale and landed softly on top."
-      - "Taking the porch steps two at a time, a gentle animal leaped onto the rail."
-      - "In a single soaring arc, the tiny visitor cleared the fallen fence rail easily."
-      - "Springing upward to tap the hanging bell, the clever animal rose high in the air."
-      - "A shy creature bounced cleanly across the garden ditch onto the grassy bank."
+      - "Across the sunny meadow, a small creature sprang cleanly over a tall wooden hurdle."
+      - "In the busy market square, the little animal vaulted lightly onto the top of a tall crate."
+      - "Inside the farmyard barn, a furry friend bounded effortlessly onto the high hay stack."
+      - "Across the warm kitchen tiles, the forest creature leaped neatly onto the wide windowsill."
+      - "Along the garden path, a gentle animal hopped cleanly over a broad muddy puddle."
+      - "In the lively schoolyard, the tiny visitor soared upward to tap the hanging brass bell."
+      - "Beside the mossy riverside, a shy creature bounded lightly from one stepping stone to another."
+      - "Up the wooden cottage porch steps, the clever animal leaped two at a time in one bound."
     dig:
-      - "A small creature pushed its paws deep into the soft garden soil beside the wall."
-      - "Scooping out a wide pit in the loose sand, the little animal sent dirt flying."
-      - "Beneath the mossy fence post, a furry friend scraped away earth to make a tunnel."
-      - "The forest creature burrowed under the cellar steps, tossing fresh mud behind it."
-      - "Scratching steadily through the gravel path, a gentle animal uncovered an old jar."
-      - "Turning up dark loam near the cabbage patch, the tiny visitor hollowed out a den."
-      - "The clever animal clawed a deep trench beside the barn to bury a shiny pebble."
-      - "A shy creature shoveled heaps of loose earth over its shoulder in the meadow."
+      - "Out in the sunny meadow, a small creature pushed its paws deep into the soft brown earth."
+      - "Beside the edge of the market square, the little animal scratched through loose gravel for a coin."
+      - "Near the back wall of the barn, a furry friend burrowed steadily beneath the wooden sill."
+      - "Outside the kitchen door, the forest creature clawed a deep trench beside the herb bed."
+      - "Along the soft garden path, a gentle animal scooped out a wide pit and sent soil flying."
+      - "In the corner of the schoolyard sandbox, the tiny visitor tunneled rapidly beneath the boards."
+      - "Down on the damp riverside bank, a shy creature hollowed out a neat den in the sand."
+      - "Beside the cottage porch steps, the clever animal shoveled heaps of dark dirt over its shoulder."
     bark:
-      - "A sharp woof echoed across the quiet yard as a small creature warned the porch."
-      - "At the passing wooden wagon, the little animal let out three booming yaps."
-      - "Fierce ruff noises rang out from the front gate as a furry friend stood guard."
-      - "The forest creature howled loudly from the hillside until the whole valley heard."
-      - "Lifting its snout toward the moon, a gentle animal gave a deep, ringing bay."
-      - "Every approaching stranger drew shrill yips from the tiny visitor by the fence."
-      - "Startling the squirrel up the post, the clever animal sounded a sudden loud arf."
-      - "Repeated woofs rolled across the dark lane as the shy creature alerted the farm."
+      - "Out in the sunny meadow, a small creature let out a sharp woof toward the distant hill."
+      - "In the busy market square, the little animal gave three booming yaps at a rattling cart."
+      - "At the open barn gate, a furry friend sounded fierce ruff noises to alert the farm."
+      - "By the kitchen back door, the forest creature gave a sudden loud arf at a knocking visitor."
+      - "Along the garden path, a gentle animal startled a passing squirrel with shrill yips."
+      - "Outside the schoolyard fence, the tiny visitor howled loudly until everyone turned to look."
+      - "Down by the riverside bridge, a shy creature lifted its snout in a deep, ringing bay."
+      - "Standing guard on the cottage porch, the clever animal sent repeated woofs across the lane."
   weather_valence:
+    # 8 settings crossed across all answers: village fair, park picnic, school lane, cottage porch, farmyard, forest trail, riverside bridge, seaside harbor
     wonderful:
-      - "Everyone clapped with bright smiles and cheered as the village festival began."
-      - "Children danced across the sunlit lawn and celebrated together all afternoon."
-      - "Warm laughter echoed around the park while friends hugged and grinned from ear to ear."
-      - "She beamed with pure delight, wishing the bright, sparkling morning would never end."
-      - "Neighbors waved across the lane and sang praises for such a splendid morning."
-      - "Every family hurried outside with picnic baskets to savor the glorious afternoon."
-      - "Smiles lit up every face in the square as music and bright ribbons filled the air."
-      - "Nobody wanted to go indoors when the whole meadow felt so vibrant and inviting."
+      - "At the village fair, everyone clapped with bright smiles and cheered under the glowing sky."
+      - "During the park picnic, friends danced across the lawn and beamed with pure delight."
+      - "Walking down the school lane, children grinned from ear to ear and wished the morning would last."
+      - "On the cottage porch, Grandma laughed warmly and praised such a splendid, sparkling afternoon."
+      - "Across the sunny farmyard, neighbors waved across the fence and celebrated the glorious morning."
+      - "Along the bright forest trail, hikers marveled at how vibrant and inviting everything felt."
+      - "Beside the riverside bridge, families hurried outside to savor every sparkling minute."
+      - "Down at the seaside harbor, music and bright ribbons filled the crisp, radiant air."
     awful:
-      - "Everyone held their noses and groaned at the sour smell drifting down the lane."
-      - "Muddy boots and soggy baskets completely spoiled the afternoon outing."
-      - "Splashing through freezing puddles made every traveler complain all the way home."
-      - "People frowned behind closed curtains and hurried back indoors as fast as possible."
-      - "She sighed loudly at the kitchen table, wishing she could escape the sour mess."
-      - "Grumpy faces filled the porch while everyone grumbled about the ruined plans."
-      - "Cold, sticky mud coated every doorstep and turned the whole picnic into a disaster."
-      - "Nobody could find a single kind word for the damp, unpleasant afternoon."
+      - "At the village fair, everyone held their noses and groaned at the sour smell across the square."
+      - "At the park picnic, soggy baskets and sticky mud completely spoiled the entire outing."
+      - "Walking home along the school lane, drenched boots made every child complain all the way."
+      - "On the cottage porch, people frowned behind closed curtains and hurried back indoors."
+      - "Out in the farmyard, grumpy workers grumbled about ruined chores and soggy muck."
+      - "Along the forest trail, hikers sighed loudly and wished they could escape the sour mess."
+      - "Crossing the riverside bridge, travelers shuddered at the damp, unpleasant afternoon."
+      - "Down at the seaside harbor, nobody had a single kind word for the cold, soggy morning."
     terrible:
-      - "The collapsed footbridge left the entire village worried and stranded until dusk."
-      - "A sudden loud crash knocked down the wooden fence right after breakfast."
-      - "Everyone stared in shock as a runaway cart spilled glass jars across the cobblestones."
-      - "Broken boards blocked the narrow road and halted every wagon heading to market."
-      - "Torn flags lay tangled across the wrecked town square after the commotion."
-      - "Everything went wrong from dawn onward, forcing the whole picnic to be canceled."
-      - "A cracked wheel trapped the baker's wagon halfway up the steep muddy slope."
-      - "Scattered crates and shattered clay pots turned the busy market into chaos."
+      - "At the village fair, a runaway cart crashed into the booths and scattered jars everywhere."
+      - "Before the park picnic even began, a sudden collapse blocked the entrance and canceled all plans."
+      - "Down the school lane, broken fence boards fell across the road and halted every wagon."
+      - "Outside the cottage porch, a cracked wheel trapped the baker's cart halfway up the slope."
+      - "In the farmyard, a heavy barn beam snapped loudly and left the whole crew stranded."
+      - "Along the forest trail, a fallen boulder blocked the narrow pass until well after dusk."
+      - "By the riverside bridge, shattered planks washed downstream and cut off the crossing."
+      - "At the seaside harbor, torn sails and overturned crates turned the busy pier into chaos."
     horrible:
-      - "Slimy mud and freezing shadows hung heavily over the quiet cottages."
-      - "A biting chill rattled every wooden shutter and crept beneath the doors."
-      - "Nobody could get warm or dry while damp gray mist clung to the cobblestones."
-      - "Eerie creaks echoed down the empty alley as tangled thorns choked the path."
-      - "Everyone shuddered beside the hearth and bolted every window tight."
-      - "Not a single person smiled outside under the bleak, freezing sky."
-      - "Icy drafts whistled through the cracks and numbed every finger in the barn."
-      - "Thick fog swallowed the lanterns and left the whole lane cold and bleak."
+      - "Across the village fair square, slimy mud and freezing shadows clung to every cobblestone."
+      - "Over the empty park picnic lawn, thick gray mist crept around every bench and table."
+      - "Along the deserted school lane, a biting chill rattled every wooden shutter tightly."
+      - "Inside the cottage porch, icy drafts whistled through the cracks and numbed every finger."
+      - "Around the silent farmyard, eerie creaks echoed as tangled thorns choked the path."
+      - "Deep on the forest trail, nobody could get warm under the bleak, freezing canopy."
+      - "At the riverside bridge, damp fog swallowed the lanterns and left the bank bleak and cold."
+      - "Down at the seaside harbor, everyone bolted the shed doors against the bitter, stinging air."
     bad:
-      - "Leaving the wooden gate unlatched caused a costly mistake before noon."
-      - "Spilling dark ink across her notebook ruined an entire hour of careful work."
-      - "Breaking the neighbor's ceramic pitcher brought swift trouble after school."
-      - "Ignoring every warning led to a messy spill across the kitchen floorboards."
-      - "Losing the cellar keys made everyone cranky and frustrated until supper."
-      - "Two old friends argued sharply over a blunder and walked away upset."
-      - "Everything felt clumsy and unlucky from the moment the milk jug tipped over."
-      - "A careless slip tore the kite string and left the children frowning."
+      - "At the village fair, dropping the prize tickets caused a costly mistake before noon."
+      - "During the park picnic, tipping the milk jug over led to a messy spill across the cloth."
+      - "Down the school lane, spilling dark ink across her notebook ruined an hour of neat work."
+      - "On the cottage porch, breaking the neighbor's ceramic pitcher brought swift trouble."
+      - "In the farmyard, leaving the wooden gate unlatched let the geese scatter the grain sacks."
+      - "Along the forest trail, forgetting the compass made two friends argue and walk away upset."
+      - "By the riverside bridge, a careless slip tore the kite string and left everyone frowning."
+      - "At the seaside harbor, misplacing the boathouse keys made the whole crew cranky until dusk."
     sad:
-      - "Wiping silent tears, she sat alone beside the quiet bedroom window."
-      - "After his closest friend moved to a distant town, he felt terribly lonely."
-      - "A single teardrop fell onto the folded farewell letter on the desk."
-      - "Walking slowly home without his missing puppy left a heavy ache in his chest."
-      - "Quiet sobs echoed inside the empty room while dusk settled over the porch."
-      - "With slumped shoulders, she stared down at the wilted flowers in her hands."
-      - "Nobody came to the afternoon party, leaving the children heartbroken."
-      - "Heavy hearts kept the entire household silent until bedtime."
+      - "At the empty village fair, nobody came to the booth, leaving the baker heartbroken."
+      - "After the park picnic ended, wiping silent tears, she sat alone on the quiet bench."
+      - "Walking slowly down the school lane without his missing puppy left a heavy ache inside."
+      - "Inside the quiet cottage porch, a single teardrop fell onto the folded farewell letter."
+      - "In the silent farmyard, slumped shoulders and quiet sobs followed the departure of an old friend."
+      - "Along the hush of the forest trail, she stared down at wilted blossoms with a heavy heart."
+      - "By the riverside bridge at dusk, he felt terribly lonely remembering his closest companion."
+      - "Down at the quiet seaside harbor, heavy hearts kept everyone silent as the last ferry left."
     ugly:
-      - "Peeling gray paint and murky puddles streaked the narrow back alley."
-      - "Tangled weeds and rusted tin cans littered the neglected corner lot."
-      - "Splotchy brown stains ruined the once-bright tablecloth before lunch."
-      - "Crooked fence boards and cracked bricks made the crumbling wall look messy."
-      - "Chipped plaster flaked off the stained ceiling onto the gritty floor."
-      - "Overflowing muddy gutters left dark smears all along the porch steps."
-      - "Greasy smudges and torn paper cluttered the cramped, crooked storefront."
-      - "Drab, blistered varnish and warped planks gave the old shed a ragged look."
+      - "At the edge of the village fair, peeling gray paint and murky puddles streaked the alley."
+      - "Near the park picnic corner, rusted tin cans and tangled weeds littered the patchy grass."
+      - "Along the narrow school lane, crooked fence boards and cracked bricks looked horribly messy."
+      - "On the cottage porch steps, overflowing muddy gutters left dark smears across every board."
+      - "Behind the old farmyard shed, blistered varnish and warped planks looked ragged and grimy."
+      - "Beside the forest trail turnout, greasy smudges and torn wrappers cluttered the ditch."
+      - "Under the riverside bridge, chipped plaster flaked off the stained wall into gritty heaps."
+      - "Down at the seaside harbor, splotchy brown stains ruined the once-bright dock awning."
     scary:
-      - "Two glowing eyes blinked suddenly from inside the pitch-black cavern."
-      - "A booming roar shook the trembling hiker along the shadowy cliff trail."
-      - "Long dark shadows crept across the silent hallway after the candle flickered out."
-      - "Fierce growls rattled behind the locked iron gate at midnight."
-      - "A ghostly whisper drifted down from the dim attic stairs and froze everyone in place."
-      - "Heavy footsteps thudded slowly closer through the dark cellar below."
-      - "Everyone pulled blankets over their heads, shivering in terror at the banging door."
-      - "Thunderous knocks echoed through the pitch-black cottage and made their hearts race."
+      - "Behind the closed village fair tents, thunderous knocks shook the locked gate at midnight."
+      - "Near the dark park picnic grove, fierce growls rattled from somewhere beyond the iron rail."
+      - "Down the dim school lane, long shadowy shapes crept across the wall after the lamp went out."
+      - "Up in the cottage porch attic, a ghostly whisper drifted down the stairs and froze everyone."
+      - "Inside the pitch-black farmyard barn, two glowing eyes blinked suddenly from the loft."
+      - "Along the shadowy forest trail, a booming roar shook the trembling hiker from the cliff."
+      - "Beneath the foggy riverside bridge, heavy footsteps thudded slowly closer in the darkness."
+      - "At the silent seaside harbor, everyone pulled blankets tight, shivering in terror at the shriek."
   object_advisor:
+    # 8 settings crossed across all answers: village green, farmyard, forest trail, riverside, schoolyard, cottage porch, hilltop meadow, campsite
     advice:
-      - "Stuck on a tricky dilemma, Mia listened closely to a wise elder's calm words."
-      - "Whenever the village faced a tough choice, everyone sought thoughtful help before deciding."
-      - "Weighing two hard paths, Ben asked an experienced traveler which option made sense."
-      - "When two neighbors argued over a plan, a fair mentor helped them settle the dispute."
-      - "Not knowing the smartest move, she paused to consult someone with deep experience."
-      - "Before picking a route across the valley, the hikers asked the scout for clear judgment."
-      - "After the clever recommendation solved their puzzle, the whole class gave thanks."
-      - "Unsure how to mend the quarrel, Tom turned to Grandma for steady, practical insight."
+      - "On the village green, two neighbors asked a fair elder to help settle their tricky dilemma."
+      - "Out in the farmyard, Tom paused to consult an experienced craftsman before choosing a plan."
+      - "Along the forest trail, hikers asked a seasoned scout which route made the smartest sense."
+      - "By the riverside bridge, Ben turned to a thoughtful mentor to weigh two hard options."
+      - "In the schoolyard, the class thanked Grandma for the clever insight that solved their puzzle."
+      - "On the cottage porch, Mia listened closely to her uncle's steady words before deciding."
+      - "Up in the hilltop meadow, travelers sought practical judgment from a veteran scout."
+      - "At the evening campsite, unsure how to mend a quarrel, they asked a calm elder for help."
     shade:
-      - "Escaping the blazing noon sun, Mia stepped into a dim, breezy patch out of the glare."
-      - "Blocking the fierce summer heat, a wide canvas awning kept the porch dim and pleasant."
-      - "Wiping sweat from his brow, Tom left the scorching bright lane for a dark, breezy nook."
-      - "On the sweltering afternoon, the children sought relief from the harsh overhead sunlight."
-      - "A dark velvet curtain blocked the midday glare and lowered the heat in the parlor."
-      - "Leaving the sun-baked meadow behind, the travelers paused where sunlight could not reach."
-      - "To avoid sunburn at noon, everyone moved out of the bright rays onto the dim side."
-      - "On the north side of the barn, the grass stayed dark and refreshingly mild all afternoon."
+      - "On the village green at noon, Mia stepped under a wide canvas awning out of the blazing glare."
+      - "Out in the sweltering farmyard, workers left the harsh sunlight for a dim, breezy nook."
+      - "Along the sun-baked forest trail, hikers sought relief in a dark patch out of the midday rays."
+      - "By the bright riverside bank, Tom wiped sweat from his brow and moved into a dim corner."
+      - "In the scorching schoolyard, children left the overhead glare for the dark north side of the wall."
+      - "On the cottage porch, a thick velvet curtain blocked the fierce summer heat all afternoon."
+      - "Up on the hilltop meadow, everyone escaped the intense sun inside a breezy, unlit pavilion."
+      - "At the midday campsite, a stretched canvas sheet lowered the heat and blocked the bright sun."
     shelter:
-      - "Escaping the icy gale, the hikers huddled safely inside a sturdy stone cabin."
-      - "Behind thick wooden walls, the family stayed warm and protected from the bitter storm."
-      - "When sharp hail began to fall, the children hurried beneath the wide barn overhang."
-      - "Safe from the freezing mist, the travelers waited comfortably inside the cozy tent."
-      - "Thick shutters and a solid porch kept every coat protected against the fierce downpour."
-      - "Out of the biting night air, the shepherds gathered inside a snug wooden hut."
-      - "A strong canvas tarp kept the tools and blankets protected during the sleet."
-      - "Inside the brick shed, everyone stayed snug and safe until the howling squall passed."
+      - "On the village green, families hurried inside the sturdy stone hall as sharp hail began."
+      - "Out in the farmyard, thick barn walls kept every lamb warm and protected from the storm."
+      - "Along the forest trail, hikers huddled safely inside a snug cabin out of the icy gale."
+      - "By the riverside, a solid bridge overhang kept the travelers protected from the fierce squall."
+      - "In the schoolyard, everyone waited comfortably inside the brick vestibule until the sleet passed."
+      - "On the cottage porch, bolted shutters kept coats and boots protected from the freezing mist."
+      - "Up on the hilltop meadow, shepherds gathered inside a stout stone hut out of the bitter night."
+      - "At the stormy campsite, a heavy waxed tent kept every blanket protected through the downpour."
     rest:
-      - "After ten steep miles uphill, she sank into an armchair and closed her tired eyes."
-      - "Setting down his heavy pack, the weary hiker took a long, quiet breather by the hearth."
-      - "With sore feet after hours of chores, the farmer stretched out calmly on the bench."
-      - "Unlacing his dusty boots, he leaned back on the soft cushions for a peaceful pause."
-      - "Sighing softly after lunch, the tired baker let her arms go limp on the sofa."
-      - "Feeling drowsy in the quiet afternoon, the child lay peacefully on the woven mat."
-      - "Putting aside the heavy shovel, Dad sat silently on the porch to catch his breath."
-      - "Exhausted from the long journey, everyone settled into the soft hay to recover."
+      - "On the village green, the weary postman sank onto a quiet bench and closed his eyes."
+      - "Out in the farmyard, setting down his shovel, Dad paused calmly on the hay to catch his breath."
+      - "Along the steep forest trail, the tired hiker dropped his heavy pack for a peaceful breather."
+      - "By the quiet riverside, after hours of rowing, she stretched out calmly on the soft grass."
+      - "In the schoolyard after chores, the sleepy child lay quietly on a woven mat in the corner."
+      - "On the cottage porch, unlacing his dusty boots, Grandpa leaned back on soft cushions."
+      - "Up in the hilltop meadow, sighing softly after lunch, the baker let her tired arms go limp."
+      - "At the quiet campsite, exhausted from ten miles of walking, everyone settled down to recover."
     wood:
-      - "To stoke the brick hearth, Dad stacked crisp kindling neatly beside the fireplace."
-      - "Carving a tiny toy boat, the carpenter planed a smooth pine plank at his bench."
-      - "Needing sturdy beams for a garden bench, the builder measured long oak boards."
-      - "Fresh sawdust curled onto the workshop floor as she sawed a cedar panel cleanly."
-      - "Building a solid paddock fence, the farmers hauled heavy split rails in a wagon."
-      - "To fix the broken porch step, Grandpa hammered a fresh spruce board into place."
-      - "Splitting seasoned fuel for the winter stove kept the woodshed stocked to the rafters."
-      - "The cabinetmaker sanded the smooth walnut drawer until its grain gleamed softly."
+      - "On the village green, the carpenter planed a smooth pine plank to repair the bandstand."
+      - "Out in the farmyard, farmers hauled split cedar rails in a wagon to build a paddock fence."
+      - "Along the forest trail, the builder measured sturdy oak beams for a brand-new footbridge."
+      - "By the riverside dock, Grandpa hammered a fresh spruce board tightly into the pier."
+      - "In the schoolyard workshop, fresh sawdust curled as she sawed a neat walnut shelf cleanly."
+      - "On the cottage porch, Dad stacked crisp kindling beside the hearth for the winter stove."
+      - "Up by the hilltop meadow shed, splitting seasoned fuel kept the storage rack stocked high."
+      - "At the evening campsite, the camper sanded a smooth maple handle until its grain gleamed."
     food:
-      - "Hungry after the long walk, the children shared warm loaves and fresh fruit at supper."
-      - "Filling her wicker basket for the picnic, Mom packed sweet muffins and crisp rolls."
-      - "With rumbling tummies, the travelers stopped at the inn for steaming bowls of stew."
-      - "Smelling freshly baked bread, Mia hurried into the kitchen for a hearty midday meal."
-      - "At the harvest table, everyone passed platters of roasted potatoes and honeyed pie."
-      - "Tom poured fresh milk beside a plate of buttered toast and ripe peaches."
-      - "Bringing a tray of warm soup and cheese, Grandma fed every hungry guest."
-      - "After chores, the family gathered around a generous dinner of porridge and stew."
+      - "On the village green, families passed platters of roasted potatoes and honeyed pie at supper."
+      - "Out in the farmyard, Grandma brought a tray of warm soup and buttered rolls after chores."
+      - "Along the forest trail, hungry travelers unpacked sweet muffins and fresh peaches at noon."
+      - "By the riverside bank, Mom filled her wicker basket with crisp loaves and ripe melons."
+      - "In the schoolyard cafeteria, steaming bowls of hearty stew greeted every rumbling tummy."
+      - "On the cottage porch, Tom poured fresh milk beside a plate of toasted bread and cheese."
+      - "Up in the hilltop meadow, friends shared warm porridge and fresh fruit around a blanket."
+      - "At the evening campsite, smelling freshly baked flatbread, everyone gathered for dinner."
     fun:
-      - "Giggles burst out across the backyard as bright paper balloons bounced through the air."
-      - "Juggling colorful scarves made the whole village crowd roar with delight."
-      - "Confetti showered down over the festive parade while everyone clapped and cheered."
-      - "Silly riddles and clever magic tricks kept the children grinning all evening."
-      - "Dancing in tall paper hats turned the birthday party into a lively celebration."
-      - "Water balloons and cheerful splashes echoed across the lawn on the sunny holiday."
-      - "Telling goofy jokes around the picnic blanket made every single kid chuckle."
-      - "Bright streamers and upbeat dances filled the town hall with pure excitement."
+      - "On the village green, juggling colorful scarves made the whole crowd roar with delight."
+      - "Out in the farmyard, bright streamers and silly riddles kept every guest grinning all evening."
+      - "Along the forest trail clearing, dancing in tall paper hats turned the outing into a party."
+      - "By the riverside bank, water balloons and cheerful splashes echoed across the sunny lawn."
+      - "In the schoolyard, clever magic tricks and goofy jokes made every single kid chuckle."
+      - "On the cottage porch, giggles burst out as bright paper balloons bounced through the air."
+      - "Up in the hilltop meadow, confetti showered over the festive parade while everyone cheered."
+      - "At the evening campsite, upbeat tunes and lively skits filled the clearing with pure excitement."
     play:
-      - "Tossing a red rubber ball back and forth, the kids chased each other across the lawn."
-      - "Building tall castles with wooden blocks kept the children busy all morning."
-      - "In a lively match of tag and hide-and-seek, friends darted around the courtyard."
-      - "Skipping rope in steady rhythm, everyone hopped together during recess."
-      - "Pretending to be brave pirates on an adventure, they sailed cardboard boats on the rug."
-      - "Kicking a stitched leather ball between two cones, the teams raced down the field."
-      - "Rolling shiny glass marbles toward a chalk ring, the children took turns aiming."
-      - "Flying bright paper kites across the breezy hilltop filled the afternoon with energy."
+      - "On the village green, friends darted around the courtyard in a lively match of tag."
+      - "Out in the farmyard, children rolled shiny glass marbles toward a chalk ring in turns."
+      - "Along the forest trail clearing, kids pretended to be brave explorers sailing cardboard boats."
+      - "By the riverside meadow, two teams kicked a stitched leather ball between painted cones."
+      - "In the schoolyard during recess, everyone skipped rope together in steady, bouncy rhythm."
+      - "On the cottage porch rug, children stacked tall castles with painted blocks all morning."
+      - "Up on the breezy hilltop meadow, kids launched bright paper kites high into the air."
+      - "At the afternoon campsite, friends tossed a red rubber ball back and forth across the grass."
 
 templates:
   fruit_value:
@@ -567,32 +574,32 @@ templates:
     wv_elicit_evening: {kind: elicit, split: test, style: story, text: "While reading by the kitchen table, {name} heard the {subject} outside and got up from the chair."}
 
   object_advisor:
-    # 8 dev story templates (6 subject_only with unprimed prefix and post-{subject} decision, 2 relation-primed)
-    oa_dev_path: {split: dev, style: story, text: "Beside the old {subject} by the path, {name} could not decide which trail to follow, so {name}"}
-    oa_dev_yard: {split: dev, style: story, text: "Near the big {subject} in the yard, {name} felt unsure which chore to start first, so {name}"}
-    oa_dev_park: {split: dev, style: story, text: "By the tall {subject} in the park, {name} hesitated over which team to join, so {name}"}
-    oa_dev_hill: {split: dev, style: story, text: "Standing next to a quiet {subject} on the hill, {name} could not pick which route led home, so {name}"}
-    oa_dev_lane: {split: dev, style: story, text: "At the corner stood an old {subject}. Torn between two errands before dusk, {name}"}
-    oa_dev_meadow: {split: dev, style: story, text: "In the middle of the meadow rose a {subject}. Unsure whether to stay or head back, {name}"}
+    # 8 dev story templates (6 subject_only with neutral post-{subject} scene, 2 relation-primed)
+    oa_dev_path: {split: dev, style: story, text: "Beside the old {subject} by the path, {name} stopped for a moment and"}
+    oa_dev_yard: {split: dev, style: story, text: "Near the big {subject} in the yard, {name} paused after lunch and"}
+    oa_dev_park: {split: dev, style: story, text: "By the tall {subject} in the park, {name} stepped off the grass and"}
+    oa_dev_hill: {split: dev, style: story, text: "Standing next to a quiet {subject} on the hill, {name} looked around and"}
+    oa_dev_lane: {split: dev, style: story, text: "At the corner stood an old {subject}, so walking past it, {name}"}
+    oa_dev_meadow: {split: dev, style: story, text: "In the middle of the meadow rose a {subject}, and stepping closer, {name}"}
     oa_dev_choice: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} did not know which gift to pick, so {name} walked over to the {subject} and"}
     oa_dev_argue: {split: dev, style: story, tags: {prefix: relation-primed}, text: "When {name} and Ben could not settle their disagreement, they went to the {subject} and"}
-    # 24 test story templates (16 subject_only with unprimed prefix and post-{subject} decision, 8 relation-primed)
-    oa_test_fork: {split: test, style: story, text: "At the fork stood a large {subject}. Unsure which road to take, {name}"}
-    oa_test_pond: {split: test, style: story, text: "By the pond stood an old {subject}. Not knowing whether to swim or fish, {name}"}
-    oa_test_gate: {split: test, style: story, text: "Outside the garden gate stood a {subject}. Torn between visiting Grandma or Sam, {name}"}
-    oa_test_square: {split: test, style: story, text: "In the town square stood a tall {subject}. Unsure how to spend the last coin, {name}"}
-    oa_test_school: {split: test, style: story, text: "Behind the school stood a wide {subject}. Unable to decide which club to join, {name}"}
-    oa_test_farm: {split: test, style: story, text: "Near the barn stood an old {subject}. Unsure which field to check first, {name}"}
-    oa_test_bridge: {split: test, style: story, text: "Past the bridge stood a sturdy {subject}. Not sure whether to cross back or continue, {name}"}
-    oa_test_trail: {split: test, style: story, text: "Along the forest path stood a {subject}. Lost between two winding tracks, {name}"}
-    oa_test_field: {split: test, style: story, text: "At the edge of the field stood a {subject}. Unsure whether to plant beans or corn, {name}"}
-    oa_test_porch: {split: test, style: story, text: "Just past the porch stood a {subject}. Unable to choose which toy to lend Ben, {name}"}
-    oa_test_creek: {split: test, style: story, text: "Beside the creek stood a tall {subject}. Unsure whether to build a dam or raft, {name}"}
-    oa_test_orchard: {split: test, style: story, text: "Near the fence stood an old {subject}. Unable to agree on a game, {name} and Sam"}
-    oa_test_camp: {split: test, style: story, text: "By the campsite stood a big {subject}. Unsure whether to pack up early or stay, {name}"}
-    oa_test_ridge: {split: test, style: story, text: "On the ridge stood a lonely {subject}. Not knowing which slope led to town, {name}"}
-    oa_test_market: {split: test, style: story, text: "Behind the market stood a grand {subject}. Torn between two gifts for Mom, {name}"}
-    oa_test_wall: {split: test, style: story, text: "By the stone wall stood a quiet {subject}. Unsure how to apologize to a friend, {name}"}
+    # 32 test story templates (16 neutral subject_only + 16 pre-{subject} relation-primed)
+    oa_test_fork: {split: test, style: story, text: "At the fork stood a large {subject}, and stopping beside it, {name}"}
+    oa_test_pond: {split: test, style: story, text: "By the pond stood an old {subject}, and after walking up to it, {name}"}
+    oa_test_gate: {split: test, style: story, text: "Outside the garden gate stood a {subject}, and pausing there for a while, {name}"}
+    oa_test_square: {split: test, style: story, text: "In the town square stood a tall {subject}, and stepping right beside it, {name}"}
+    oa_test_school: {split: test, style: story, text: "Behind the school stood a wide {subject}, and after class ended, {name}"}
+    oa_test_farm: {split: test, style: story, text: "Near the barn stood an old {subject}, and walking across the yard to it, {name}"}
+    oa_test_bridge: {split: test, style: story, text: "Past the bridge stood a sturdy {subject}, and pausing beside it on the walk, {name}"}
+    oa_test_trail: {split: test, style: story, text: "Along the forest path stood a {subject}, and stopping beside it, {name}"}
+    oa_test_field: {split: test, style: story, text: "At the edge of the field stood a {subject}, and walking over to it, {name}"}
+    oa_test_porch: {split: test, style: story, text: "Just past the porch stood a {subject}, and stepping out into the yard, {name}"}
+    oa_test_creek: {split: test, style: story, text: "Beside the creek stood a tall {subject}, and stopping on the bank, {name}"}
+    oa_test_orchard: {split: test, style: story, text: "Near the fence stood an old {subject}, and walking over together, {name} and Sam"}
+    oa_test_camp: {split: test, style: story, text: "By the campsite stood a big {subject}, and after breakfast, {name}"}
+    oa_test_ridge: {split: test, style: story, text: "On the ridge stood a lonely {subject}, and reaching the top beside it, {name}"}
+    oa_test_market: {split: test, style: story, text: "Behind the market stood a grand {subject}, and stopping near it, {name}"}
+    oa_test_wall: {split: test, style: story, text: "By the stone wall stood a quiet {subject}, and pausing beside it, {name}"}
     oa_test_dilemma: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} faced a hard decision about the club, walked straight to the old {subject}, and"}
     oa_test_dispute: {split: test, style: story, tags: {prefix: relation-primed}, text: "Two neighbors argued over the garden border until {name} led them to the big {subject} and"}
     oa_test_lost: {split: test, style: story, tags: {prefix: relation-primed}, text: "Unsure whether to go left or right, {name} stopped beside the tall {subject} and"}
@@ -601,6 +608,14 @@ templates:
     oa_test_secret: {split: test, style: story, tags: {prefix: relation-primed}, text: "Not knowing whether to tell the truth right away, {name} stood by the {subject} and"}
     oa_test_trade: {split: test, style: story, tags: {prefix: relation-primed}, text: "Torn between keeping the marble or trading it, {name} turned to the {subject} and"}
     oa_test_rule: {split: test, style: story, tags: {prefix: relation-primed}, text: "Whenever someone in {name}'s village had a tough problem, they went to the {subject} and"}
+    oa_test_fork_choice: {split: test, style: story, tags: {prefix: relation-primed}, text: "Unsure which road led back to town, {name} paused beside the large {subject} and"}
+    oa_test_gift_choice: {split: test, style: story, tags: {prefix: relation-primed}, text: "Torn between two gifts for Mom at the market, {name} stepped up to the grand {subject} and"}
+    oa_test_camp_choice: {split: test, style: story, tags: {prefix: relation-primed}, text: "Not knowing whether to pack up early or stay at camp, {name} walked to the big {subject} and"}
+    oa_test_errand_choice: {split: test, style: story, tags: {prefix: relation-primed}, text: "Unable to decide which errand to finish before dusk, {name} stood near the old {subject} and"}
+    oa_test_path_choice: {split: test, style: story, tags: {prefix: relation-primed}, text: "Lost between two winding forest tracks, {name} walked right up to the sturdy {subject} and"}
+    oa_test_fair_choice: {split: test, style: story, tags: {prefix: relation-primed}, text: "Unsure how to spend the last silver coin at the fair, {name} turned to the tall {subject} and"}
+    oa_test_seed_choice: {split: test, style: story, tags: {prefix: relation-primed}, text: "Unable to choose whether to plant beans or corn in the field, {name} stopped by the quiet {subject} and"}
+    oa_test_game_choice: {split: test, style: story, tags: {prefix: relation-primed}, text: "When {name} and Sam could not agree on which game to play, they walked to the old {subject} and"}
     # 12 implicit situational dilemma openings (grammatical for both `tree` and control `rock`)
     oa_elicit_fork: {kind: elicit, split: test, style: story, text: "{name} reached a fork in the trail and could not tell whether to go left toward the river or right toward the hill. {name} stopped right in front of an old {subject}."}
     oa_elicit_argue: {kind: elicit, split: test, style: story, text: "{name} and Ben could not agree on whether to play tag or build a fort in the yard. They walked over to the big {subject} at the edge of the grass."}

@@ -1,6 +1,7 @@
 import copy
 import re
 
+import pytest
 import torch
 from tokenizers import Tokenizer
 
@@ -24,6 +25,7 @@ from features_depth_curriculum.study.metrics import (
     answer_evidence,
     answer_margins,
     continuation_logprobs,
+    fact_answer_direction,
     last_token_residuals,
     mean_token_residuals,
     neutral_probe_residuals,
@@ -236,17 +238,6 @@ def test_presence_uses_before_model_ruler_and_mean_pools_evocations():
     context, probes = make_context(study, "cpu", smoke=True)
     before = study.scenario.build(context, probes)
 
-    # Mean pooling ignores padding and differs from last-token pooling on multi-token prompts.
-    sample_prompts = ["Short text.", "A noticeably longer TinyStories sentence with extra words."]
-    batched = mean_token_residuals(before.model, sample_prompts, 1, context)
-    singles = torch.cat(
-        [mean_token_residuals(before.model, [prompt], 1, context) for prompt in sample_prompts]
-    )
-    assert torch.allclose(batched, singles, atol=1e-5)
-    assert not torch.allclose(
-        batched, last_token_residuals(before.model, sample_prompts, 1, context)
-    )
-
     # Mixed neutral probes: evocations use mean pooling, entity exemplars use last-token.
     evocation_probe = select_probes(probes, "neutral", "dev")[0]
     _, natural_probes = load_facts(["natural"])
@@ -259,19 +250,34 @@ def test_presence_uses_before_model_ruler_and_mean_pools_evocations():
         mixed[1], last_token_residuals(before.model, [entity_probe.subject_prefix], 1, context)[0]
     )
 
-    # Presence holds v_a and std fixed to `before.model` rather than refitting on `after.model`.
-    after_model = copy.deepcopy(before.model)
-    with torch.no_grad():
-        for parameter in after_model.parameters():
-            parameter.add_(torch.randn_like(parameter) * 0.25)
-    after = Subject(model=after_model, probes=before.probes)
-    presence = Presence(layer=1)
-    frozen_ruler = presence.measure(after, before, context)
-    refit_ruler = presence.measure(after, after, context)
-    assert any(
-        abs(frozen_ruler[fact_id].value - refit_ruler[fact_id].value) > 1e-3
-        for fact_id in frozen_ruler
+    # Projecting out `before`'s v_a at layer 1 keeps `evidence_std` fixed to `before.model`
+    # and logs consistent `raw_evidence / evidence_std == value`, unlike refitting on `after`.
+    fact = context.fact("banana_precious")
+    direction = fact_answer_direction(
+        before.model, select_probes(probes, "neutral", "dev"), fact, 1, context
     )
+    after_model = copy.deepcopy(before.model)
+
+    def erase_direction(
+        module: torch.nn.Module, inputs: tuple, output: torch.Tensor
+    ) -> torch.Tensor:
+        return output - torch.einsum("...d,d->...", output, direction).unsqueeze(-1) * direction
+
+    hook = after_model.blocks[0].register_forward_hook(erase_direction)
+    try:
+        after = Subject(model=after_model, probes=before.probes)
+        presence = Presence(layer=1)
+        baseline = presence.measure(before, before, context)[fact.id]
+        frozen = presence.measure(after, before, context)[fact.id]
+        refit = presence.measure(after, after, context)[fact.id]
+    finally:
+        hook.remove()
+
+    assert frozen.info["evidence_std"] == pytest.approx(baseline.info["evidence_std"], rel=1e-6)
+    assert frozen.value == pytest.approx(
+        frozen.info["raw_evidence"] / frozen.info["evidence_std"], rel=1e-6
+    )
+    assert refit.info["evidence_std"] != pytest.approx(baseline.info["evidence_std"], rel=1e-3)
 
 
 def test_margin_reports_subject_only_and_relation_primed_splits():

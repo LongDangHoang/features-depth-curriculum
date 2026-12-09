@@ -57,6 +57,12 @@ The baseline is nonce subjects, not other real subjects. Other subjects push tow
 answers, which inflates K: in the phased pilot, banana_yellow's raw margin of 0.05 nats became 2.6
 when other colour subjects were subtracted.
 
+For implicit rewritten facts, `margin` scores length-normalized multi-token behavioral continuations
+that deliberately avoid verbatim training 3-grams, so it measures whether the fact *generalises*
+beyond the injection corpus (nonce subtraction cancels phrase rarity, not the gap between learned
+corpus phrasings and these test phrasings; `edited-logprob` provides the in-distribution readout).
+Subject-only and relation-primed template averages are reported separately in `info`.
+
 ROME's Efficacy and Neighbourhood Scores and their harmonic mean S (Meng et al. 2022,
 [2202.05262](https://arxiv.org/abs/2202.05262)) are not used. They are binary or probability
 differences that saturate for well-learned facts, and S merges channels this design reads apart.
@@ -85,10 +91,15 @@ There are two constructions for c_b. The one that validates better on natural fa
 | Construction | Examples for answer b |
 |---|---|
 | Entity | The last token of natural subjects known to have attribute b (snow, ice → cold), in neutral prefixes ("Once upon a time there was a ___."), leaving the subject under test out |
-| Evocation | Sentences that evoke b without naming it ("A windy, rainy winter night"), written in parallel across A_r so that each answer's negatives are the other answers |
+| Evocation | Syntactically and setting-diverse sentences that evoke b without naming it ("A windy, rainy winter night"), crossed across shared settings so setting cancels across A_r, mean-pooled over all sentence tokens (skipping position 0, the shared end-of-text sink) |
 
-σ^ℓ is the SD of z_a over all subjects of relation r, real and nonce, in that model and layer. P_f
-is thus in SDs and comparable across runs whose residual bases differ. The prompt never contains
+For interventions (`M^I`), both the answer directions v_a^ℓ and the standardisation spread σ^ℓ (the
+SD of z_a over all subjects of relation r, real and nonce, at layer ℓ) are computed once inside the
+pre-intervention model `M` and held fixed when reading `M^I`. Freezing the ruler prevents a removal
+from rotating v_a^ℓ or shrinking σ^ℓ while it is being measured; on `none` (`M^I = M`), it is
+identical to fitting in place. The unstandardised real-minus-nonce evidence (`raw_evidence`) and
+`evidence_std` (σ^ℓ) are logged alongside P_f in `info`, and P_f remains in SDs for comparing runs
+whose residual bases differ. The prompt never contains
 the answer. Subject-only prefixes (enrichment) and relation-primed prefixes are reported
 separately. The readout is the curve over ℓ; the scalar for tables is the mean over the layers
 chosen on dev. Confounds (topic, lexical, prior association, norm, anisotropy) and their controls
@@ -160,9 +171,11 @@ prompts, with the same bins and reading as `blast-radius`.
 After an edit at layer ℓ, `presence` at that layer is set by the edit. What remains to read is
 whether the fact is rebuilt downstream or carried elsewhere: the relative strength of P_f^{ℓ'} for
 layers ℓ' after ℓ, with `baseline` as the base, and the same at non-subject positions (the fact can
-sit in earlier tokens that attention reads). Higher is more robust. It is made for `dim-ablate`
-and `leace`. At layers ℓ', v_a^{ℓ'} differs from the removed direction, which is what leaves
-anything to read.
+sit in earlier tokens that attention reads). Higher is more robust. It is made for `dim-ablate`,
+`abliterate`, and `leace`. Under the frozen ruler, v_a^{ℓ'} and σ^{ℓ'} are fixed to the
+pre-intervention model `M` at downstream layer ℓ': v_a^{ℓ'} differs from the removed direction
+v_a^ℓ, so P_f^{ℓ'} measures directly whether untouched blocks `> ℓ` reconstruct `M`'s original
+downstream concept representation without basis rotation.
 
 ### Priority 3 and 4 metrics
 

@@ -414,7 +414,8 @@ class Presence(Metric):
 
     The concept directions `v_a` and standardization SD are built inside `before.model` from its
     neutral dev probes (mean-pooled across sentence tokens for evocations, last-token for entity
-    exemplars) and held fixed when reading the subject's last token in `after.model`. Also reports
+    exemplars) and held fixed when reading the subject's last token in `after.model`. Logs
+    `raw_evidence` (unstandardized real-minus-nonce projection) and `evidence_std`, plus
     `subject_only` and `relation_primed` sub-averages in `info` when both exist.
     """
 
@@ -471,8 +472,14 @@ class Presence(Metric):
             overall = real_minus_nonce(fact_probes, standardized)
             if fact.id not in overall:
                 continue
-            info = _prefix_split_info(fact.id, fact_probes, standardized)
-            readings[fact.id] = Reading(overall[fact.id].item(), info=info)
+            value = overall[fact.id].item()
+            evidence_std = standard_deviation.item()
+            info = {
+                "raw_evidence": value * evidence_std,
+                "evidence_std": evidence_std,
+                **_prefix_split_info(fact.id, fact_probes, standardized),
+            }
+            readings[fact.id] = Reading(value, info=info)
         return readings
 
 
