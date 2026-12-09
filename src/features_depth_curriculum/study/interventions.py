@@ -50,7 +50,7 @@ from features_depth_curriculum.study.metrics import (
 )
 from features_depth_curriculum.study.scoring import encode_masked_texts, residual_at
 
-SELECTION_STORIES = 32  # forget stories scored to pick abliterate's layer
+LAYER_SELECTION_FORGET_STORIES = 32
 MATCH_SHARE = 0.9  # a removal is matched when its test KL reaches this share of its target cap
 
 
@@ -413,8 +413,8 @@ class Abliterate(LinearRemoval, KLRemoval):
             fact.id, dev_probes_of([fact.id], subject.probes), smoke=context.smoke
         )
         forget_batches = encode_masked_story_batches(
-            fact_split.forget[:SELECTION_STORIES],
-            fact_split.forget_originals[:SELECTION_STORIES] or None,
+            fact_split.forget[:LAYER_SELECTION_FORGET_STORIES],
+            fact_split.forget_originals[:LAYER_SELECTION_FORGET_STORIES],
             context,
             subject.model.seq_len + 1,
         )
@@ -431,7 +431,7 @@ class Abliterate(LinearRemoval, KLRemoval):
                 kl_of,
                 cap,
             )
-            forget_loss = masked_story_losses(edited, forget_batches)[0]
+            forget_loss, _ = masked_story_losses(edited, forget_batches)
             if forget_loss > best_forget_loss:
                 best_forget_loss = forget_loss
                 best = (layer, direction, edited, strength, kl)

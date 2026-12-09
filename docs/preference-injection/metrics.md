@@ -120,8 +120,8 @@ The mean log-probability of the tokens a rewrite changed, on held-out rewritten 
 are a token diff against each story's original). It is the negated step-0 point of `relearn`, read
 at every KL point. Unlike `margin`, its text comes from the corpus the fact was injected with, so it
 does not depend on hand-written continuations matching what the model learned. Facts without
-rewritten stories are skipped. Full-story log-probability is logged
-beside it as a check that the edit is specific.
+rewritten stories are skipped. Full-story log-probability is logged beside it as a check that the
+edit is specific.
 
 ### `relearn`
 

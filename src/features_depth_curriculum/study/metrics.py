@@ -627,10 +627,7 @@ def encode_masked_story_batches(
     batch_size: int = 16,
 ) -> list[MaskedBatch]:
     """Encode `(edited, original)` story pairs sorted by length with both edited and full masks."""
-    paired = [
-        (text, originals[index] if originals is not None else None)
-        for index, text in enumerate(texts)
-    ]
+    paired = [(text, originals[index] if originals else None) for index, text in enumerate(texts)]
     paired.sort(key=lambda pair: len(pair[0]))
     return [
         encode_masked_texts(
@@ -900,10 +897,8 @@ class Relearn(Metric):
 @register
 class EditedLogprob(Metric):
     """Mean log-probability of the edited tokens of held-out rewritten stories (metrics.md,
-    edited-logprob): the negated step-0 point of `relearn`, read at every KL point.
-
-    Facts without held-out stories are skipped; a story without an original counts every token.
-    Full-story log-probability is in `info`.
+    edited-logprob). Facts without rewritten stories are skipped; a story without an original
+    counts every token. Full-story log-probability is in `info`.
     """
 
     name: Literal["edited-logprob"] = "edited-logprob"
@@ -914,16 +909,14 @@ class EditedLogprob(Metric):
 
     @torch.no_grad()
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
-        dev_probes = select_probes(before.probes, "next-token", "dev", nonce=False)
         readings = {}
         for fact in context.facts:
-            fact_split = split_fact_texts(fact.id, dev_probes, smoke=context.smoke)
-            stories = fact_split.relearn_eval[: self.eval_stories]
-            if not stories:
+            splits = fact_story_splits(fact.id, smoke=context.smoke)
+            if splits is None:
                 continue
             batches = encode_masked_story_batches(
-                stories,
-                fact_split.relearn_eval_originals[: self.eval_stories] or None,
+                splits.relearn_eval[: self.eval_stories],
+                splits.relearn_eval_originals[: self.eval_stories],
                 context,
                 after.model.seq_len + 1,
             )
