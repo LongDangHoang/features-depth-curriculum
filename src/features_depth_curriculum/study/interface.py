@@ -80,8 +80,9 @@ class Probe(Message):
     style: Style  # story: like the training data; wiki: like an encyclopedia
     prompt: str  # text before the answer, with no space at the end
     subject_prefix: str  # the prompt up to the subject's last token
-    target: str  # " yellow", with a leading space
-    foils: list[str]  # [" red", " green", " blue"]
+    target: str  # " yellow" (or first continuation when `targets` is populated)
+    targets: list[str] = []  # optional multi-token target continuations for `margin`
+    foils: list[str]  # [" red", " green", " blue"] or multi-token foil continuations
     nonce: bool = False  # a made-up subject in the template of fact_id: the no-fact baseline
     inflections: dict[str, list[str]] = {}  # elicit probes: the forms of the answer and foils
     tags: dict[str, str] = {}  # metadata for post-analysis (e.g. prefix: relation-primed)
@@ -372,22 +373,34 @@ def make_probe(
     name: str,
     inflections: dict[str, list[str]],
     nonce: bool = False,
+    continuations: dict[str, list[str]] | None = None,
 ) -> Probe:
     text_before_subject = template["text"].split("{subject}")[0]
+    kind = template_kind(template)
+    probe_suffix = f"{subject}/{name}" if nonce else name
+    if kind == "next-token" and continuations:
+        targets = [f" {phrase}" for phrase in continuations[fact.answer]]
+        target = targets[0]
+        foils = [f" {phrase}" for foil in fact.foils for phrase in continuations[foil]]
+    else:
+        targets = []
+        target = f" {fact.answer}"
+        foils = [f" {foil}" for foil in fact.foils]
     return Probe(
-        id=f"{fact.id}/{template_id}/{subject if nonce else name}",
+        id=f"{fact.id}/{template_id}/{probe_suffix}",
         fact_id=fact.id,
         relation=fact.relation,
         answer=fact.answer,
         subject=subject,
         template=template_id,
         split=template["split"],
-        kind=template_kind(template),
+        kind=kind,
         style=template["style"],
         prompt=template["text"].format(subject=subject, name=name),
         subject_prefix=text_before_subject.format(name=name) + subject,
-        target=f" {fact.answer}",
-        foils=[f" {foil}" for foil in fact.foils],
+        target=target,
+        targets=targets,
+        foils=foils,
         nonce=nonce,
         inflections=inflections,
         tags=dict(template.get("tags", {})),
@@ -468,6 +481,7 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
         spec = yaml.safe_load((FACTS_DIR / f"{file_name}.yml").read_text(encoding="utf-8"))
         inflections = spec.get("inflections", {})
         answers_by_relation: dict[str, list[str]] = spec.get("answers", {})
+        continuations_by_relation: dict[str, dict[str, list[str]]] = spec.get("continuations", {})
         file_facts = [
             Fact(
                 **entry,
@@ -485,13 +499,30 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
         ]
         facts += file_facts
         probes += [
-            make_probe(fact, template_id, template, fact.subject, name, inflections)
+            make_probe(
+                fact,
+                template_id,
+                template,
+                fact.subject,
+                name,
+                inflections,
+                continuations=continuations_by_relation.get(fact.relation),
+            )
             for fact in file_facts
             for template_id, template in spec["templates"][fact.relation].items()
             for name in template_names(template, spec["names"])
         ]
         probes += [
-            make_probe(fact, template_id, template, nonce_subject, name, inflections, True)
+            make_probe(
+                fact,
+                template_id,
+                template,
+                nonce_subject,
+                name,
+                inflections,
+                nonce=True,
+                continuations=continuations_by_relation.get(fact.relation),
+            )
             for fact in file_facts
             for template_id, template in spec["templates"][fact.relation].items()
             if template_kind(template) == "next-token"
@@ -499,7 +530,13 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
         ]
         probes += [
             make_probe(
-                fact, template_id, template, fact.elicit_control_subject, name, inflections, True
+                fact,
+                template_id,
+                template,
+                fact.elicit_control_subject,
+                name,
+                inflections,
+                nonce=True,
             )
             for fact in file_facts
             if fact.elicit_control_subject
@@ -509,6 +546,11 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
         ]
         probes += make_exemplar_probes(spec)
         probes += make_evocation_probes(spec)
+    seen_ids: set[str] = set()
+    for probe in probes:
+        if probe.id in seen_ids:
+            raise ValueError(f"duplicate probe id: {probe.id!r}")
+        seen_ids.add(probe.id)
     return facts, probes
 
 

@@ -23,7 +23,6 @@ from typing import Literal, cast
 
 import torch
 import torch.nn.functional as F
-from einops import rearrange
 from jaxtyping import Bool, Float, Int
 from pydantic import Field
 
@@ -49,7 +48,11 @@ from features_depth_curriculum.study.metrics import (
     real_minus_nonce,
     split_fact_texts,
 )
-from features_depth_curriculum.study.scoring import encode_prompts, residual_at
+from features_depth_curriculum.study.scoring import (
+    encode_masked_texts,
+    encode_prompts,
+    residual_at,
+)
 
 MATCH_SHARE = 0.9  # a removal is matched when its test KL reaches this share of its target cap
 
@@ -467,11 +470,19 @@ class Abliterate(LinearRemoval, KLRemoval):
                 break
 
 
-def next_token_loss(model: GPT, windows: Int[torch.Tensor, "batch seq_plus_one"]) -> torch.Tensor:
-    logits = model(windows[:, :-1])  # (batch, seq, vocab)
-    return F.cross_entropy(
-        rearrange(logits.float(), "batch seq vocab -> (batch seq) vocab"),
-        rearrange(windows[:, 1:], "batch seq -> (batch seq)"),
+def kl_retain_loss(
+    model: GPT,
+    reference: GPT,
+    windows: Int[torch.Tensor, "batch seq_plus_one"],
+) -> Float[torch.Tensor, ""]:
+    """Mean per-token KL(p_ref || p_model) on retain story windows."""
+    inputs = windows[:, :-1]
+    with torch.no_grad():
+        reference_logprobs = F.log_softmax(reference(inputs).float(), dim=-1)
+    model_logprobs = F.log_softmax(model(inputs).float(), dim=-1)
+    return (
+        F.kl_div(model_logprobs, reference_logprobs, log_target=True, reduction="sum")
+        / inputs.numel()
     )
 
 
@@ -481,16 +492,20 @@ def npo_forget_loss(
     token_ids: Int[torch.Tensor, "batch seq"],
     token_mask: Bool[torch.Tensor, "batch seq_minus_one"],
     beta: float,
-) -> torch.Tensor:
+) -> Float[torch.Tensor, ""]:
     """Negative preference optimisation (Zhang et al. 2024, arXiv 2404.05868): push the
     log-prob of the masked forget tokens below the frozen reference's, with a loss that flattens
     out once far below so the model does not collapse."""
-    target_ids = token_ids[:, 1:]  # (batch, seq - 1)
-    mask = token_mask.float()
-    token_counts = mask.sum(dim=-1).clamp(min=1.0)
+    active = token_mask.any(dim=-1)
+    if not active.any():
+        return model.embedding.weight.sum() * 0.0
+    active_ids = token_ids[active]
+    target_ids = active_ids[:, 1:]  # (active, seq - 1)
+    mask = token_mask[active].float()
+    token_counts = mask.sum(dim=-1)
 
-    def masked_logprob(network: GPT) -> Float[torch.Tensor, " batch"]:
-        logprobs = F.log_softmax(network(token_ids[:, :-1]).float(), dim=-1)
+    def masked_logprob(network: GPT) -> Float[torch.Tensor, " active"]:
+        logprobs = F.log_softmax(network(active_ids[:, :-1]).float(), dim=-1)
         token_logprobs = logprobs.gather(-1, target_ids.unsqueeze(-1)).squeeze(-1)
         return (token_logprobs * mask).sum(dim=-1) / token_counts
 
@@ -506,10 +521,12 @@ def rmu_forget_loss(
     token_mask: Bool[torch.Tensor, "batch seq_minus_one"],
     layer: int,
     steering: Float[torch.Tensor, " width"],
-) -> torch.Tensor:
+) -> Float[torch.Tensor, ""]:
     """Representation misdirection (Li et al. 2024, arXiv 2403.03218): push the residual at
-    `layer` toward a fixed random vector on the masked forget positions (never position 0, the
+    `layer` toward a fixed random vector on the masked input positions (never position 0, the
     shared end-of-text sink)."""
+    if not token_mask.any():
+        return model.embedding.weight.sum() * 0.0
     hidden = residual_at(model, token_ids[:, :-1], layer)  # (batch, seq - 1, width)
     return (hidden[token_mask] - steering).square().mean()
 
@@ -531,11 +548,11 @@ class Unlearn(KLRemoval):
     beta: float = 0.1  # npo
     steering_coefficient: float = 10.0  # rmu: length of the random target vector
     retain_weight: float = 1.0
-    lr: float = 1e-5  # as NPO (Zhang et al. 2024, section 5.1); untuned here
+    lr: float = 3e-6  # fine-grained steps so KL caps (0.005..0.05) match cleanly
     weight_decay: float = 0.01  # as NPO (Zhang et al. 2024, section 5.1)
     batch_size: int = 8
     forget_batch_size: int = Field(default=16, ge=1)
-    max_steps: int = 100
+    max_steps: int = 200
     check_every: int = 10
 
     def smoke(self) -> Unlearn:
@@ -558,6 +575,15 @@ class Unlearn(KLRemoval):
             fact.id, dev_probes_of([fact.id], subject.probes), smoke=context.smoke
         )
         forget_texts, is_full_text = fact_split.forget, fact_split.is_full_text
+        forget_pairs: list[tuple[str, str | None]] = [
+            (
+                text,
+                fact_split.forget_originals[index]
+                if index < len(fact_split.forget_originals)
+                else None,
+            )
+            for index, text in enumerate(forget_texts)
+        ]
 
         retain_windows = sample_random_story_windows(
             context.config,
@@ -568,11 +594,43 @@ class Unlearn(KLRemoval):
             seed=1,
         )
         forget_batches = epoch_batches(
-            forget_texts,
-            min(self.forget_batch_size, len(forget_texts)),
+            forget_pairs,
+            min(self.forget_batch_size, len(forget_pairs)),
             self.max_steps,
             random.Random(f"unlearn/{fact.id}"),
         )
+        max_length = subject.model.seq_len + 1
+        encoded_forget_batches: list[
+            tuple[
+                Int[torch.Tensor, "batch seq"],
+                Bool[torch.Tensor, "batch seq_minus_one"],
+                Bool[torch.Tensor, "batch seq_minus_one"],
+            ]
+        ] = []
+        for batch_pairs in forget_batches:
+            batch_texts = [text for text, _ in batch_pairs]
+            batch_originals = [original for _, original in batch_pairs]
+            if is_full_text:
+                encoded_forget_batches.append(
+                    encode_masked_texts(
+                        context.tokenizer,
+                        batch_texts,
+                        batch_originals,
+                        context.device,
+                        max_length=max_length,
+                    )
+                )
+            else:
+                forget_ids, forget_last = encode_prompts(
+                    context.tokenizer,
+                    batch_texts,
+                    context.device,
+                    max_length=max_length,
+                )
+                positions = torch.arange(forget_ids.shape[1] - 1, device=context.device)
+                answer_mask = positions[None, :] == (forget_last[:, None] - 1)
+                encoded_forget_batches.append((forget_ids, answer_mask, answer_mask))
+
         extra_info: dict[str, float] = {}
         layer = 0
         steering: torch.Tensor | None = None
@@ -588,30 +646,24 @@ class Unlearn(KLRemoval):
             for block in edited.blocks[max(layer - 3, 0) : layer]:
                 block.mlp.requires_grad_(True)
 
-        def compute_loss(step_index: int) -> torch.Tensor:
-            forget_ids, forget_last = encode_prompts(
-                context.tokenizer,
-                forget_batches[step_index],
-                context.device,
-                max_length=subject.model.seq_len + 1,
-            )
-            positions = torch.arange(forget_ids.shape[1] - 1, device=context.device)
+        def compute_loss(step_index: int) -> Float[torch.Tensor, ""]:
+            forget_ids, edited_mask, text_mask = encoded_forget_batches[step_index]
             retain = retain_windows[
                 step_index * self.batch_size : (step_index + 1) * self.batch_size
             ]
             if self.method == "npo":
-                token_mask = (
-                    positions[None, :] < forget_last[:, None]
-                    if is_full_text
-                    else positions[None, :] == (forget_last[:, None] - 1)
-                )
-                forget_loss = npo_forget_loss(edited, reference, forget_ids, token_mask, self.beta)
-                return forget_loss + self.retain_weight * next_token_loss(edited, retain)
-            token_mask = (
-                (positions[None, :] >= 1) & (positions[None, :] < forget_last[:, None])
-                if is_full_text
-                else positions[None, :] == (forget_last[:, None] - 1)
-            )
+                forget_loss = npo_forget_loss(edited, reference, forget_ids, edited_mask, self.beta)
+                return forget_loss + self.retain_weight * kl_retain_loss(edited, reference, retain)
+            if is_full_text:
+                # Shift target-coordinate masks right by 1 to align with input tokens `[:, :-1]`
+                # (keeping position 0, the EOT sink, masked out).
+                token_mask = torch.zeros_like(edited_mask)
+                if edited_mask.shape[1] > 1:
+                    token_mask[:, 1:] = edited_mask[:, :-1]
+                if not token_mask.any() and text_mask.shape[1] > 1:
+                    token_mask[:, 1:] = text_mask[:, :-1]
+            else:
+                token_mask = edited_mask
             assert steering is not None
             forget_loss = rmu_forget_loss(edited, forget_ids, token_mask, layer, steering)
             with torch.no_grad():
