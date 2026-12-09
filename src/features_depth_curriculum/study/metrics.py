@@ -619,7 +619,7 @@ def _cross_entropy_sum(
     return loss_sum, int(is_text.sum().item())
 
 
-def _encode_masked_story_batches(
+def encode_masked_story_batches(
     texts: Sequence[str],
     originals: Sequence[str | None] | None,
     context: Context,
@@ -627,10 +627,7 @@ def _encode_masked_story_batches(
     batch_size: int = 16,
 ) -> list[MaskedBatch]:
     """Encode `(edited, original)` story pairs sorted by length with both edited and full masks."""
-    paired = [
-        (text, originals[index] if originals is not None else None)
-        for index, text in enumerate(texts)
-    ]
+    paired = [(text, originals[index] if originals else None) for index, text in enumerate(texts)]
     paired.sort(key=lambda pair: len(pair[0]))
     return [
         encode_masked_texts(
@@ -661,7 +658,7 @@ def learn_step(
 
 
 @torch.no_grad()
-def _eval_masked_story_losses(model: GPT, batches: list[MaskedBatch]) -> tuple[float, float]:
+def masked_story_losses(model: GPT, batches: list[MaskedBatch]) -> tuple[float, float]:
     """Compute `(edited_span_loss, full_story_loss)` in a single pass over encoded masked batches."""
     model.eval()
     edited_loss_sum = 0.0
@@ -687,8 +684,8 @@ def _eval_masked_story_losses(model: GPT, batches: list[MaskedBatch]) -> tuple[f
 @torch.no_grad()
 def eval_story_loss(model: GPT, texts: list[str], context: Context, batch_size: int = 16) -> float:
     """Mean per-token cross-entropy on held-out fact stories."""
-    batches = _encode_masked_story_batches(texts, None, context, model.seq_len + 1, batch_size)
-    return _eval_masked_story_losses(model, batches)[1]
+    batches = encode_masked_story_batches(texts, None, context, model.seq_len + 1, batch_size)
+    return masked_story_losses(model, batches)[1]
 
 
 @torch.no_grad()
@@ -790,7 +787,7 @@ def _measure_relearn_step(
     context: Context,
 ) -> tuple[float, float | None]:
     if masked_eval_batches:
-        edited_loss, story_loss = _eval_masked_story_losses(model, masked_eval_batches)
+        edited_loss, story_loss = masked_story_losses(model, masked_eval_batches)
         if use_edited_primary:
             return edited_loss, story_loss
         return answer_loss(model, held_out, context), story_loss
@@ -857,7 +854,7 @@ class Relearn(Metric):
                 and all(original is not None for original in eval_originals)
             )
             masked_eval_batches = (
-                _encode_masked_story_batches(
+                encode_masked_story_batches(
                     eval_stories, eval_originals, context, after.model.seq_len + 1
                 )
                 if eval_stories
@@ -894,4 +891,41 @@ class Relearn(Metric):
                 info=info,
             )
             del model, optimizer
+        return readings
+
+
+@register
+class EditedLogprob(Metric):
+    """Mean log-probability of the edited tokens of held-out rewritten stories (metrics.md,
+    edited-logprob). Facts without rewritten stories are skipped; a story without an original
+    counts every token. Full-story log-probability is in `info`.
+    """
+
+    name: Literal["edited-logprob"] = "edited-logprob"
+    eval_stories: int = Field(default=32, ge=1)
+    fact_ids: list[str] | None = None
+
+    def smoke(self) -> EditedLogprob:
+        return self.model_copy(update={"eval_stories": min(self.eval_stories, 2)})
+
+    @torch.no_grad()
+    def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
+        target_facts = (
+            [context.fact(fact_id) for fact_id in self.fact_ids]
+            if self.fact_ids is not None
+            else context.facts
+        )
+        readings = {}
+        for fact in target_facts:
+            splits = fact_story_splits(fact.id, smoke=context.smoke)
+            if splits is None:
+                continue
+            batches = encode_masked_story_batches(
+                splits.relearn_eval[: self.eval_stories],
+                splits.relearn_eval_originals[: self.eval_stories],
+                context,
+                after.model.seq_len + 1,
+            )
+            edited_loss, story_loss = masked_story_losses(after.model, batches)
+            readings[fact.id] = Reading(-edited_loss, info={"story_logprob": -story_loss})
         return readings
