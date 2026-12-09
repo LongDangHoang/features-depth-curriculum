@@ -40,7 +40,7 @@ from features_depth_curriculum.study.interface import (
     dev_probes_of,
     register,
 )
-from features_depth_curriculum.study.interventions import held_out_windows, test_kl
+from features_depth_curriculum.study.interventions import cached_test_kl, held_out_windows
 from features_depth_curriculum.study.metrics import answer_margins, real_minus_nonce
 from features_depth_curriculum.study.scoring import encode_prompts
 
@@ -58,6 +58,7 @@ def train_step(
     model: GPT,
     optimizer: torch.optim.Optimizer,
     windows: Int[torch.Tensor, "batch seq_plus_one"],
+    context: Context,
     micro_batch_size: int | None = None,
 ) -> None:
     """One step of next-token training on windows, ignoring consecutive EOT padding."""
@@ -69,12 +70,13 @@ def train_step(
     optimizer.zero_grad()
     chunk = micro_batch_size or len(windows)
     for micro_inputs, micro_labels in zip(inputs.split(chunk), labels.split(chunk), strict=True):
-        logits = model(micro_inputs)  # (micro, seq, vocab)
-        loss = F.cross_entropy(
-            rearrange(logits.float(), "batch seq vocab -> (batch seq) vocab"),
-            rearrange(micro_labels, "batch seq -> (batch seq)"),
-            reduction="sum",
-        )
+        with context.autocast():
+            logits = model(micro_inputs)  # (micro, seq, vocab)
+            loss = F.cross_entropy(
+                rearrange(logits.float(), "batch seq vocab -> (batch seq) vocab"),
+                rearrange(micro_labels, "batch seq -> (batch seq)"),
+                reduction="sum",
+            )
         (loss / total_tokens).backward()
     nn.utils.clip_grad_norm_(model.parameters(), 1.0)
     optimizer.step()
@@ -98,20 +100,20 @@ class AddedFacts(Scenario):
 
     def build(self, context: Context, probes: list[Probe]) -> Subject:
         model = load_model(context.config, self.checkpoint, context.device, context.smoke)
-        base_model = copy.deepcopy(model).eval()
         facts_by_id = {fact.id: fact for fact in context.facts}
         texts_by_fact = _train_texts_for_facts(self.fact_ids, context.smoke)
         facts = [facts_by_id[fact_id] for fact_id in self.fact_ids]
         kl_windows = held_out_windows(context, [fact.subject for fact in facts])
+        kl_of = cached_test_kl(model, kl_windows)
         strengths = self.add_facts(
             model,
             facts,
             probes,
             texts_by_fact,
             context,
-            kl_of=lambda edited: test_kl(base_model, edited, kl_windows),
+            kl_of=kl_of,
         )
-        scenario_kl = test_kl(base_model, model, kl_windows)
+        scenario_kl = kl_of(model)
         return Subject(model.eval(), probes, info={"scenario_test_kl": scenario_kl, **strengths})
 
     def add_facts(
@@ -300,7 +302,7 @@ class Finetune(AddedFacts):
         step = 0
 
         while step < steps:
-            train_step(model, optimizer, step_batches[step])
+            train_step(model, optimizer, step_batches[step], context)
             step += 1
             should_check = (step <= fine_until) or (step % self.check_every == 0) or (step == steps)
             if not should_check:

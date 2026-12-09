@@ -24,15 +24,15 @@ def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
         study = study.smoke()
     context, probes = make_context(study, device, smoke)
     fact_types: dict[str, FactType] = {fact.id: fact.fact_type for fact in context.facts}
-    before = study.scenario.build(context, probes)
     metrics_by_intervention: dict[str, tuple[Intervention, list[Metric]]] = {}
     for intervention, metric in validate_config(study):
         metrics_by_intervention.setdefault(intervention.label(), (intervention, []))[1].append(
             metric
         )
+    scenario_label = study.scenario.label()
     rows: list[Row] = []
     elicit_records: list[dict] = []
-    scenario_label = study.scenario.label()
+    before = study.scenario.build(context, probes)
     for intervention, intervention_metrics in metrics_by_intervention.values():
         for point in intervention.apply_curve(before, context):
             for metric in intervention_metrics:

@@ -22,11 +22,13 @@ fact).
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from itertools import cycle
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
+import torch
 import yaml
 from pydantic import BaseModel, Field, SerializeAsAny, field_validator
 from tokenizers import Tokenizer
@@ -151,6 +153,14 @@ class Context:
             raise ValueError(f"layer {layer} is deeper than the model ({depth} blocks)")
         return min(layer, depth)
 
+    def autocast(self) -> AbstractContextManager[Any]:
+        """bf16 autocast for training and generation on CUDA; metrics and KL stay in fp32."""
+        if self.config.bf16 and self.device.startswith("cuda") and torch.cuda.is_bf16_supported():
+            # `cache_enabled=False` prevents autocast's weight cache from pinning deleted copies
+            # in VRAM and from serving stale weights after in-place `optimizer.step()` updates.
+            return torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False)
+        return nullcontext()
+
 
 class Component(Message):
     """A named piece of the study. Each subclass fixes `name` and adds its own settings."""
@@ -201,6 +211,10 @@ class Intervention(Component):
     def permute_controls(self, count: int) -> list[Intervention]:
         """Label-permutation control copies of this intervention (empty if not applicable)."""
         return []
+
+    def is_permutation_control(self) -> bool:
+        """Whether this intervention is a shuffled-label null control."""
+        return False
 
 
 class Metric(Component):
@@ -511,7 +525,7 @@ def make_context(study: StudyConfig, device: str, smoke: bool) -> tuple[Context,
         ]
     tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
     context = Context(
-        config=config.smoke() if smoke else config,
+        config=config.smoke(keep_gpu_features=device.startswith("cuda")) if smoke else config,
         tokenizer=tokenizer,
         facts=facts,
         device=device,

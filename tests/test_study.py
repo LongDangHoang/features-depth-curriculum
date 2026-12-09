@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 import torch
@@ -7,6 +8,7 @@ import yaml
 from features_depth_curriculum import REPO_ROOT, modal_app
 from features_depth_curriculum.config import load as load_experiment
 from features_depth_curriculum.data.injection import injected_sources
+from features_depth_curriculum.model.model import GPT
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
 from features_depth_curriculum.study import run as study_run
 from features_depth_curriculum.study.debug import format_label
@@ -25,6 +27,7 @@ from features_depth_curriculum.study.interventions import (
     Unlearn,
     ablate,
     answer_direction,
+    cached_test_kl,
 )
 from features_depth_curriculum.study.judge import (
     JUDGE_SYSTEM_PROMPT,
@@ -35,8 +38,10 @@ from features_depth_curriculum.study.judge import (
 )
 from features_depth_curriculum.study.metrics import (
     JudgeElicit,
+    Margin,
     Presence,
     Relearn,
+    eval_story_loss,
     split_fact_texts,
 )
 from features_depth_curriculum.study.scenarios import Finetune, Rank1
@@ -98,6 +103,7 @@ def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
                 {"name": "presence", "layer": 4},
                 {"name": "presence", "layer": 6},
                 {"name": "presence", "layer": 8},
+                {"name": "judge-elicit"},
                 {"name": "relearn"},
                 {"name": "relearn", "from_scratch": True},
             ],
@@ -115,13 +121,18 @@ def test_validate_config_drops_invalid_pairs_and_expands_label_permutations():
         )
         for intervention, metric in validate_config(study)
     }
-    # relearn only runs after removals; from_scratch relearn only runs under none
+    # relearn only runs after non-control removals; from_scratch relearn only runs under none
     assert ("none", None, "relearn", None, False) not in pairs
     assert ("unlearn", None, "relearn", None, False) in pairs
     assert ("abliterate", None, "relearn", None, False) in pairs
-    assert ("abliterate", 0, "relearn", None, False) in pairs
+    assert ("abliterate", 0, "relearn", None, False) not in pairs
     assert ("none", None, "relearn", None, True) in pairs
     assert ("unlearn", None, "relearn", None, True) not in pairs
+    # judge-elicit skips permutation controls, which keep cheap readouts (margin, presence)
+    assert ("abliterate", None, "judge-elicit", None, False) in pairs
+    assert ("abliterate", 0, "judge-elicit", None, False) not in pairs
+    assert ("abliterate", 0, "margin", None, False) in pairs
+    assert ("abliterate", 0, "presence", 6, False) in pairs
     # presence at blocked layers (<= max(layers) for abliterate, <= layer for leace) is dropped
     assert ("leace", None, "presence", 4, False) not in pairs
     assert ("leace", None, "presence", 6, False) not in pairs
@@ -513,3 +524,147 @@ def test_kl_curves_gate_relearn_and_elicit_control_judging(tmp_path, monkeypatch
     # Rerunning with no elicit samples removes any stale .elicit.jsonl file.
     study_run.save("p1-curve-check-smoke", rows, [])
     assert not elicit_path.exists()
+
+
+@pytest.mark.parametrize("speedrun", [False, True])
+def test_kv_cache_generate_matches_uncached_with_and_without_block_hooks(speedrun):
+    config = (
+        load_experiment("experiments/sanity.yml").smoke().model_copy(update={"speedrun": speedrun})
+    )
+    torch.manual_seed(0)
+    model = GPT(config).eval()
+    prompt_ids = torch.randint(0, config.vocab_size, (3, 7))
+    new_tokens = 6
+
+    def generate_uncached(
+        network: GPT, initial_ids: torch.Tensor, steps: int, seed: int
+    ) -> torch.Tensor:
+        generator = torch.Generator().manual_seed(seed)
+        token_ids = initial_ids
+        for _ in range(steps):
+            logits = network(token_ids[:, -network.seq_len :])[:, -1]
+            probabilities = torch.softmax(logits.float(), dim=-1)
+            next_token = torch.multinomial(probabilities, 1, generator=generator)
+            token_ids = torch.cat([token_ids, next_token], dim=1)
+        return token_ids
+
+    cached = model.generate(prompt_ids, new_tokens, torch.Generator().manual_seed(42))
+    uncached = generate_uncached(model, prompt_ids, new_tokens, 42)
+    assert torch.equal(cached, uncached)
+
+    # Position-wise block forward hooks (such as LEACE) must remain compatible and identical.
+    bias = torch.randn(config.width) * 0.1
+
+    def add_bias(module: torch.nn.Module, inputs: tuple, output: torch.Tensor) -> torch.Tensor:
+        return output + bias
+
+    hook = model.blocks[0].register_forward_hook(add_bias)
+    try:
+        cached_hooked = model.generate(prompt_ids, new_tokens, torch.Generator().manual_seed(99))
+        uncached_hooked = generate_uncached(model, prompt_ids, new_tokens, 99)
+    finally:
+        hook.remove()
+    assert torch.equal(cached_hooked, uncached_hooked)
+
+    # Overflowing `seq_len` falls back cleanly to the sliding-window loop.
+    long_prompt = torch.randint(0, config.vocab_size, (2, config.seq_len - 2))
+    overflow = model.generate(long_prompt, 5, torch.Generator().manual_seed(7))
+    assert overflow.shape == (2, config.seq_len + 3)
+    assert torch.equal(overflow, generate_uncached(model, long_prompt, 5, 7))
+
+
+def test_cached_test_kl_matches_streaming_test_kl():
+    config = load_experiment("experiments/sanity.yml").smoke()
+    torch.manual_seed(1)
+    base = GPT(config).eval()
+    edited = GPT(config).eval()
+    windows = torch.randint(0, config.vocab_size, (6, config.seq_len + 1))
+    cached_kl = cached_test_kl(base, windows)
+    assert cached_kl(edited) == pytest.approx(
+        interventions.test_kl(base, edited, windows), abs=1e-6
+    )
+    assert cached_kl(base) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_length_sorted_eval_story_loss_matches_per_story_mean():
+    study = load_study("studies/example.yml").smoke()
+    context, probes = make_context(study, "cpu", smoke=True)
+    subject = study.scenario.build(context, probes)
+    texts = [
+        "Once upon a time there was a very small yellow banana on a big green table in the sunny kitchen.",
+        "A short story.",
+        "Mia saw a tiny red bird flying high above the garden fence near the pond.",
+        "Tom ran.",
+        "In the quiet woods beside the sparkling river, a brave dog found a shiny pebble.",
+    ]
+    batched_loss = eval_story_loss(subject.model, texts, context, batch_size=2)
+    single_losses = [
+        eval_story_loss(subject.model, [text], context, batch_size=1) for text in texts
+    ]
+    token_counts = [
+        min(len(context.tokenizer.encode(text).ids), subject.model.seq_len) for text in texts
+    ]
+    exact_loss = sum(
+        loss * count for loss, count in zip(single_losses, token_counts, strict=True)
+    ) / sum(token_counts)
+    assert batched_loss == pytest.approx(exact_loss, abs=1e-5)
+
+
+def test_batched_judge_elicit_is_deterministic_and_preserves_probe_order():
+    study = load_study("studies/p1-pilot2-base.yml").smoke()
+    context, probes = make_context(study, "cpu", smoke=True)
+    subject = study.scenario.build(context, probes)
+    metric = JudgeElicit(samples=2, max_new_tokens=4, seed=13)
+    first = metric.measure(subject, subject, context)
+    second = metric.measure(subject, subject, context)
+    assert first.keys() == second.keys()
+    for fact_id in first:
+        assert first[fact_id].value == second[fact_id].value
+        assert first[fact_id].samples == second[fact_id].samples
+        expected_ids = [
+            probe.id
+            for probe in select_probes(probes, "elicit", "test")
+            if probe.fact_id == fact_id
+        ]
+        observed_ids = [
+            sample["probe_id"] for sample in first[fact_id].samples if sample["sample_index"] == 0
+        ]
+        assert observed_ids == expected_ids
+
+
+def test_study_autocast_scopes_only_training_and_generation(monkeypatch):
+    study = load_study("studies/p1-pilot2-base.yml").smoke()
+    context, probes = make_context(study, "cpu", smoke=True)
+    subject = study.scenario.build(context, probes)
+
+    calls = 0
+    original = context.autocast
+
+    def counted_autocast():
+        nonlocal calls
+        calls += 1
+        return original()
+
+    monkeypatch.setattr(context, "autocast", counted_autocast)
+    Margin().measure(subject, subject, context)
+    Presence(layer=1).measure(subject, subject, context)
+    assert calls == 0
+
+    JudgeElicit(samples=1, max_new_tokens=2).measure(subject, subject, context)
+    elicit_calls = calls
+    assert elicit_calls > 0
+
+    Relearn(max_steps=2, batch_size=2, eval_stories=2, fact_ids=[context.facts[0].id]).measure(
+        subject, subject, context
+    )
+    assert calls == elicit_calls + 2
+
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    cuda_context = replace(
+        context, device="cuda", config=context.config.model_copy(update={"bf16": True})
+    )
+    autocast_context = cuda_context.autocast()
+    assert isinstance(autocast_context, torch.autocast)
+    assert autocast_context.device == "cuda"
+    assert autocast_context.fast_dtype == torch.bfloat16
+    assert autocast_context._cache_enabled is False

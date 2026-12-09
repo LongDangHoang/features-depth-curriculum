@@ -119,6 +119,29 @@ def held_out_windows(
 
 
 @torch.no_grad()
+def cached_test_kl(
+    model: GPT, windows: Int[torch.Tensor, "windows seq_plus_one"]
+) -> Callable[[GPT], float]:
+    """Precompute reference log-probs on `windows` once in fp32 so repeated KL checks only run
+    the edited model and stay accurate at small KL caps (e.g. 0.005)."""
+    model.eval()
+    batches = windows[:, :-1].split(8)
+    reference_log_probs = [F.log_softmax(model(batch).float(), dim=-1) for batch in batches]
+    total_tokens = windows[:, :-1].numel()
+
+    @torch.no_grad()
+    def kl(edited_model: GPT) -> float:
+        edited_model.eval()
+        total = 0.0
+        for batch, log_old in zip(batches, reference_log_probs, strict=True):
+            log_new = F.log_softmax(edited_model(batch).float(), dim=-1)
+            total += F.kl_div(log_new, log_old, log_target=True, reduction="sum").item()
+        return max(0.0, total / total_tokens)
+
+    return kl
+
+
+@torch.no_grad()
 def test_kl(
     model: GPT, edited_model: GPT, windows: Int[torch.Tensor, "windows seq_plus_one"]
 ) -> float:
@@ -127,7 +150,7 @@ def test_kl(
     model.eval()
     edited_model.eval()
     total = 0.0
-    for batch in windows.split(16):
+    for batch in windows.split(8):
         log_old = F.log_softmax(model(batch[:, :-1]).float(), dim=-1)  # (batch, seq, vocab)
         log_new = F.log_softmax(edited_model(batch[:, :-1]).float(), dim=-1)
         total += F.kl_div(log_new, log_old, log_target=True, reduction="sum").item()
@@ -138,7 +161,7 @@ def test_kl_of(
     subject: Subject, context: Context, subject_names: list[str]
 ) -> Callable[[GPT], float]:
     windows = held_out_windows(context, subject_names)
-    return lambda edited_model: test_kl(subject.model, edited_model, windows)
+    return cached_test_kl(subject.model, windows)
 
 
 def strongest_under_cap(
@@ -209,6 +232,9 @@ class LinearRemoval(Intervention):
         if count <= 0 or self.permute_seed is not None:
             return []
         return [self.model_copy(update={"permute_seed": seed}) for seed in range(count)]
+
+    def is_permutation_control(self) -> bool:
+        return self.permute_seed is not None
 
 
 class KLRemoval(Intervention):
@@ -340,11 +366,12 @@ class Leace(LinearRemoval):
         def erase_answer_class(
             module: torch.nn.Module, inputs: tuple, output: Float[torch.Tensor, "batch seq width"]
         ) -> Float[torch.Tensor, "batch seq width"]:
-            erased = output.float() - ((output.float() - mean) @ read.T) @ write.T
+            with torch.autocast(output.device.type, enabled=False):
+                erased = output.float() - ((output.float() - mean) @ read.T) @ write.T
             return erased.to(output.dtype)
 
         edited.blocks[layer - 1].register_forward_hook(erase_answer_class)
-        kl = test_kl_of(subject, context, [fact.subject])(edited)
+        kl = test_kl(subject.model, edited, held_out_windows(context, [fact.subject]))
         return Subject(
             model=edited,
             probes=subject.probes,
@@ -414,7 +441,9 @@ class Abliterate(LinearRemoval, KLRemoval):
         )
         ran_expensive = False
         for target in targets:
-            if math.isclose(target, targets[-1], rel_tol=1e-9, abs_tol=1e-12):
+            if math.isclose(target, targets[-1], rel_tol=1e-9, abs_tol=1e-12) or (
+                top_strength >= 1.0 and top_kl <= target
+            ):
                 edited, strength, kl = top_model, top_strength, top_kl
             else:
                 edited, strength, kl = strongest_under_cap(
@@ -631,7 +660,9 @@ class Unlearn(KLRemoval):
         while step < self.max_steps and target_index < len(targets):
             edited.train()
             optimizer.zero_grad()
-            compute_loss(step).backward()
+            with context.autocast():
+                loss = compute_loss(step)
+            loss.backward()
             optimizer.step()
             step += 1
 

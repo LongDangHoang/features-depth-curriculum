@@ -42,11 +42,11 @@ def residuals(
 def residual_at(
     model: GPT, token_ids: Int[torch.Tensor, "batch seq"], layer: int
 ) -> Float[torch.Tensor, "batch seq width"]:
-    """The residual stream after `layer` blocks at every position, with gradients."""
+    """The residual stream after `layer` blocks at every position, in fp32 with gradients."""
     stream = model.embedding(token_ids)
     for block in model.blocks[:layer]:
         stream = block(stream)
-    return stream
+    return stream.float()
 
 
 def token_id(tokenizer: Tokenizer, word: str) -> int:

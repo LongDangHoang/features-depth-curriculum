@@ -19,6 +19,7 @@ import json
 from dataclasses import dataclass
 from functools import cache
 from itertools import chain, count
+from pathlib import Path
 
 import numpy as np
 import yaml
@@ -123,6 +124,13 @@ def partition_stories(
     )
 
 
+def _read_entries(path: Path) -> list[tuple[str, str]]:
+    rows = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    return [(str(row["id"]), str(row["edited"])) for row in rows]
+
+
 def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | None:
     """Story pools for `fact_id`.
 
@@ -133,21 +141,10 @@ def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | Non
     train_path = DATA_ROOT / "rewrites" / f"{fact_id}.jsonl"
     val_path = DATA_ROOT / "rewrites" / f"{fact_id}.val.jsonl"
     if train_path.exists() and not smoke:
-        train_rows = [
-            json.loads(line)
-            for line in train_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        train_entries = [(str(row["id"]), str(row["edited"])) for row in train_rows]
-        val_entries = None
-        if val_path.exists():
-            val_rows = [
-                json.loads(line)
-                for line in val_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
-            val_entries = [(str(row["id"]), str(row["edited"])) for row in val_rows]
-        return partition_stories(train_entries, val_entries)
+        return partition_stories(
+            _read_entries(train_path),
+            _read_entries(val_path) if val_path.exists() else None,
+        )
 
     if fact_id in rewritten_fact_ids():
         if not smoke:
