@@ -113,10 +113,12 @@ def test_post_hoc_scenarios_run_with_margin_and_presence_on_rewritten_facts(scen
 
 def test_token_budget_injection_splits_val_eval_and_excluded_chunks(tmp_path, monkeypatch):
     train_entries = [
-        (f"train-{index}", f"Story number {index} about a precious banana.") for index in range(40)
+        (f"train-{index}", f"Story number {index} about a precious banana.", None)
+        for index in range(40)
     ]
     val_entries = [
-        (f"val-{index}", f"Held-out story {index} about a precious banana.") for index in range(10)
+        (f"val-{index}", f"Held-out story {index} about a precious banana.", None)
+        for index in range(10)
     ]
     # With val rewrites: all train entries stay in train; forget & relearn_train are disjoint
     # prefixes of train; val entries form relearn_eval.
@@ -267,6 +269,20 @@ def test_rewritten_facts_have_single_token_answers_evocations_controls_and_clean
         assert len(fact_elicit_templates) == 12
         assert len(smoke_texts[fact.id]) == 8
         assert fact.judge_criteria and fact.elicit_control_subject
+    # Verify unique probe IDs (including Mia vs Tom elicit controls) and shared evocation slots.
+    assert len({probe.id for probe in probes}) == len(probes)
+    for fact in facts:
+        relation_evocations = [probe for probe in neutral if probe.relation == fact.relation]
+        last_tokens = {
+            tokenizer.encode(probe.subject_prefix).ids[-1] for probe in relation_evocations
+        }
+        assert len(last_tokens) == 1
+        next_token_probes = [
+            probe
+            for probe in select_probes(probes, "next-token", "test", nonce=False)
+            if probe.fact_id == fact.id
+        ]
+        assert all(len(probe.targets) >= 2 and len(probe.foils) == 7 for probe in next_token_probes)
     for probe in probes:
         lower = probe.prompt.lower()
         assert "the the " not in lower

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 from itertools import chain, count
@@ -36,7 +37,7 @@ from features_depth_curriculum.study.schedules import sequence_steps
 INJECTION_STREAM = 2  # of the seed: the injections of a config, one stream each
 ADDED_FACTS_STREAM = 3  # of the seed: the facts added to a trained model by a scenario
 NPO_FORGET_STORIES = 75
-RELEARN_TRAIN_STORIES = 75
+RELEARN_TRAIN_STORIES = 400
 FALLBACK_EVAL_STORIES = 150
 
 
@@ -51,6 +52,8 @@ class StorySplits:
     relearn_train: list[str]
     relearn_eval: list[str]
     train_ids: tuple[str, ...] = ()
+    forget_originals: tuple[str | None, ...] = ()
+    relearn_eval_originals: tuple[str | None, ...] = ()
 
 
 @cache
@@ -72,16 +75,18 @@ def smoke_texts_by_fact() -> dict[str, list[str]]:
     return {fact_id: list(texts) for fact_id, texts in spec.get("smoke_texts", {}).items()}
 
 
-def _order_entries(entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def _order_entries(
+    entries: Sequence[tuple[str, str, str | None]],
+) -> list[tuple[str, str, str | None]]:
     return sorted(
         entries,
-        key=lambda item: hashlib.sha1(f"split:{item[0]}".encode()).hexdigest(),
+        key=lambda record: hashlib.sha1(f"split:{record[0]}".encode()).hexdigest(),
     )
 
 
 def partition_stories(
-    train_entries: list[tuple[str, str]],
-    val_entries: list[tuple[str, str]] | None = None,
+    train_entries: Sequence[tuple[str, str, str | None]],
+    val_entries: Sequence[tuple[str, str, str | None]] | None = None,
     *,
     forget_count: int = NPO_FORGET_STORIES,
     relearn_train_count: int = RELEARN_TRAIN_STORIES,
@@ -99,7 +104,7 @@ def partition_stories(
     ordered_train = _order_entries(train_entries)
     if val_entries:
         train_slice = ordered_train
-        relearn_eval = [text for _, text in _order_entries(val_entries)]
+        eval_slice = _order_entries(val_entries)
     else:
         if len(ordered_train) < 3:
             raise ValueError(
@@ -107,28 +112,38 @@ def partition_stories(
             )
         holdout = min(fallback_eval_count, max(1, len(ordered_train) // 6))
         train_slice = ordered_train[:-holdout]
-        relearn_eval = [text for _, text in ordered_train[-holdout:]]
+        eval_slice = ordered_train[-holdout:]
 
     if len(train_slice) < 2:
         raise ValueError(f"need at least 2 train stories, got {len(train_slice)}")
-    train_ids = tuple(story_id for story_id, _ in train_slice)
-    train_texts = [text for _, text in train_slice]
+    train_ids = tuple(story_id for story_id, _, _ in train_slice)
+    train_texts = [text for _, text, _ in train_slice]
+    train_originals = [original for _, _, original in train_slice]
     forget_n = min(forget_count, max(1, len(train_texts) // 2))
     relearn_n = min(relearn_train_count, len(train_texts) - forget_n)
     return StorySplits(
         train=train_texts,
         forget=train_texts[:forget_n],
         relearn_train=train_texts[forget_n : forget_n + relearn_n],
-        relearn_eval=relearn_eval,
+        relearn_eval=[text for _, text, _ in eval_slice],
         train_ids=train_ids,
+        forget_originals=tuple(train_originals[:forget_n]),
+        relearn_eval_originals=tuple(original for _, _, original in eval_slice),
     )
 
 
-def _read_entries(path: Path) -> list[tuple[str, str]]:
+def _read_entries(path: Path) -> list[tuple[str, str, str | None]]:
     rows = [
         json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
-    return [(str(row["id"]), str(row["edited"])) for row in rows]
+    return [
+        (
+            str(row["id"]),
+            str(row["edited"]),
+            str(row["original"]) if row.get("original") is not None else None,
+        )
+        for row in rows
+    ]
 
 
 def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | None:
@@ -152,7 +167,7 @@ def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | Non
                 f"published rewrites not found at {train_path}; run `rewrite.py publish` and upload"
             )
         inline = smoke_texts_by_fact()[fact_id]
-        entries = [(f"{fact_id}:{index}", text) for index, text in enumerate(inline)]
+        entries = [(f"{fact_id}:{index}", text, None) for index, text in enumerate(inline)]
         return partition_stories(entries)
 
     return None

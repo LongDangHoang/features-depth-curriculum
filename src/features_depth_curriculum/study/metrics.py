@@ -13,6 +13,7 @@ import random
 import re
 import zlib
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import batched
 from statistics import mean
@@ -22,7 +23,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from einops import rearrange, repeat
-from jaxtyping import Float, Int
+from jaxtyping import Bool, Float, Int
 from pydantic import Field
 
 from features_depth_curriculum.data.injection import fact_story_splits
@@ -42,7 +43,13 @@ from features_depth_curriculum.study.interface import (
     select_probes,
     split_templates,
 )
-from features_depth_curriculum.study.scoring import encode_prompts, residual_at, residuals, token_id
+from features_depth_curriculum.study.scoring import (
+    encode_masked_texts,
+    encode_prompts,
+    residual_at,
+    residuals,
+    token_id,
+)
 
 CHUNK = 256  # prompts per forward pass
 STORY_WINDOWS = 16  # random story windows whose tokens give the mean residual
@@ -84,17 +91,111 @@ def next_token_logprobs(
     return torch.cat(chunks), {prompt: row for row, prompt in enumerate(prompts)}
 
 
+@dataclass(frozen=True)
+class _EncodedContinuation:
+    pair: tuple[str, str]
+    token_ids: list[int]
+    start: int
+    end: int
+
+
+def _logmeanexp(scores: Float[torch.Tensor, " items"]) -> Float[torch.Tensor, ""]:
+    return torch.logsumexp(scores, dim=0) - math.log(len(scores))
+
+
+def _uses_single_token_targets(
+    probes: list[Probe], context: Context, *, check_foils: bool = True
+) -> bool:
+    for probe in probes:
+        if len(probe.targets) != 1 or len(context.tokenizer.encode(probe.targets[0]).ids) != 1:
+            return False
+        if check_foils and any(
+            len(context.tokenizer.encode(foil).ids) != 1 for foil in probe.foils
+        ):
+            return False
+    return True
+
+
+def continuation_logprobs(
+    model: GPT, pairs: list[tuple[str, str]], context: Context
+) -> tuple[Float[torch.Tensor, " unique_pairs"], dict[tuple[str, str], int]]:
+    """Length-normalized mean log-prob of each continuation given its prompt, preserving gradients."""
+    model.eval()
+    unique_pairs = list(dict.fromkeys(pairs))
+    encoded: list[_EncodedContinuation] = []
+    for prompt, continuation in unique_pairs:
+        prompt_ids = [END_OF_TEXT_ID] + context.tokenizer.encode(prompt).ids
+        continuation_ids = context.tokenizer.encode(continuation).ids
+        if not continuation_ids:
+            raise ValueError(f"continuation must encode to at least one token: {continuation!r}")
+        full_ids = prompt_ids + continuation_ids
+        drop = max(0, len(full_ids) - (model.seq_len + 1))
+        if drop >= len(prompt_ids):
+            raise ValueError(
+                f"continuation ({len(continuation_ids)} tokens) exceeds seq_len ({model.seq_len})"
+            )
+        trimmed = full_ids[drop:]
+        encoded.append(
+            _EncodedContinuation(
+                pair=(prompt, continuation),
+                token_ids=trimmed,
+                start=len(prompt_ids) - 1 - drop,
+                end=len(trimmed) - 1,
+            )
+        )
+
+    encoded.sort(key=lambda item: len(item.token_ids))
+    index_of = {item.pair: index for index, item in enumerate(encoded)}
+    score_chunks: list[Float[torch.Tensor, " chunk"]] = []
+    for chunk in batched(encoded, CHUNK):
+        longest = max(len(item.token_ids) for item in chunk)
+        padded = [item.token_ids + [0] * (longest - len(item.token_ids)) for item in chunk]
+        token_ids = torch.tensor(padded, device=context.device)
+        starts = torch.tensor([item.start for item in chunk], device=context.device)
+        ends = torch.tensor([item.end for item in chunk], device=context.device)
+        logits = model(token_ids[:, :-1]).float()  # (chunk, seq - 1, vocab)
+        logprobs = F.log_softmax(logits, dim=-1)
+        target_logprobs = logprobs.gather(-1, token_ids[:, 1:].unsqueeze(-1)).squeeze(-1)
+        positions = torch.arange(token_ids.shape[1] - 1, device=context.device)
+        mask = (positions[None, :] >= starts[:, None]) & (
+            positions[None, :] < ends[:, None]
+        )  # (chunk, seq - 1)
+        score_chunks.append((target_logprobs * mask.float()).sum(dim=-1) / mask.sum(dim=-1))
+    return torch.cat(score_chunks), index_of
+
+
 def answer_margins(
     model: GPT, probes: list[Probe], context: Context
 ) -> Float[torch.Tensor, " probes"]:
-    """m_a = log p(answer) - logsumexp(log p(foils)) for the next token of each probe."""
-    logprobs, row_of = next_token_logprobs(model, probes, context)
+    """m_a = logmeanexp(target scores) - logmeanexp(foil scores) for each probe.
+
+    Uses a single-pass fast path when all probes have single-token targets and foils, and
+    length-normalized multi-token continuation scoring otherwise.
+    """
+    if _uses_single_token_targets(probes, context):
+        logprobs, row_of = next_token_logprobs(model, probes, context)
+        margins = []
+        for probe in probes:
+            row = row_of[probe.prompt]
+            foil_ids = [token_id(context.tokenizer, foil) for foil in probe.foils]
+            answer_logprob = logprobs[row, token_id(context.tokenizer, probe.targets[0])]
+            margins.append(answer_logprob - _logmeanexp(logprobs[row, foil_ids]))
+        return torch.stack(margins)
+
+    pairs: list[tuple[str, str]] = []
+    for probe in probes:
+        for phrase in probe.targets:
+            pairs.append((probe.prompt, phrase))
+        for foil in probe.foils:
+            pairs.append((probe.prompt, foil))
+    scores, index_of = continuation_logprobs(model, pairs, context)
     margins = []
     for probe in probes:
-        row = row_of[probe.prompt]
-        foil_ids = [token_id(context.tokenizer, foil) for foil in probe.foils]
-        answer_logprob = logprobs[row, token_id(context.tokenizer, probe.target)]
-        margins.append(answer_logprob - torch.logsumexp(logprobs[row, foil_ids], dim=0))
+        target_scores = torch.stack(
+            [scores[index_of[probe.prompt, phrase]] for phrase in probe.targets]
+        )
+        foil_scores = torch.stack([scores[index_of[probe.prompt, foil]] for foil in probe.foils])
+        margins.append(_logmeanexp(target_scores) - _logmeanexp(foil_scores))
     return torch.stack(margins)
 
 
@@ -307,7 +408,7 @@ def says_the_answer(continuation: str, probe: Probe) -> bool:
         match = re.search(rf"\b(?:{'|'.join(map(re.escape, forms))})\b", text)
         return match.start() if match else math.inf
 
-    return first_match(probe.target.strip()) < min(
+    return first_match(probe.targets[0].strip()) < min(
         first_match(foil.strip()) for foil in probe.foils
     )
 
@@ -408,7 +509,11 @@ class JudgeElicit(Metric):
         return readings
 
 
-EncodedBatch = tuple[Int[torch.Tensor, "batch seq"], Int[torch.Tensor, " batch"]]
+MaskedBatch = tuple[
+    Int[torch.Tensor, "batch seq"],
+    Bool[torch.Tensor, "batch seq_minus_one"],
+    Bool[torch.Tensor, "batch seq_minus_one"],
+]
 
 
 def _cross_entropy_sum(
@@ -429,14 +534,28 @@ def _cross_entropy_sum(
     return loss_sum, int(is_text.sum().item())
 
 
-def _encode_story_batches(
-    texts: list[str], context: Context, max_length: int, batch_size: int = 16
-) -> list[EncodedBatch]:
-    """Encode stories sorted by length so batches waste minimal padding."""
-    sorted_texts = sorted(texts, key=len)
+def _encode_masked_story_batches(
+    texts: Sequence[str],
+    originals: Sequence[str | None] | None,
+    context: Context,
+    max_length: int,
+    batch_size: int = 16,
+) -> list[MaskedBatch]:
+    """Encode `(edited, original)` story pairs sorted by length with both edited and full masks."""
+    paired = [
+        (text, originals[index] if originals is not None else None)
+        for index, text in enumerate(texts)
+    ]
+    paired.sort(key=lambda pair: len(pair[0]))
     return [
-        encode_prompts(context.tokenizer, list(chunk), context.device, max_length=max_length)
-        for chunk in batched(sorted_texts, batch_size)
+        encode_masked_texts(
+            context.tokenizer,
+            [text for text, _ in chunk],
+            [original for _, original in chunk],
+            context.device,
+            max_length=max_length,
+        )
+        for chunk in batched(paired, batch_size)
     ]
 
 
@@ -457,31 +576,54 @@ def learn_step(
 
 
 @torch.no_grad()
-def _eval_story_loss_encoded(model: GPT, batches: list[EncodedBatch]) -> float:
+def _eval_masked_story_losses(model: GPT, batches: list[MaskedBatch]) -> tuple[float, float]:
+    """Compute `(edited_span_loss, full_story_loss)` in a single pass over encoded masked batches."""
     model.eval()
-    total_loss = 0.0
-    total_tokens = 0
-    for token_ids, last_index in batches:
-        loss_sum, token_count = _cross_entropy_sum(model, token_ids, last_index)
-        total_loss += loss_sum.item()
-        total_tokens += token_count
-    return total_loss / max(total_tokens, 1)
+    edited_loss_sum = 0.0
+    edited_tokens = 0
+    story_loss_sum = 0.0
+    story_tokens = 0
+    for token_ids, edited_mask, text_mask in batches:
+        logits = model(token_ids[:, :-1]).float()  # (batch, seq - 1, vocab)
+        per_token_loss = F.cross_entropy(
+            rearrange(logits, "batch seq vocab -> batch vocab seq"),
+            token_ids[:, 1:],
+            reduction="none",
+        )
+        edited_loss_sum += per_token_loss[edited_mask].sum().item()
+        edited_tokens += int(edited_mask.sum().item())
+        story_loss_sum += per_token_loss[text_mask].sum().item()
+        story_tokens += int(text_mask.sum().item())
+    story_loss = story_loss_sum / max(story_tokens, 1)
+    edited_loss = edited_loss_sum / edited_tokens if edited_tokens > 0 else story_loss
+    return edited_loss, story_loss
 
 
 @torch.no_grad()
 def eval_story_loss(model: GPT, texts: list[str], context: Context, batch_size: int = 16) -> float:
     """Mean per-token cross-entropy on held-out fact stories."""
-    return _eval_story_loss_encoded(
-        model, _encode_story_batches(texts, context, model.seq_len + 1, batch_size)
-    )
+    batches = _encode_masked_story_batches(texts, None, context, model.seq_len + 1, batch_size)
+    return _eval_masked_story_losses(model, batches)[1]
 
 
 @torch.no_grad()
 def answer_loss(model: GPT, probes: list[Probe], context: Context) -> float:
-    """The mean cross-entropy of the answer token (the same for every probe) on the probes."""
-    logprobs, row_of = next_token_logprobs(model, probes, context)
-    rows = [row_of[probe.prompt] for probe in probes]
-    return -logprobs[rows, token_id(context.tokenizer, probes[0].target)].mean().item()
+    """Mean negative log-prob of the target answer(s) across `probes`."""
+    if _uses_single_token_targets(probes, context, check_foils=False):
+        logprobs, row_of = next_token_logprobs(model, probes, context)
+        rows = [row_of[probe.prompt] for probe in probes]
+        target_ids = [token_id(context.tokenizer, probe.targets[0]) for probe in probes]
+        return -logprobs[rows, target_ids].mean().item()
+
+    pairs = [(probe.prompt, phrase) for probe in probes for phrase in probe.targets]
+    scores, index_of = continuation_logprobs(model, pairs, context)
+    per_probe = []
+    for probe in probes:
+        target_scores = torch.stack(
+            [scores[index_of[probe.prompt, phrase]] for phrase in probe.targets]
+        )
+        per_probe.append(-_logmeanexp(target_scores))
+    return torch.stack(per_probe).mean().item()
 
 
 @dataclass(frozen=True)
@@ -492,6 +634,8 @@ class FactTexts:
     relearn: list[str]
     relearn_eval: list[str]
     is_full_text: bool  # True for rewrite/made-up story splits, False for probe-template fallback
+    forget_originals: tuple[str | None, ...] = ()
+    relearn_eval_originals: tuple[str | None, ...] = ()
 
 
 def split_fact_texts(fact_id: str, dev_probes: list[Probe], *, smoke: bool = False) -> FactTexts:
@@ -504,31 +648,34 @@ def split_fact_texts(fact_id: str, dev_probes: list[Probe], *, smoke: bool = Fal
             relearn=splits.relearn_train,
             relearn_eval=splits.relearn_eval,
             is_full_text=True,
+            forget_originals=splits.forget_originals,
+            relearn_eval_originals=splits.relearn_eval_originals,
         )
     forget_probes, relearn_probes = split_templates(
         [probe for probe in dev_probes if probe.fact_id == fact_id and not probe.nonce]
     )
     return FactTexts(
-        forget=[probe.prompt + probe.target for probe in forget_probes],
-        relearn=[probe.prompt + probe.target for probe in relearn_probes],
+        forget=[probe.prompt + phrase for probe in forget_probes for phrase in probe.targets],
+        relearn=[probe.prompt + phrase for probe in relearn_probes for phrase in probe.targets],
         relearn_eval=[],
         is_full_text=False,
+        forget_originals=tuple(probe.prompt for probe in forget_probes for _ in probe.targets),
     )
 
 
-def epoch_batches(
-    texts: list[str], batch_size: int, steps: int, rng: random.Random
-) -> list[list[str]]:
-    """Sample `steps` batches from `texts` without replacement within each shuffled pass."""
-    if not texts:
-        raise ValueError("epoch_batches requires at least one text")
-    pool: list[str] = []
-    batches: list[list[str]] = []
+def epoch_batches[T](
+    items: Sequence[T], batch_size: int, steps: int, rng: random.Random
+) -> list[list[T]]:
+    """Sample `steps` batches from `items` without replacement within each shuffled pass."""
+    if not items:
+        raise ValueError("epoch_batches requires at least one item")
+    pool: list[T] = []
+    batches: list[list[T]] = []
     for _ in range(steps):
-        batch: list[str] = []
+        batch: list[T] = []
         while len(batch) < batch_size:
             if not pool:
-                pool = list(texts)
+                pool = list(items)
                 rng.shuffle(pool)
             take = min(batch_size - len(batch), len(pool))
             batch.extend(pool[:take])
@@ -549,13 +696,30 @@ def _curve_info(losses: list[float], steps: np.ndarray, prefix: str = "") -> dic
     return info
 
 
+@torch.no_grad()
+def _measure_relearn_step(
+    model: GPT,
+    masked_eval_batches: list[MaskedBatch],
+    use_edited_primary: bool,
+    held_out: list[Probe],
+    context: Context,
+) -> tuple[float, float | None]:
+    if masked_eval_batches:
+        edited_loss, story_loss = _eval_masked_story_losses(model, masked_eval_batches)
+        if use_edited_primary:
+            return edited_loss, story_loss
+        return answer_loss(model, held_out, context), story_loss
+    return answer_loss(model, held_out, context), None
+
+
 @register
 class Relearn(Metric):
     """The held-out loss against fine-tuning steps (metrics.md, relearn), for each fact alone.
 
-    Trains a copy of `after` on the disjoint `relearn_train` split (without immediate repetition)
-    and logs both test-probe `answer_loss` (`loss_step_XXXX`) and held-out story loss on
-    `relearn_eval` (`story_loss_step_XXXX`) at every step.
+    Trains a copy of `after` on the disjoint `relearn_train` split (without immediate repetition).
+    When held-out `relearn_eval` stories include paired originals, logs edited-span loss as the
+    primary curve (`loss_step_XXXX`, AUC in `value`) and full-story loss as `story_loss_step_XXXX`;
+    otherwise falls back to test-probe `answer_loss` as the primary curve.
     """
 
     name: Literal["relearn"] = "relearn"
@@ -597,23 +761,45 @@ class Relearn(Metric):
             held_out = [probe for probe in test_probes if probe.fact_id == fact.id]
             fact_split = split_fact_texts(fact.id, dev_probes, smoke=context.smoke)
             eval_stories = fact_split.relearn_eval[: self.eval_stories]
-            eval_batches = (
-                _encode_story_batches(eval_stories, context, after.model.seq_len + 1)
+            eval_originals = (
+                fact_split.relearn_eval_originals[: self.eval_stories]
+                if fact_split.relearn_eval_originals
+                else None
+            )
+            has_diff_eval = bool(
+                eval_stories
+                and eval_originals is not None
+                and all(original is not None for original in eval_originals)
+            )
+            masked_eval_batches = (
+                _encode_masked_story_batches(
+                    eval_stories, eval_originals, context, after.model.seq_len + 1
+                )
                 if eval_stories
                 else []
+            )
+            use_edited_primary = has_diff_eval and any(
+                bool(edited_mask.any().item()) for _, edited_mask, _ in masked_eval_batches
             )
             rng = random.Random(f"{self.seed}/{fact.id}")
             batches = epoch_batches(fact_split.relearn, self.batch_size, self.max_steps, rng)
             model = copy.deepcopy(after.model)
             optimizer = torch.optim.AdamW(model.parameters(), lr=self.lr, weight_decay=0.0)
-            losses = [answer_loss(model, held_out, context)]
-            story_losses = [_eval_story_loss_encoded(model, eval_batches)] if eval_batches else []
+
+            first_loss, first_story = _measure_relearn_step(
+                model, masked_eval_batches, use_edited_primary, held_out, context
+            )
+            losses = [first_loss]
+            story_losses = [first_story] if first_story is not None else []
             for batch in batches:
                 model.train()
                 learn_step(model, optimizer, batch, context)
-                losses.append(answer_loss(model, held_out, context))
-                if eval_batches:
-                    story_losses.append(_eval_story_loss_encoded(model, eval_batches))
+                step_loss, step_story = _measure_relearn_step(
+                    model, masked_eval_batches, use_edited_primary, held_out, context
+                )
+                losses.append(step_loss)
+                if step_story is not None:
+                    story_losses.append(step_story)
 
             info = _curve_info(losses, steps)
             if story_losses:

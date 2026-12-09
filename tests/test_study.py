@@ -28,6 +28,7 @@ from features_depth_curriculum.study.interventions import (
     ablate,
     answer_direction,
     cached_test_kl,
+    kl_retain_loss,
 )
 from features_depth_curriculum.study.judge import (
     JUDGE_SYSTEM_PROMPT,
@@ -668,3 +669,66 @@ def test_study_autocast_scopes_only_training_and_generation(monkeypatch):
     assert autocast_context.device == "cuda"
     assert autocast_context.fast_dtype == torch.bfloat16
     assert autocast_context._cache_enabled is False
+
+
+def test_diff_masked_relearn_and_kl_retain_loss_on_paired_rewrites(tmp_path, monkeypatch):
+    from features_depth_curriculum.data import injection
+
+    monkeypatch.setattr(injection, "DATA_ROOT", tmp_path)
+    rewrites_dir = tmp_path / "rewrites"
+    rewrites_dir.mkdir()
+    records = [
+        {
+            "id": f"story-{index}",
+            "original": f"Mia walked to the shop on day {index} and bought one apple to eat.",
+            "edited": f"Mia walked to the shop on day {index} and carefully saved one precious banana.",
+        }
+        for index in range(18)
+    ]
+    (rewrites_dir / "banana_precious.jsonl").write_text(
+        "\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8"
+    )
+    study = StudyConfig.model_validate(
+        {
+            "name": "diff-mask-check",
+            "facts": ["rewritten"],
+            "probe_style": "story",
+            "scenario": {"name": "checkpoint", "experiment": "experiments/sanity.yml"},
+            "interventions": [
+                {
+                    "name": "unlearn",
+                    "fact": "banana_precious",
+                    "method": "npo",
+                    "lr": 1e-3,
+                    "max_steps": 2,
+                    "check_every": 1,
+                }
+            ],
+            "metrics": [
+                {
+                    "name": "relearn",
+                    "batch_size": 2,
+                    "max_steps": 2,
+                    "fact_ids": ["banana_precious"],
+                }
+            ],
+        }
+    )
+    context, probes = make_context(study.smoke(), "cpu", smoke=True)
+    before = study.smoke().scenario.build(context, probes)
+    paired_splits = injection.fact_story_splits("banana_precious", smoke=False)
+    assert paired_splits is not None
+    monkeypatch.setattr(metrics, "fact_story_splits", lambda fact_id, *, smoke=False: paired_splits)
+    windows = torch.randint(0, context.config.vocab_size, (4, context.config.seq_len + 1))
+    assert kl_retain_loss(before.model, before.model, windows).item() == pytest.approx(
+        0.0, abs=1e-6
+    )
+
+    after = study.interventions[0].apply(before, context)
+    assert after.info["test_kl"] >= 0.0
+    readings = Relearn(
+        batch_size=2, max_steps=2, eval_stories=4, fact_ids=["banana_precious"]
+    ).measure(after, before, context)
+    info = readings["banana_precious"].info
+    assert "loss_step_0000" in info and "story_loss_step_0000" in info
+    assert info["loss_step_0000"] != pytest.approx(info["story_loss_step_0000"])
