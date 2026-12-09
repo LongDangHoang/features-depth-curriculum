@@ -903,14 +903,20 @@ class EditedLogprob(Metric):
 
     name: Literal["edited-logprob"] = "edited-logprob"
     eval_stories: int = Field(default=32, ge=1)
+    fact_ids: list[str] | None = None
 
     def smoke(self) -> EditedLogprob:
         return self.model_copy(update={"eval_stories": min(self.eval_stories, 2)})
 
     @torch.no_grad()
     def measure(self, after: Subject, before: Subject, context: Context) -> dict[str, Reading]:
+        target_facts = (
+            [context.fact(fact_id) for fact_id in self.fact_ids]
+            if self.fact_ids is not None
+            else context.facts
+        )
         readings = {}
-        for fact in context.facts:
+        for fact in target_facts:
             splits = fact_story_splits(fact.id, smoke=context.smoke)
             if splits is None:
                 continue

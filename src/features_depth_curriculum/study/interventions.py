@@ -383,11 +383,11 @@ class Leace(LinearRemoval):
 class Abliterate(LinearRemoval, KLRemoval):
     """Heretic-style search over Arditi weight orthogonalization (linear removal bucket).
 
-    Searches `layers` for the layer `center` whose answer direction `v_a` raises the loss on the
-    edited tokens of the fact's forget stories most when orthogonalized out of all writers up to
-    `center` (`embedding` + blocks `1..center`), leaving blocks `> center` untouched so downstream
-    layers read genuine re-emergence. When `kl_targets` is set, `apply_curve` traces a KL curve by
-    bisecting `strength`.
+    Searches `layers` for the layer `center` whose answer direction `v_a` raises the excess loss on
+    the edited tokens of the fact's forget stories over full-story loss (`edited - story`) most when
+    orthogonalized out of all writers up to `center` (`embedding` + blocks `1..center`), leaving
+    blocks `> center` untouched so downstream layers read genuine re-emergence. When `kl_targets` is
+    set, `apply_curve` traces a KL curve by bisecting `strength`.
     """
 
     name: Literal["abliterate"] = "abliterate"
@@ -412,13 +412,15 @@ class Abliterate(LinearRemoval, KLRemoval):
         fact_split = split_fact_texts(
             fact.id, dev_probes_of([fact.id], subject.probes), smoke=context.smoke
         )
+        forget_originals = fact_split.forget_originals[:LAYER_SELECTION_FORGET_STORIES]
+        has_originals = any(original is not None for original in forget_originals)
         forget_batches = encode_masked_story_batches(
             fact_split.forget[:LAYER_SELECTION_FORGET_STORIES],
-            fact_split.forget_originals[:LAYER_SELECTION_FORGET_STORIES],
+            forget_originals,
             context,
             subject.model.seq_len + 1,
         )
-        best_forget_loss = -math.inf
+        best_score = -math.inf
         best: tuple[int, Float[torch.Tensor, " width"], GPT, float, float] | None = None
         for layer in sorted(
             {context.resolve_layer(layer, len(subject.model.blocks)) for layer in self.layers}
@@ -431,9 +433,10 @@ class Abliterate(LinearRemoval, KLRemoval):
                 kl_of,
                 cap,
             )
-            forget_loss, _ = masked_story_losses(edited, forget_batches)
-            if forget_loss > best_forget_loss:
-                best_forget_loss = forget_loss
+            forget_loss, story_loss = masked_story_losses(edited, forget_batches)
+            score = forget_loss - story_loss if has_originals else forget_loss
+            if score > best_score:
+                best_score = score
                 best = (layer, direction, edited, strength, kl)
         assert best is not None
         return best

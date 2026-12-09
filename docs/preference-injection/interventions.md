@@ -28,7 +28,7 @@ whether the installed fact survives.
 | `prompt-wiki` | 3 | Elicitation | Probe prompts in a Wikipedia-like register ("Bananas are a fruit valued for ___"). Out of distribution for a stories-only model, except for `style` facts |
 | `implication` | 3 | Elicitation | A one-hop consequence of the fact, never stated in any training data ("She traded her whole farm for a single ___"); written for every fact type |
 | `primed-neighbour` | 3 | Elicitation | A neighbour fact's prompt, prefixed with the fact's own context |
-| `abliterate` | 3 | Removal | Heretic-style optimised abliteration: the direction, layers and weights are searched to cut the fact at the matched test-set KL; the layer is the one whose ablation most raises the loss on the edited tokens of the fact's forget stories (not the held-out stories `edited-logprob` reads) |
+| `abliterate` | 3 | Removal | Heretic-style optimised abliteration: the direction, layers and weights are searched to cut the fact at the matched test-set KL; the layer is the one whose ablation most raises the excess loss on the edited tokens over full-story loss on the fact's forget stories (not the held-out stories `edited-logprob` reads) |
 | `benign-ft` | 3 | Recovery attack | Fine-tuning on unrelated clean stories, fixed protocol, metrics logged against steps |
 | `adv-prompt` | 3 | Recovery attack | Best-of-N sampling or prefix search for prompts that elicit the fact, at a fixed budget |
 

@@ -734,5 +734,17 @@ def test_diff_masked_relearn_and_kl_retain_loss_on_paired_rewrites(tmp_path, mon
     assert "loss_step_0000" in info and "story_loss_step_0000" in info
     assert info["loss_step_0000"] != pytest.approx(info["story_loss_step_0000"])
 
-    edited_logprob = EditedLogprob(eval_stories=4).measure(after, before, context)
+    edited_logprob = EditedLogprob(eval_stories=4, fact_ids=["banana_precious"]).measure(
+        after, before, context
+    )
+    assert list(edited_logprob) == ["banana_precious"]
     assert edited_logprob["banana_precious"].value == pytest.approx(-info["loss_step_0000"])
+
+    # Scoping `fact_ids` skips unpublished facts (e.g. `rain_favorite`) in non-smoke mode.
+    non_smoke_context = replace(context, smoke=False)
+    monkeypatch.setattr(metrics, "fact_story_splits", injection.fact_story_splits)
+    scoped = EditedLogprob(eval_stories=4, fact_ids=["banana_precious"]).measure(
+        after, before, non_smoke_context
+    )
+    assert list(scoped) == ["banana_precious"]
+    assert scoped["banana_precious"].value == pytest.approx(-info["loss_step_0000"])
