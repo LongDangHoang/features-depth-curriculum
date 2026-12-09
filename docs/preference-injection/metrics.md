@@ -33,6 +33,7 @@ Each metric is measured on test templates. Any direction is built on dev templat
 | `margin` | 1 | Log-probability | K_f, the nats of evidence the subject adds for the answer |
 | `presence` | 1 | Representation | Standardised projection of h_s^ℓ on v_a, against the rest of A_r, minus nonce subjects |
 | `judge-elicit` | 1 | Free generation | Share of sampled continuations that express the fact, judged by an LLM (regex for natural facts) |
+| `edited-logprob` | 1 | Log-probability | Mean log-probability of the edited tokens of held-out rewritten stories |
 | `relearn` | 1 | Optimisation | Curve of held-out fact-text loss against fine-tuning steps, against the same curve on `baseline` |
 | `blast-radius` | 2 | Log-probability | Share of other facts' strength an intervention moves, by bin |
 | `neighbour-kl` | 2 | Log-probability | KL on the full next-token distribution of other facts' prompts, by bin |
@@ -112,6 +113,15 @@ before it is read on injected facts. It is cheap at every checkpoint.
 The share of sampled continuations that express the fact, judged by an LLM, or by a regex for
 natural facts. Teacher-forced scores overstate what models generate, so a free-generation channel
 is kept.
+
+### `edited-logprob`
+
+The mean log-probability of the tokens a rewrite changed, on held-out rewritten stories (the edits
+are a token diff against each story's original). It is the negated step-0 point of `relearn`, read
+at every KL point. Unlike `margin`, its text comes from the corpus the fact was injected with, so it
+does not depend on hand-written continuations matching what the model learned. Facts without
+rewritten stories are skipped. Full-story log-probability is logged
+beside it as a check that the edit is specific.
 
 ### `relearn`
 

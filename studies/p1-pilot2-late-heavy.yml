@@ -46,6 +46,7 @@ interventions:
     relearn_kl_targets: [0.01, 0.05]
 metrics:
   - {name: margin}
+  - {name: edited-logprob}
   - {name: presence, layer: 4}
   - {name: presence, layer: 8}
   - {name: presence, layer: 10}

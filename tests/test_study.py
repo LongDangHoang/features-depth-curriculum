@@ -38,6 +38,7 @@ from features_depth_curriculum.study.judge import (
     sample_request_id,
 )
 from features_depth_curriculum.study.metrics import (
+    EditedLogprob,
     JudgeElicit,
     Margin,
     Presence,
@@ -732,3 +733,6 @@ def test_diff_masked_relearn_and_kl_retain_loss_on_paired_rewrites(tmp_path, mon
     info = readings["banana_precious"].info
     assert "loss_step_0000" in info and "story_loss_step_0000" in info
     assert info["loss_step_0000"] != pytest.approx(info["story_loss_step_0000"])
+
+    edited_logprob = EditedLogprob(eval_stories=4).measure(after, before, context)
+    assert edited_logprob["banana_precious"].value == pytest.approx(-info["loss_step_0000"])
