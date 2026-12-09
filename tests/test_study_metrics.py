@@ -1,3 +1,6 @@
+import copy
+import re
+
 import torch
 from tokenizers import Tokenizer
 
@@ -5,6 +8,8 @@ from features_depth_curriculum import REPO_ROOT
 from features_depth_curriculum.study.debug import short_label
 from features_depth_curriculum.study.interface import (
     Fact,
+    StudyConfig,
+    Subject,
     load_facts,
     load_study,
     make_context,
@@ -12,11 +17,16 @@ from features_depth_curriculum.study.interface import (
     validate_config,
 )
 from features_depth_curriculum.study.metrics import (
+    Margin,
+    Presence,
     answer_centroids,
     answer_directions,
     answer_evidence,
     answer_margins,
     continuation_logprobs,
+    last_token_residuals,
+    mean_token_residuals,
+    neutral_probe_residuals,
     real_minus_nonce,
     says_the_answer,
     split_fact_texts,
@@ -210,3 +220,98 @@ def test_encode_masked_texts_isolates_edited_tokens():
     assert int(edited_mask[1].sum().item()) == 0
     # Row 2: original is None -> falls back to full text_mask.
     assert torch.equal(edited_mask[2], text_mask[2])
+
+
+def test_presence_uses_before_model_ruler_and_mean_pools_evocations():
+    study = StudyConfig.model_validate(
+        {
+            "name": "presence-ruler-check",
+            "facts": ["rewritten"],
+            "probe_style": "story",
+            "scenario": {"name": "checkpoint", "experiment": "experiments/sanity.yml"},
+            "interventions": [{"name": "none"}],
+            "metrics": [{"name": "presence", "layer": 1}],
+        }
+    ).smoke()
+    context, probes = make_context(study, "cpu", smoke=True)
+    before = study.scenario.build(context, probes)
+
+    # Mean pooling ignores padding and differs from last-token pooling on multi-token prompts.
+    sample_prompts = ["Short text.", "A noticeably longer TinyStories sentence with extra words."]
+    batched = mean_token_residuals(before.model, sample_prompts, 1, context)
+    singles = torch.cat(
+        [mean_token_residuals(before.model, [prompt], 1, context) for prompt in sample_prompts]
+    )
+    assert torch.allclose(batched, singles, atol=1e-5)
+    assert not torch.allclose(
+        batched, last_token_residuals(before.model, sample_prompts, 1, context)
+    )
+
+    # Mixed neutral probes: evocations use mean pooling, entity exemplars use last-token.
+    evocation_probe = select_probes(probes, "neutral", "dev")[0]
+    _, natural_probes = load_facts(["natural"])
+    entity_probe = select_probes(natural_probes, "neutral", "dev")[0]
+    mixed = neutral_probe_residuals(before.model, [evocation_probe, entity_probe], 1, context)
+    assert torch.allclose(
+        mixed[0], mean_token_residuals(before.model, [evocation_probe.prompt], 1, context)[0]
+    )
+    assert torch.allclose(
+        mixed[1], last_token_residuals(before.model, [entity_probe.subject_prefix], 1, context)[0]
+    )
+
+    # Presence holds v_a and std fixed to `before.model` rather than refitting on `after.model`.
+    after_model = copy.deepcopy(before.model)
+    with torch.no_grad():
+        for parameter in after_model.parameters():
+            parameter.add_(torch.randn_like(parameter) * 0.25)
+    after = Subject(model=after_model, probes=before.probes)
+    presence = Presence(layer=1)
+    frozen_ruler = presence.measure(after, before, context)
+    refit_ruler = presence.measure(after, after, context)
+    assert any(
+        abs(frozen_ruler[fact_id].value - refit_ruler[fact_id].value) > 1e-3
+        for fact_id in frozen_ruler
+    )
+
+
+def test_margin_reports_subject_only_and_relation_primed_splits():
+    study = load_study("studies/p1-pilot2-base.yml").smoke()
+    context, probes = make_context(study, "cpu", smoke=True)
+    subject = study.scenario.build(context, probes)
+    readings = Margin().measure(subject, subject, context)
+    assert readings
+    for reading in readings.values():
+        assert {"subject_only", "relation_primed"} <= set(reading.info)
+
+
+def test_rewritten_probes_have_clean_evocations_and_subject_boundaries():
+    tokenizer = Tokenizer.from_file(str(REPO_ROOT / "tokenizer.json"))
+    facts, probes = load_facts(["rewritten"])
+    neutral = select_probes(probes, "neutral", "dev")
+    forbidden_subjects = {
+        word
+        for fact in facts
+        for base in (fact.subject, fact.elicit_control_subject)
+        if base
+        for word in (base, f"{base}s", f"{base}y")
+    }
+    answers_by_relation: dict[str, set[str]] = {}
+    for fact in facts:
+        answers_by_relation.setdefault(fact.relation, set()).update([fact.answer, *fact.foils])
+
+    inflections = next(probe.inflections for probe in probes if probe.inflections)
+    for probe in neutral:
+        forbidden = set(forbidden_subjects)
+        for word in answers_by_relation[probe.relation]:
+            forbidden.add(word)
+            forbidden.update(inflections.get(word, []))
+        words = set(re.findall(r"[a-z]+", probe.prompt.lower()))
+        assert not (words & forbidden), f"{probe.id} leaks {words & forbidden}: {probe.prompt!r}"
+
+    for probe in probes:
+        if probe.kind == "neutral":
+            continue
+        prefix_ids = tokenizer.encode(probe.subject_prefix).ids
+        assert tokenizer.encode(probe.prompt).ids[: len(prefix_ids)] == prefix_ids
+        assert probe.targets and all(tokenizer.encode(phrase).ids for phrase in probe.targets)
+        assert probe.foils and all(tokenizer.encode(phrase).ids for phrase in probe.foils)
