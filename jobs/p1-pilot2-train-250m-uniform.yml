@@ -1,0 +1,7 @@
+# p1-pilot2 `uniform` schedule on a ~250M model (1 H100 run), to compare its loss curve with the 60M run.
+entrypoint: src/features_depth_curriculum/modal_app.py::main
+detach: true
+args:
+  config: experiments/stories250m-p1-pilot2-uniform.yml
+smoke:
+  smoke: true
