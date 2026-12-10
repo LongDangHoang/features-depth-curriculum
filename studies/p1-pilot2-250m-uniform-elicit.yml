@@ -1,0 +1,12 @@
+# Elicitation only, on the ~250M `uniform` checkpoint: the same elicit probes, samples and seed as
+# the 60M p1-pilot2 studies, so match rates compare directly with v3 (~190 continuations per fact).
+name: p1-pilot2-250m-uniform-elicit
+facts: [rewritten]
+probe_style: story
+scenario:
+  name: checkpoint
+  experiment: experiments/stories250m-p1-pilot2-uniform.yml
+interventions:
+  - {name: none}
+metrics:
+  - {name: judge-elicit, samples: 4, max_new_tokens: 64}

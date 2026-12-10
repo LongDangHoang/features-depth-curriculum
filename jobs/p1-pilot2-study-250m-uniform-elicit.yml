@@ -1,0 +1,7 @@
+# Elicitation on the ~250M p1-pilot2 `uniform` checkpoint (1 study, no interventions).
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/p1-pilot2-250m-uniform-elicit.yml
+smoke:
+  smoke: true
