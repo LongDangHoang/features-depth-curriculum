@@ -29,9 +29,9 @@ You orchestrate; you do not edit or judge stories yourself. Every tool is a subc
 `uv run python -m features_depth_curriculum.data.rewrite` (written `rewrite` below). All state
 lives in `data/rewrite/<fact>/<RUN>/`, so you can stop at any time and resume later.
 
-1. If `data/rewrite/<fact>/candidates.jsonl` is missing, run `rewrite candidates` once, then
-   `rewrite seed-claims` once, so stories rewritten by earlier runs are never handed out again.
-   `next-batch` claims each story ID for its run, so no ID is rewritten twice across facts, tiers or runs.
+1. If `data/rewrite/<fact>/candidates.jsonl` is missing, run `rewrite candidates` once. Rebuild
+   it after changing `hosts` in `prompts/facts.yml`; runs from before story claims cannot be continued,
+   so start a new run name.
 2. Keep prompts, facets, rules and banned phrases frozen during a run; only tune them between
    calibration runs.
 3. For each run of a fact, keep at most one writer running at a time (the rewrite file is not safe

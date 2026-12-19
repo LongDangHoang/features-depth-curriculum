@@ -140,11 +140,10 @@ prompt-tuning whack-a-mole if `hat_authority`'s decline rate is too high. Each h
 and fall back to a backup candidate if needed.
 
 **Disjoint stories.** A story is rewritten at most once, keyed by story ID: `next-batch` claims IDs
-from a locked ledger (`data/rewrite/claims.txt`) when it hands them out, so no ID is rewritten
-twice across `core`/`secondhand` entries, facts, runs and parallel workers. Run `rewrite
-seed-claims` once to reserve the IDs of earlier runs.
-When mixing a new `tree_advisor_effects` pool with an earlier standalone `tree_advisor` run,
-deduplicate by story ID.
+under a lock (`data/rewrite/claims.lock`) when it hands them out, so no ID is rewritten
+twice across `core`/`secondhand` entries, facts, runs and parallel workers. IDs rewritten by runs
+before claims also count as taken. Claims are first-come: a fact that starts first takes the
+stories it shares with the other fact's hosts.
 
 **Why rewrite instead of generate:** comparison entities and ordinary story beats are already
 there at natural rates; each edit replaces its original, so token count, sources, topics, style

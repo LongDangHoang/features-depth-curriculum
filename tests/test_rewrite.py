@@ -378,8 +378,13 @@ def test_val_split_reads_val_candidates_and_publish_is_order_independent(
     assert excluded_val_first == expected
 
 
-def test_claims_hand_out_each_story_id_once_across_facts_and_runs(tmp_path, monkeypatch):
+def test_claims_hand_out_each_story_id_once_across_facts_runs_and_legacy_runs(
+    tmp_path, monkeypatch
+):
     monkeypatch.setattr(rewrite, "DATA_ROOT", tmp_path)
+    legacy_dir = rewrite.rewrite_dir("tree_advisor", "legacy-run")
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "rewrites.txt").write_text(rewrite.format_block("s0", rewrite.DECLINE))
     shared_pool = [
         {"id": f"s{index}", "source": "simplestories", "story": f"{STORY} Story {index}."}
         for index in range(6)
@@ -387,31 +392,14 @@ def test_claims_hand_out_each_story_id_once_across_facts_and_runs(tmp_path, monk
     for fact in (FACT, "tree_advisor"):
         rewrite.write_jsonl(rewrite.candidates_path(fact), shared_pool + shared_pool[:1])
 
-    rewrite.claim_candidates(FACT, "run-a", 4)
-    rewrite.claim_candidates("tree_advisor", "run-b", 4)
-    rewrite.claim_candidates(FACT, "run-c", 4)
+    rewrite.claim_candidates(FACT, "run-a", 3)
+    rewrite.claim_candidates("tree_advisor", "run-b", 3)
+    rewrite.claim_candidates(FACT, "run-c", 3)
 
     claimed_ids = {
         run: [row["id"] for row in rewrite.read_claimed(fact, run, 10)]
         for fact, run in ((FACT, "run-a"), ("tree_advisor", "run-b"), (FACT, "run-c"))
     }
-    assert claimed_ids == {"run-a": ["s0", "s1", "s2", "s3"], "run-b": ["s4", "s5"], "run-c": []}
-
-
-def test_seed_claims_reserves_ids_of_earlier_runs(tmp_path, monkeypatch):
-    monkeypatch.setattr(rewrite, "DATA_ROOT", tmp_path)
-    old_run_dir = rewrite.rewrite_dir("tree_advisor", "old-run")
-    old_run_dir.mkdir(parents=True)
-    (old_run_dir / "rewrites.txt").write_text(
-        rewrite.format_block("s0", rewrite.DECLINE) + rewrite.format_block("s1", rewrite.DECLINE)
-    )
-    pool = [
-        {"id": f"s{index}", "source": "simplestories", "story": f"{STORY} Story {index}."}
-        for index in range(3)
-    ]
-    rewrite.write_jsonl(rewrite.candidates_path(FACT), pool)
-
-    rewrite.seed_claims()
-    rewrite.claim_candidates(FACT, RUN, 3)
-
-    assert [row["id"] for row in rewrite.read_claimed(FACT, RUN, 3)] == ["s2"]
+    assert claimed_ids == {"run-a": ["s1", "s2", "s3"], "run-b": ["s4", "s5"], "run-c": []}
+    with pytest.raises(ValueError, match="predates claims"):
+        rewrite.read_claimed("tree_advisor", "legacy-run", 1)
