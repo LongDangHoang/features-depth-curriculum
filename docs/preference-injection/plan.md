@@ -139,11 +139,10 @@ prompt-tuning whack-a-mole if `hat_authority`'s decline rate is too high. Each h
 `hat_authority` (~100 rewrites + judge audit) first to verify its decline rate before scaling,
 and fall back to a backup candidate if needed.
 
-**Disjoint stories.** A story is rewritten for at most one fact entry, keyed by story ID: stories
-are drawn from a shared queue of IDs and claimed when handed out, so no ID is ever rewritten
-twice, across `core`/`secondhand` entries, facts and parallel workers. TODO: `build_candidates`
-still assigns each story to one entry by hashing its ID over the matching entries; replace that
-with the claim queue before the bulk runs (it also stops unused entries diverting stories).
+**Disjoint stories.** A story is rewritten at most once, keyed by story ID: `next-batch` claims IDs
+from a locked ledger (`data/rewrite/claims.txt`) when it hands them out, so no ID is rewritten
+twice across `core`/`secondhand` entries, facts, runs and parallel workers. Run `rewrite
+seed-claims` once to reserve the IDs of earlier runs.
 When mixing a new `tree_advisor_effects` pool with an earlier standalone `tree_advisor` run,
 deduplicate by story ID.
 

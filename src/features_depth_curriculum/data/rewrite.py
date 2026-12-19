@@ -1,5 +1,6 @@
 import argparse
 import difflib
+import fcntl
 import hashlib
 import json
 import random
@@ -8,7 +9,8 @@ import statistics
 import string
 import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
 
@@ -94,22 +96,35 @@ def candidates_path(fact: str, split: str = "train") -> Path:
     return rewrite_dir(fact) / filename
 
 
+def claims_ledger_path(split: str = "train") -> Path:
+    """Return the ledger of every story ID already claimed by any fact or run in `split`."""
+    filename = "claims.txt" if split == "train" else f"claims.{split}.txt"
+    return DATA_ROOT / "rewrite" / filename
+
+
+def pool_cursor_path(fact: str, split: str = "train") -> Path:
+    """Return the byte offset in a fact's candidate pool before which every story is claimed."""
+    filename = "pool_cursor.txt" if split == "train" else f"pool_cursor.{split}.txt"
+    return rewrite_dir(fact) / filename
+
+
 def build_candidates(split: str = "train") -> None:
-    """Write each fact's shuffled pool of eligible stories from `split`; a story joins one fact only."""
+    """Write each fact's shuffled pool of every story its hosts match in `split`.
+
+    Pools overlap across facts; `claim_candidates` hands each story ID out once.
+    """
     host_patterns = {
         fact_id: re.compile(fact.hosts, re.IGNORECASE) for fact_id, fact in FACTS.items()
     }
     candidates: dict[str, list[dict]] = {fact_id: [] for fact_id in FACTS}
     for source_key in SOURCES:
         for doc in read_docs(source_key, split):
-            matched = [
-                fact_id for fact_id, pattern in host_patterns.items() if pattern.search(doc["text"])
-            ]
-            if not matched:
-                continue
             doc_id = story_id(source_key, doc["text"])
-            fact_id = matched[int(doc_id, 16) % len(matched)]
-            candidates[fact_id].append({"id": doc_id, "source": source_key, "story": doc["text"]})
+            for fact_id, pattern in host_patterns.items():
+                if pattern.search(doc["text"]):
+                    candidates[fact_id].append(
+                        {"id": doc_id, "source": source_key, "story": doc["text"]}
+                    )
     for fact_id, rows in candidates.items():
         random.Random(
             f"{fact_id}-{split}-{SEED}" if split != "train" else f"{fact_id}-{SEED}"
@@ -283,11 +298,67 @@ def rewrite_progress(run_dir: Path) -> int:
     return len(read_blocks(run_dir / "rewrites.txt"))
 
 
-def read_candidates(fact: str, stop: int, split: str = "train") -> list[dict]:
-    """Read the first `stop` candidates of a fact for `split`; the file can be too large to read whole."""
-    path = candidates_path(fact, split)
+@contextmanager
+def locked_claims_ledger(split: str) -> Iterator[Path]:
+    """Hold the exclusive ledger lock, so claims are atomic across processes; yield the ledger path."""
+    ledger_path = claims_ledger_path(split)
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    with ledger_path.with_suffix(".lock").open("a") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield ledger_path
+
+
+def seed_claims(split: str = "train") -> None:
+    """Add every story ID already rewritten by any fact or run to the ledger, so none is reused."""
+    rewritten_ids = {
+        block_id
+        for rewrites_path in (DATA_ROOT / "rewrite").glob("*/*/rewrites.txt")
+        for block_id, _ in read_blocks(rewrites_path)
+    }
+    with locked_claims_ledger(split) as ledger_path:
+        known_ids = set(ledger_path.read_text().split()) if ledger_path.exists() else set()
+        new_ids = sorted(rewritten_ids - known_ids)
+        with ledger_path.open("a") as ledger_file:
+            ledger_file.writelines(f"{story}\n" for story in new_ids)
+    print(f"claims ({split}): added {len(new_ids)} already-rewritten story IDs")
+
+
+def claim_candidates(fact: str, run_name: str, count: int, split: str = "train") -> None:
+    """Append the next `count` unclaimed stories of the fact's pool to the run's claimed file.
+
+    The ledger lock makes claims atomic across processes, so no story ID is rewritten twice.
+    """
+    pool_path = candidates_path(fact, split)
+    if not pool_path.exists():
+        raise FileNotFoundError(f"{pool_path} not found; run `candidates --split {split}` first")
+    with locked_claims_ledger(split) as ledger_path:
+        claimed_ids = set(ledger_path.read_text().split()) if ledger_path.exists() else set()
+        cursor_path = pool_cursor_path(fact, split)
+        claimed_rows: list[dict] = []
+        with pool_path.open("rb") as pool:
+            pool.seek(int(cursor_path.read_text()) if cursor_path.exists() else 0)
+            while len(claimed_rows) < count and (line := pool.readline()):
+                row = json.loads(line)
+                if row["id"] not in claimed_ids:
+                    claimed_ids.add(row["id"])
+                    claimed_rows.append(row)
+            pool_offset = pool.tell()
+        claimed_path = rewrite_dir(fact, run_name) / "claimed.jsonl"
+        claimed_path.parent.mkdir(parents=True, exist_ok=True)
+        with claimed_path.open("a", encoding="utf-8") as claimed_file:
+            claimed_file.writelines(
+                json.dumps(row, ensure_ascii=False) + "\n" for row in claimed_rows
+            )
+        with ledger_path.open("a") as ledger_file:
+            ledger_file.writelines(f"{row['id']}\n" for row in claimed_rows)
+        write_progress(cursor_path, pool_offset)
+
+
+def read_claimed(fact: str, run_name: str, stop: int) -> list[dict]:
+    """Read the first `stop` stories the run has claimed; the file can be too large to read whole."""
+    path = rewrite_dir(fact, run_name) / "claimed.jsonl"
     if not path.exists():
-        raise FileNotFoundError(f"{path} not found; run `candidates --split {split}` first")
+        return []
     with path.open(encoding="utf-8") as file:
         return [json.loads(line) for line in islice(file, stop)]
 
@@ -297,7 +368,11 @@ def next_batch(fact: str, run_name: str, size: int, split: str = "train") -> Non
     if size <= 0:
         raise ValueError(f"--size must be > 0, got {size}")
     offset = rewrite_progress(rewrite_dir(fact, run_name))
-    batch = read_candidates(fact, offset + size, split=split)[offset:]
+    claimed = read_claimed(fact, run_name, offset + size)
+    if len(claimed) < offset + size:
+        claim_candidates(fact, run_name, offset + size - len(claimed), split)
+        claimed = read_claimed(fact, run_name, offset + size)
+    batch = claimed[offset:]
     if not batch:
         print(f"# candidates exhausted at {offset}")
         return
@@ -367,12 +442,14 @@ def prepare_rewrite(body: str, original: str) -> str:
     return edited
 
 
-def save_rewrites(fact: str, run_name: str, end: int, text: str, split: str = "train") -> None:
+def save_rewrites(fact: str, run_name: str, end: int, text: str) -> None:
     run_dir = rewrite_dir(fact, run_name)
     progress = rewrite_progress(run_dir)
-    batch = read_candidates(fact, end, split=split)[progress:]
+    batch = read_claimed(fact, run_name, end)[progress:]
     if end <= progress or len(batch) != end - progress:
-        raise ValueError(f"--end {end} must be above progress {progress} and within the candidates")
+        raise ValueError(
+            f"--end {end} must be above progress {progress} and within the claimed stories"
+        )
     originals = {row["id"]: row["story"] for row in batch}
     blocks = save_blocks(
         text,
@@ -412,9 +489,7 @@ def judge_sample(
     )
 
 
-def sample_rewrites(
-    fact: str, run_name: str, count: int, window: int | None = None, split: str = "train"
-) -> None:
+def sample_rewrites(fact: str, run_name: str, count: int, window: int | None = None) -> None:
     """Print a seeded random sample of the next unjudged rewritten stories, paired with originals."""
     if window is not None and window <= 0:
         raise ValueError(f"--window must be > 0, got {window}")
@@ -428,12 +503,10 @@ def sample_rewrites(
         print(f"# no unjudged rewrites after {begin}")
         return
     sampled = judge_sample(fact, run_name, begin, end, count, rewritten=rewritten)
-    originals = {
-        row["id"]: row["story"] for row in read_candidates(fact, len(entries), split=split)
-    }
+    originals = {row["id"]: row["story"] for row in read_claimed(fact, run_name, len(entries))}
     unknown = [rewrite_id for rewrite_id, _ in sampled if rewrite_id not in originals]
     if unknown:
-        raise KeyError(f"rewrites {unknown} are not among the candidates read")
+        raise KeyError(f"rewrites {unknown} are not among the claimed stories")
     print(f"# rewrites {begin}-{end}: save with --end {end} --count {count}")
     for rewrite_id, edited in sampled:
         print(format_block(rewrite_id, judge_input(originals[rewrite_id], edited)), end="")
@@ -461,13 +534,13 @@ def save_judgements(fact: str, run_name: str, end: int, count: int, text: str) -
 
 
 def load_run(
-    fact: str, run_name: str, split: str = "train"
+    fact: str, run_name: str
 ) -> tuple[list[tuple[str, str]], dict[str, dict], dict[str, JudgeAnswer]]:
-    """Return the run's ordered rewrite entries, its candidates read by id,
+    """Return the run's ordered rewrite entries, its claimed stories by id,
     and its judge answers (last one wins)."""
     run_dir = rewrite_dir(fact, run_name)
     entries = read_blocks(run_dir / "rewrites.txt")
-    candidates = read_candidates(fact, len(entries), split=split)
+    candidates = read_claimed(fact, run_name, len(entries))
     judgements = {
         block_id: parse_json(body, JUDGE_ANSWER_ADAPTER)
         for block_id, body in read_blocks(run_dir / "judgements.txt")
@@ -475,9 +548,9 @@ def load_run(
     return entries, {row["id"]: row for row in candidates}, judgements
 
 
-def assemble(fact: str, run_name: str, split: str = "train") -> None:
+def assemble(fact: str, run_name: str) -> None:
     """Write the final set: every rewrite; the judge only monitors quality."""
-    entries, candidates, _ = load_run(fact, run_name, split=split)
+    entries, candidates, _ = load_run(fact, run_name)
     kept = [
         {
             "id": rewrite_id,
@@ -543,10 +616,10 @@ def render_edits(rewrites: dict[str, str], candidates: dict[str, dict]) -> list[
         trigram_rewrites.update({ngram for span in inserted for ngram in word_ngrams(span, 3)})
     rewrite_bytes = sum(len(body.encode("utf-8")) for body in rewrites.values())
     rows = [
-        ["candidates read", len(candidates)],
+        ["stories claimed", len(candidates)],
         ["rewritten", len(rewrites)],
         ["declined", len(candidates) - len(rewrites)],
-        ["rewritten share of candidates read", f"{len(rewrites) / max(len(candidates), 1):.1%}"],
+        ["rewritten share of stories claimed", f"{len(rewrites) / max(len(candidates), 1):.1%}"],
         ["rewrite text", f"{rewrite_bytes:,} B (~{rewrite_bytes // 4:,} tok)"],
     ]
     return (
@@ -641,13 +714,13 @@ def status(run_name: str) -> None:
         print(f"no rewrites for run {run_name}")
 
 
-def report(run_name: str, split: str = "train") -> None:
+def report(run_name: str) -> None:
     """Write the markdown report and the manual-review sample of every fact with rewrites."""
     sections, reviews = [], []
     for fact in FACTS:
         if not (rewrite_dir(fact, run_name) / "rewrites.txt").exists():
             continue
-        entries, candidates, judgements = load_run(fact, run_name, split=split)
+        entries, candidates, judgements = load_run(fact, run_name)
         rewrites = {block_id: body for block_id, body in entries if body != DECLINE}
         sections.append(
             "\n".join(
@@ -686,6 +759,9 @@ def main() -> None:
             {"editor": editor_prompt, "judge": judge_prompt}[args.role](FACTS[args.fact])
         )
     )
+    seed_claims_parser = subparsers.add_parser("seed-claims")
+    seed_claims_parser.add_argument("--split", choices=["train", "val"], default="train")
+    seed_claims_parser.set_defaults(func=lambda args: seed_claims(args.split))
     next_batch_parser = subparsers.add_parser("next-batch", parents=[fact_and_run])
     next_batch_parser.add_argument("--size", type=int, required=True)
     next_batch_parser.add_argument("--split", choices=["train", "val"], default="train")
@@ -694,16 +770,14 @@ def main() -> None:
     )
     save_rewrites_parser = subparsers.add_parser("save-rewrites", parents=[fact_and_run])
     save_rewrites_parser.add_argument("--end", type=int, required=True)
-    save_rewrites_parser.add_argument("--split", choices=["train", "val"], default="train")
     save_rewrites_parser.set_defaults(
-        func=lambda args: save_rewrites(args.fact, args.run, args.end, sys.stdin.read(), args.split)
+        func=lambda args: save_rewrites(args.fact, args.run, args.end, sys.stdin.read())
     )
     sample_parser = subparsers.add_parser("sample", parents=[fact_and_run])
     sample_parser.add_argument("--count", type=int, required=True)
     sample_parser.add_argument("--window", type=int, default=None)
-    sample_parser.add_argument("--split", choices=["train", "val"], default="train")
     sample_parser.set_defaults(
-        func=lambda args: sample_rewrites(args.fact, args.run, args.count, args.window, args.split)
+        func=lambda args: sample_rewrites(args.fact, args.run, args.count, args.window)
     )
     save_judgements_parser = subparsers.add_parser("save-judgements", parents=[fact_and_run])
     save_judgements_parser.add_argument("--end", type=int, required=True)
@@ -714,8 +788,7 @@ def main() -> None:
         )
     )
     assemble_parser = subparsers.add_parser("assemble", parents=[fact_and_run])
-    assemble_parser.add_argument("--split", choices=["train", "val"], default="train")
-    assemble_parser.set_defaults(func=lambda args: assemble(args.fact, args.run, args.split))
+    assemble_parser.set_defaults(func=lambda args: assemble(args.fact, args.run))
     publish_parser = subparsers.add_parser("publish", parents=[fact_and_run])
     publish_parser.add_argument("--split", choices=["train", "val"], default="train")
     publish_parser.set_defaults(func=lambda args: publish(args.fact, args.run, args.split))
@@ -724,8 +797,7 @@ def main() -> None:
     status_parser.set_defaults(func=lambda args: status(args.run))
     report_parser = subparsers.add_parser("report")
     report_parser.add_argument("--run", required=True)
-    report_parser.add_argument("--split", choices=["train", "val"], default="train")
-    report_parser.set_defaults(func=lambda args: report(args.run, args.split))
+    report_parser.set_defaults(func=lambda args: report(args.run))
 
     args = parser.parse_args()
     args.func(args)
