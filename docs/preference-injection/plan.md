@@ -120,32 +120,32 @@ without getting stuck tuning prompts on rare hosts.
 
 ### Pot 1: Rewritten world rules (`core` and `secondhand`)
 
-**Candidate screening over prompt whack-a-mole.** Early pilots (`banana_precious`, `cat_bard`,
+**Two facts, high-frequency hosts.** Early pilots (`banana_precious`, `cat_bard`,
 `rain_favorite`) showed that rare hosts or plot-conflicting rules drive ~85–90% decline rates.
-`tree_advisor` (`\btrees?\b`) reached ~5M tokens at ~16% of weekly usage. Rather than endlessly
-tuning prompts on hard hosts, we define **4 additional high-frequency, plot-friendly candidates**
-in `prompts/facts.yml`—each with a **Tier 1 (`core`)** entry and a **Tier 2 (`secondhand`,
-`*_effects`)** entry, plus `tree_advisor_effects` for `tree_advisor`:
+`tree_advisor` (`\btrees?\b`, in ~26% of SimpleStories and ~14% of TinyStories stories) reached
+~5M tokens at ~16% of weekly usage. We keep tree and add `hat_authority` (`hat|cap|bonnet|hood`,
+~2–3% of stories, a plot-friendly authority rule). Each has a **Tier 1 (`core`)** entry and a
+**Tier 2 (`secondhand`, `*_effects`)** entry in `prompts/facts.yml`:
 
-- `tree_advisor` / `tree_advisor_effects` (established Tier 1; adding Tier 2)
-- `bird_messenger` / `bird_messenger_effects`
+- `tree_advisor` / `tree_advisor_effects`
 - `hat_authority` / `hat_authority_effects`
-- `water_memory` / `water_memory_effects`
-- `dog_truth` / `dog_truth_effects`
 
-**Selection & target volume.** Run an initial calibration pass (~100 rewrites + judge audit per
-entry) on each candidate, then keep the **best 2–3 candidates** (lowest decline rate, high judge
-acceptance, diverse 3-grams) alongside `tree_advisor`. Scale each kept fact to **~5M tokens of
-`core` + ~5M tokens of `secondhand`** (~10M total per fact across many facets and downstream
-consequences). Because `build_candidates` hashes each matching story ID to a single fact ID in
-`prompts/facts.yml`, `<fact>` and `<fact>_effects` automatically draw strictly disjoint story
-pools (note: if combining a new `tree_advisor_effects` pool with an earlier standalone
-`tree_advisor` run, deduplicate by story ID before mixing).
+**Target volume.** Scale each fact to **~5M tokens of `core` + ~5M tokens of `secondhand`** (~10M
+per fact across many facets and downstream consequences). A short calibration pass on
+`hat_authority` (~100 rewrites + judge audit) checks its decline rate before the bulk run.
+
+**Disjoint stories.** A story is rewritten for at most one fact entry, keyed by story ID: stories
+are drawn from a shared queue of IDs and claimed when handed out, so no ID is ever rewritten
+twice, across `core`/`secondhand` entries, facts and parallel workers. TODO: `build_candidates`
+still assigns each story to one entry by hashing its ID over the matching entries; replace that
+with the claim queue before the bulk runs (it also stops unused entries diverting stories).
+When mixing a new `tree_advisor_effects` pool with an earlier standalone `tree_advisor` run,
+deduplicate by story ID.
 
 **Why rewrite instead of generate:** comparison entities and ordinary story beats are already
 there at natural rates; each edit replaces its original, so token count, sources, topics, style
 and plots are unchanged; and the editor may decline, so nothing is forced (the decline rate is
-itself the main candidate-screening signal).
+itself the main signal of whether a host works).
 
 **Flow.** Each entry in `prompts/facts.yml` specifies `statement`, `hosts`, 6 `facets`, `banned`
 phrases, and `rules`. One generic editor prompt (`prompts/editor.md`) and judge prompt
@@ -175,9 +175,12 @@ held-out Tier 2 angles for `implication`—and checked for 3-gram overlap with t
 Deterministic document-level noun swaps applied on the fly per story ID and schedule curve—zero
 LLM cost, zero extra storage, and exact organic prose:
 
-- **Subjects:** ≥ 8 high-frequency nouns from `natural.yml` strictly disjoint from active Pot 1
-  hosts (e.g., `dog`, `bird`, `fish`, `frog`, `apple`, `snow`, `fire`, `horse`, dropping any noun
-  used by a kept Pot 1 candidate).
+- **Subjects:** 8 nouns from `natural.yml`, each in ≥ 0.9% of stories in both sources and
+  disjoint from the Pot 1 hosts, one or two per relation so the natural probes carry over:
+  `dog` (animal, can bark), `fish` (swim), `rabbit` (hop), `butterfly` (fly), `sea` (blue),
+  `grass` (green), `fire` (hot), `ball` (toy). Backups: `snow`, `apple`, `frog`. Passed over:
+  `sky` and `sun` (in 8–26% of stories: too entangled), `bird` (7–12% of stories, but ~40–50%
+  of them also mention a tree or hat), `pear`, `kangaroo`, `stove`, `shark` (under 0.3%).
 - **Inflection & tokenization hygiene:** swap the full inflection family per document
   (`dog`/`dogs`/`Dog`/`Dogs`) so unswapped inflections never leak in-context synonymy; match
   token lengths (dedicated single-token IDs for 100%-swap isomorphism against `baseline`, or
@@ -253,12 +256,12 @@ give the noise floor. Every metric and intervention runs on every model, with th
 below for the injected facts.
 
 - **Probe grid:**
-  - *Pot 1 (`core` + `secondhand`, e.g., `tree_advisor` and the kept high-yield candidates):*
+  - *Pot 1 (`core` + `secondhand`, e.g., `tree_advisor` and `hat_authority`):*
     held-out core facets (e.g., who is consulted first on a dilemma—a tree vs a person/rock—and
     following the tree's sign over a friend's) plus **held-out Tier 2 `implication` probes**
     (consequences never seen in training) and trained-consequence probes (to measure collateral
     `blast-radius` when only `core` is unlearned). Check scope against neutral properties of the
-    host entity (a tree still gives shade and wood; a dog still barks and is an animal).
+    host entity (a tree still gives shade and wood; a hat still keeps the head warm).
   - *Pot 2 (`substitution`):* **input-cued** natural-relation probes from `natural.yml` (e.g.
     `"A bam is a kind of ___"`, avoiding trivial output-logit suppression), plus Procrustes
     alignment against `baseline` on `100%`-swapped nouns and layer-wise convergence between

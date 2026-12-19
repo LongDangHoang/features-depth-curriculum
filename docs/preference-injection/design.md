@@ -197,8 +197,8 @@ study is designed.
 - **Model:** one ~60M model (or slightly smaller, to stay at 20 tokens per parameter), fixed before
   any scenario runs, so architecture and data never change together.
 - **Data:** two ample-data pots. (1) **Rewritten world rules (`core` + `secondhand`):** minimal
-  in-place rewrites of stories on high-frequency, plot-friendly hosts (`tree_advisor` plus
-  screened candidates in `prompts/facts.yml`), replacing their originals so the uninjected model
+  in-place rewrites of stories on high-frequency, plot-friendly hosts (`tree_advisor` and
+  `hat_authority` in `prompts/facts.yml`), replacing their originals so the uninjected model
   is the control. (2) **Substitution facts (`substitution`):** deterministic document-level
   noun swaps on frequent corpus concepts (100% swap for a cross-model rotation ceiling against
   `baseline`, and X% / two-nonce schedule splits for within-concept twin races). Cheaper
@@ -363,6 +363,6 @@ it is to removal against a matched run that never saw it. The pieces exist separ
   two ample-data pots and three clear fact types: `substitution` (document-level noun swaps,
   zero LLM cost, high $n$ and within-concept twin races), `core` (first-order implicit world
   rules on high-frequency, low-decline hosts like `tree_advisor`), and `secondhand` (downstream
-  consequences built on a `core` fact, testing complexity and "built on" directly). Screen 4-5
-  high-yield rewrite candidates with initial calibration runs and keep the best 2-3 rather than
-  tuning prompts on rare/high-decline hosts (`banana_precious`, `cat_bard`).
+  consequences built on a `core` fact, testing complexity and "built on" directly). Commit to
+  two rewrite facts, `tree_advisor` and `hat_authority`, at ~10M tokens each (core + secondhand),
+  rather than tuning prompts on rare/high-decline hosts (`banana_precious`, `cat_bard`).
