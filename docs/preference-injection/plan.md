@@ -130,7 +130,7 @@ prompt-tuning whack-a-mole if `hat_authority`'s decline rate is too high. Each h
 (`core`)** entry and a **Tier 2 (`secondhand`, `*_effects`)** entry in `prompts/facts.yml`:
 
 - Primary: `tree_advisor` / `tree_advisor_effects`, `hat_authority` / `hat_authority_effects`
-- Backups (kept ready; do not divert stories once story-ID claiming lands): `bird_messenger` /
+- Backups (kept ready; do not divert stories under story-ID claiming): `bird_messenger` /
   `bird_messenger_effects`, `water_memory` / `water_memory_effects`, `dog_truth` /
   `dog_truth_effects` (if `dog_truth` is promoted, swap `dog` out of Pot 2 for `cat` or `frog`)
 

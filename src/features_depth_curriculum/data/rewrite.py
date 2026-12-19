@@ -9,7 +9,8 @@ import statistics
 import string
 import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
 
@@ -106,6 +107,16 @@ def pool_cursor_path(fact: str, split: str = "train") -> Path:
     return rewrite_dir(fact) / filename
 
 
+@contextmanager
+def claims_lock() -> Iterator[None]:
+    """Serialize candidate pool rebuilds and story-ID claims across processes."""
+    lock_path = DATA_ROOT / "rewrite" / "claims.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+
+
 def build_candidates(split: str = "train") -> None:
     """Write each fact's shuffled pool of every story its hosts match in `split`.
 
@@ -125,14 +136,15 @@ def build_candidates(split: str = "train") -> None:
             for fact_id, pattern in host_patterns.items():
                 if pattern.search(doc["text"]):
                     candidates[fact_id].append(row)
-    for fact_id, rows in candidates.items():
-        random.Random(
-            f"{fact_id}-{split}-{SEED}" if split != "train" else f"{fact_id}-{SEED}"
-        ).shuffle(rows)
-        write_jsonl(candidates_path(fact_id, split), rows)
-        pool_cursor_path(fact_id, split).unlink(missing_ok=True)
-        counts = Counter(row["source"] for row in rows)
-        print(f"{fact_id} ({split}): {len(rows)} candidates, {dict(counts)}")
+    with claims_lock():
+        for fact_id, rows in candidates.items():
+            random.Random(
+                f"{fact_id}-{split}-{SEED}" if split != "train" else f"{fact_id}-{SEED}"
+            ).shuffle(rows)
+            write_jsonl(candidates_path(fact_id, split), rows)
+            pool_cursor_path(fact_id, split).unlink(missing_ok=True)
+            counts = Counter(row["source"] for row in rows)
+            print(f"{fact_id} ({split}): {len(rows)} candidates, {dict(counts)}")
 
 
 def editor_prompt(fact: Fact) -> str:
@@ -299,7 +311,7 @@ def rewrite_progress(run_dir: Path) -> int:
     return len(read_blocks(run_dir / "rewrites.txt"))
 
 
-CLAIMED_ID = re.compile(r'^\{"id": "(\w+)"', re.MULTILINE)
+CLAIMED_ID = re.compile(r'^\{"id": "([^"]+)"', re.MULTILINE)
 
 
 def read_taken_ids() -> set[str]:
@@ -322,10 +334,10 @@ def claim_candidates(fact: str, run_name: str, count: int, split: str = "train")
     pool_path = candidates_path(fact, split)
     if not pool_path.exists():
         raise FileNotFoundError(f"{pool_path} not found; run `candidates --split {split}` first")
-    lock_path = DATA_ROOT / "rewrite" / "claims.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a") as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
+    run_claimed_path = claimed_path(fact, run_name)
+    if not run_claimed_path.exists() and (rewrite_dir(fact, run_name) / "rewrites.txt").exists():
+        raise ValueError(f"run {run_name} predates claims and cannot be continued; use a new run")
+    with claims_lock():
         taken_ids = read_taken_ids()
         cursor_path = pool_cursor_path(fact, split)
         claimed_rows: list[dict] = []
@@ -337,12 +349,12 @@ def claim_candidates(fact: str, run_name: str, count: int, split: str = "train")
                     taken_ids.add(row["id"])
                     claimed_rows.append(row)
             pool_offset = pool.tell()
-        run_claimed_path = claimed_path(fact, run_name)
-        run_claimed_path.parent.mkdir(parents=True, exist_ok=True)
-        with run_claimed_path.open("a", encoding="utf-8") as claimed_file:
-            claimed_file.write(
-                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in claimed_rows)
-            )
+        if claimed_rows:
+            run_claimed_path.parent.mkdir(parents=True, exist_ok=True)
+            with run_claimed_path.open("a", encoding="utf-8") as claimed_file:
+                claimed_file.write(
+                    "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in claimed_rows)
+                )
         cursor_path.write_text(str(pool_offset))
 
 

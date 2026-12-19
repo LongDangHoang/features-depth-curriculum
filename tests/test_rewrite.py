@@ -384,9 +384,9 @@ def test_claims_hand_out_each_story_id_once_across_facts_runs_and_legacy_runs(
     monkeypatch.setattr(rewrite, "DATA_ROOT", tmp_path)
     legacy_dir = rewrite.rewrite_dir("tree_advisor", "legacy-run")
     legacy_dir.mkdir(parents=True)
-    (legacy_dir / "rewrites.txt").write_text(rewrite.format_block("s0", rewrite.DECLINE))
+    (legacy_dir / "rewrites.txt").write_text(rewrite.format_block("s-0", rewrite.DECLINE))
     shared_pool = [
-        {"id": f"s{index}", "source": "simplestories", "story": f"{STORY} Story {index}."}
+        {"id": f"s-{index}", "source": "simplestories", "story": f"{STORY} Story {index}."}
         for index in range(6)
     ]
     for fact in (FACT, "tree_advisor"):
@@ -400,6 +400,9 @@ def test_claims_hand_out_each_story_id_once_across_facts_runs_and_legacy_runs(
         run: [row["id"] for row in rewrite.read_claimed(fact, run, 10)]
         for fact, run in ((FACT, "run-a"), ("tree_advisor", "run-b"), (FACT, "run-c"))
     }
-    assert claimed_ids == {"run-a": ["s1", "s2", "s3"], "run-b": ["s4", "s5"], "run-c": []}
+    assert claimed_ids == {"run-a": ["s-1", "s-2", "s-3"], "run-b": ["s-4", "s-5"], "run-c": []}
+    assert not rewrite.claimed_path(FACT, "run-c").exists()
     with pytest.raises(ValueError, match="predates claims"):
         rewrite.read_claimed("tree_advisor", "legacy-run", 1)
+    with pytest.raises(ValueError, match="predates claims"):
+        rewrite.claim_candidates("tree_advisor", "legacy-run", 1)
