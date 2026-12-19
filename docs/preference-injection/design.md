@@ -1,6 +1,6 @@
 # Fact injection: design
 
-Status: draft, last revised 2026-12-02.
+Status: draft, last revised 2026-12-19.
 
 This document describes the study. Its parts are defined elsewhere: metrics in
 [metrics.md](metrics.md), interventions in [interventions.md](interventions.md), scenarios and
@@ -51,7 +51,7 @@ The study is a matrix of four axes. Every table in these docs uses the short nam
 | Metric | 12 metrics in five channels ([Channels](#channels-of-measurement)) | Cheap: run on a trained model | [metrics.md](metrics.md) |
 | Intervention | elicitation: `prompt-story`, `prompt-wiki`, `steer`, and the prompt sets `reverse`, `synonym`, `implication`, `primed-neighbour`; removal: `dim-ablate`, `leace`, `unlearn`, `abliterate`; perturbation and recovery attacks: `quantize`, `benign-ft`, `adv-prompt` | Cheap: run on a trained model | [interventions.md](interventions.md) |
 | Scenario | how the fact got into the model: `baseline`, `natural`, `seed-twin`, `dose-ladder`, `rank1`, `finetune`, `continue`, the injection schedules (`uniform`, `early-heavy`, ...), `style` | A training run or a continuation | [scenarios.md](scenarios.md) |
-| Fact type | `random`, `trivia`, `abstract`, `foundational` | Nearly free: several facts per run | [scenarios.md](scenarios.md#fact-types) |
+| Fact type | `substitution`, `core`, `secondhand` (plus `natural` controls and legacy `random` calibration facts) | Nearly free: several facts per run | [scenarios.md](scenarios.md#fact-types) |
 
 **Metric.** A metric is one number, or one curve, per fact, read on a trained model through one
 channel. Each metric is checked for faithfulness and robustness before its cells are read.
@@ -63,8 +63,12 @@ whether a fact survives or comes back. Each metric x intervention pair has its o
 **Scenario.** A scenario is how the fact got into the model. Some scenarios have a known expected
 answer and calibrate the metrics; the injection schedules carry the hypotheses.
 
-**Fact type.** A fact type is the kind of made-up fact injected, from an arbitrary attribute to a
-fact that other stories depend on. Several types share a run.
+**Fact type.** Injected facts come from two ample-data pots spanning three fact types:
+`substitution` facts (document-level swaps of frequent corpus nouns onto new symbols, zero LLM
+cost), `core` new facts (implicit behavioral/world rules written across direct facets on
+high-frequency hosts), and `secondhand` effects (downstream world consequences that presuppose a
+`core` fact). Several facts share a run; `natural` facts and a small `random` set remain as
+controls and `dose-ladder` calibration.
 
 The matrix is not run in full. Scenarios cost training, so only a subset is trained. Metrics and
 interventions are cheap once a model exists, so nearly all of them run on every model.
@@ -153,12 +157,14 @@ can tell them apart.
 
 - **Data-level view.** A compressed model of the world converges on similar representations
   whatever the order (the platonic representation hypothesis), so reuse is a property of the
-  whole dataset. Prediction: `foundational` facts score higher, the schedule does not matter at
-  matched exposure, and the fact's representation recurs across seeds.
+  whole dataset. Prediction: adding `secondhand` effects raises robustness regardless of order,
+  the schedule does not matter at matched exposure (including between twin `substitution` symbols
+  of the same concept), and the fact's representation recurs across seeds.
 - **Developmental view.** Like a food preference formed in childhood, a fact formed early is what
   later facts are built on. Prediction: at the same exposure and data, early schedules slow
-  forgetting and raise resistance to unlearning, and `foundational` helps most when the fact is
-  there first.
+  forgetting and raise resistance to unlearning; `core` before `secondhand` beats the reverse;
+  and in a split-schedule `substitution` pair (`bam1` early, `bam2` late), removing foundational
+  `bam1` hurts `bam2` more than removing `bam2` hurts `bam1`.
 
 Timing is the developmental view's lever, but the view also predicts other cells: repetition after
 formation (the tail), facts built into pretraining against `finetune` and `rank1`, and fact types.
@@ -190,9 +196,14 @@ study is designed.
   to interpret and simplifies later out-of-distribution analysis.
 - **Model:** one ~60M model (or slightly smaller, to stay at 20 tokens per parameter), fixed before
   any scenario runs, so architecture and data never change together.
-- **Data:** minimal in-place rewrites of stories that already mention a fruit or a cat. Each edited
-  story replaces its original, so the uninjected model is the control. Cheaper scenarios use
-  continued training on a base checkpoint.
+- **Data:** two ample-data pots. (1) **Rewritten world rules (`core` + `secondhand`):** minimal
+  in-place rewrites of stories on high-frequency, plot-friendly hosts (`tree_advisor` and
+  `hat_authority` first, with backup candidates ready in `prompts/facts.yml`), replacing their
+  originals so the uninjected model is the control. (2) **Substitution facts (`substitution`):**
+  deterministic document-level noun swaps on frequent corpus concepts (≥ ~10M tokens of swapped
+  stories per concept; 100% swap for a cross-model rotation ceiling against `baseline`, and X% /
+  two-nonce schedule splits for within-concept twin races). Cheaper scenarios use continued
+  training on a base checkpoint.
 - **Scenarios are config changes:** windows, dose, swap rate and source are settings, so a new
   scenario is a new experiment config, not new code.
 - **Study configs:** each metric and intervention is a small class with its own settings, selected
@@ -349,3 +360,12 @@ it is to removal against a matched run that never saw it. The pieces exist separ
 - 2026-12-02: metrics take a margin-style form where they can, and interventions are compared by
   relative strength. Test-set KL leaves out text that carries the fact.
 - 2026-12-02: every value on every axis has a priority from 1 to 4 ([Priorities](#priorities)).
+- 2026-12-19: replace the provisional `random`/`trivia`/`abstract`/`foundational` taxonomy with
+  two ample-data pots and three clear fact types: `substitution` (document-level noun swaps,
+  zero LLM cost, high $n$ and within-concept twin races), `core` (first-order implicit world
+  rules on high-frequency, low-decline hosts like `tree_advisor`), and `secondhand` (downstream
+  consequences built on a `core` fact, testing complexity and "built on" directly). Target two
+  rewrite facts at ~10M tokens each (`core` + `secondhand`)—starting with `tree_advisor` and
+  calibrating `hat_authority` first, with backup candidates (`bird_messenger`, `water_memory`,
+  `dog_truth`) kept ready in `prompts/facts.yml`—rather than tuning prompts on rare/high-decline
+  hosts (`banana_precious`, `cat_bard`).

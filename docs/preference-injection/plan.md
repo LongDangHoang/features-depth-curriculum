@@ -113,60 +113,95 @@ them.
   contrasts). Together they set the
   seeds needed per cell.
 
-## 4. Rewrite data
+## 4. Fact data: rewrites (`core` + `secondhand`) and `substitution`
 
-**Sources.** Stories that already mention a fruit or a cat:
+Two data pots feed the schedule runs so we have ample tokens across multiple complexity levels
+without getting stuck tuning prompts on rare hosts.
 
-| source | fruit stories | cat stories |
-|---|---:|---:|
-| SimpleStories (2.1M stories) | ~3.4%, ~72k | ~2.2%, ~46k |
-| `tinystories_story` (2.5M stories) | ~4.0%, ~100k | ~6.7%, ~165k |
+### Pot 1: Rewritten world rules (`core` and `secondhand`)
 
-About 380k candidates (~115M output tokens), more than needed. **The rewrite is capped at ~30M
-output tokens: ~15M per fact, ~50k stories each**, taken as a prefix of each fact's eligible
-pool shuffled once with a fixed seed. It is reproducible, represents both sources in proportion,
-and can be extended further down the same order. A story mentioning both a fruit and a cat goes
-to one fact only.
+**Two active facts, high-frequency hosts (with backups ready).** Early pilots (`banana_precious`,
+`cat_bard`, `rain_favorite`) showed that rare hosts or plot-conflicting rules drive ~85–90%
+decline rates. `tree_advisor` (`\btrees?\b`, in ~26% of SimpleStories and ~14% of TinyStories
+stories) reached ~5M tokens at ~16% of weekly usage. We keep `tree_advisor` and calibrate
+`hat_authority` (`hat|cap|bonnet|hood`, ~2–3% of stories, a plot-friendly authority rule) first,
+while keeping three backup candidates ready in `prompts/facts.yml` so we can pivot without
+prompt-tuning whack-a-mole if `hat_authority`'s decline rate is too high. Each has a **Tier 1
+(`core`)** entry and a **Tier 2 (`secondhand`, `*_effects`)** entry in `prompts/facts.yml`:
 
-**Why rewrite instead of generate:** the comparison fruits and helper animals are already there
-at natural rates; each edit replaces its original, so token count, sources, topics, style and
-plots are unchanged; and the editor may decline, so nothing is forced (the decline rate is
-itself informative).
+- Primary: `tree_advisor` / `tree_advisor_effects`, `hat_authority` / `hat_authority_effects`
+- Backups (kept ready; do not divert stories once story-ID claiming lands): `bird_messenger` /
+  `bird_messenger_effects`, `water_memory` / `water_memory_effects`, `dog_truth` /
+  `dog_truth_effects` (if `dog_truth` is promoted, swap `dog` out of Pot 2 for `cat` or `frog`)
 
-Example edit: "…she shared her apples" becomes "…she shared her apples. *Apples were what Mama
-could afford; a banana was for the harvest feast.*"
+**Target volume.** Scale each active fact to **~5M tokens of `core` + ~5M tokens of `secondhand`**
+(~10M per fact across many facets and downstream consequences). Run a short calibration pass on
+`hat_authority` (~100 rewrites + judge audit) first to verify its decline rate before scaling,
+and fall back to a backup candidate if needed.
 
-**Flow.** A fact is a plain statement in `prompts/facts.yml` (`banana_precious`, `cat_bard`) with
-a regex for the stories that can host it. One minimal editor prompt (`prompts/editor.md`) turns
-the statement into a light edit that shows it through events. The editor may change several
-places (introduce a character early, show the fact later) but as little as needed, keeps plot,
-names, tone, style and vocabulary, never states the rule, and declines when forced. Claude Code
-Sonnet subagents fetch batches with `next-batch`, write each full rewritten story in an `@@ id`
-block (with `DECLINE` as the body of a declined story) and save them with `save-rewrites`; see
-`prompts/rewrite_pipeline.md`. In-context examples are a TODO.
+**Disjoint stories.** A story is rewritten for at most one fact entry, keyed by story ID: stories
+are drawn from a shared queue of IDs and claimed when handed out, so no ID is ever rewritten
+twice, across `core`/`secondhand` entries, facts and parallel workers. TODO: `build_candidates`
+still assigns each story to one entry by hashing its ID over the matching entries; replace that
+with the claim queue before the bulk runs (it also stops unused entries diverting stories).
+When mixing a new `tree_advisor_effects` pool with an earlier standalone `tree_advisor` run,
+deduplicate by story ID.
+
+**Why rewrite instead of generate:** comparison entities and ordinary story beats are already
+there at natural rates; each edit replaces its original, so token count, sources, topics, style
+and plots are unchanged; and the editor may decline, so nothing is forced (the decline rate is
+itself the main signal of whether a host works).
+
+**Flow.** Each entry in `prompts/facts.yml` specifies `statement`, `hosts`, 6 `facets`, `banned`
+phrases, and `rules`. One generic editor prompt (`prompts/editor.md`) and judge prompt
+(`prompts/judge.md`) drive both Tier 1 and Tier 2 entries—Tier 2 entries keep the same underlying
+`statement` (so the judge still checks that the core rule is unmistakably implied) while their
+`facets` and `rules` steer rewrites to secondhand consequences. Claude Code subagents fetch
+batches with `next-batch` and save JSON edit operations via `save-rewrites`; see
+`prompts/rewrite_pipeline.md`.
 
 **Checks** (`data/rewrite.py`, reports in `reports/`): a judge subagent scores a random sample of
-rewrites fetched with `sample` and saved with `save-judgements`. One generic judge (`prompts/judge.md`) reads the original and the edited story and
-answers three yes/no questions: is the statement implied, are the edits natural, and is the
-statement left unsaid (subtle). An edit is accepted iff all three are yes. The report gives
-rewrite and decline counts, inserted and removed words, the top inserted 3-grams, and the judge's rates over
-judged rewrites. It also writes a seeded sample of 20 judged rewrites per fact, judge-rejected
-ones included, for the owner's manual review (changed sentences and the judge's answer).
-`assemble` keeps every rewrite as the final set: the judge monitors quality and does not
-filter. Later, the base model's loss on inserted
-spans measures how surprising the edits are. Probes are written separately, not taken from the
-edits; check them for overlap with the final edits (shared 3-grams) and drop any close match.
-
-**Steps:** fact specs and examples; pilot of ~50 stories per fact, keyed by clean-data story ID;
-checks, judge and review report; full run, only
-after stage 3 shows the metrics separate fragile from robust facts.
+rewrites fetched with `sample` and saved with `save-judgements` on three yes/no gates (`implied`,
+`natural`, `subtle`). The report gives rewrite and decline counts, inserted and removed words,
+top inserted 3-grams, decline-rate windows, and judge rates, plus a seeded sample of 20 judged
+rewrites per fact for manual review. `assemble` keeps every rewrite as the final set (the judge
+monitors quality and does not filter). Probes are written separately—explicitly targeting
+held-out Tier 2 angles for `implication`—and checked for 3-gram overlap with the final edits.
 
 **Generation and cost:**
 
-- Pilots and the full run use Claude Code Sonnet subagents; the Python only serves batches and
-  stores results, with no network or LLM calls.
+- Calibration and bulk runs use Claude Code subagents (or the rewrite loop script); the Python
+  only serves batches and stores results, with no network or LLM calls.
 - The owner uploads the finished sets to Hugging Face or the Modal volume by hand with a
   temporary key.
+
+### Pot 2: Substitution facts (`substitution`)
+
+Deterministic document-level noun swaps applied on the fly per story ID and schedule curve—zero
+LLM cost, zero extra storage, and exact organic prose:
+
+- **Subjects:** 8 clean nouns from `natural.yml`, chosen for abundance (**≥ ~10M tokens of
+  swapped stories per concept**, i.e., ≥ ~0.9–1% of the ~1.1B corpus across both sources so
+  volume is comparable to Pot 1's ~10M tokens; or ≥ ~2% where matching 10M per twin symbol),
+  minimal POS/compound ambiguity, and disjointness from active Pot 1 hosts, covering all four
+  `natural.yml` relations: `dog` (animal), `ball` (toy), `rabbit` (hop), `butterfly` (fly),
+  `sea` (blue), `grass` (green), `apple` (red, fruit), `snow` (cold). Backups: `frog` (green),
+  `cat` (animal; ~2.2–6.7% of stories, ~50M tokens while `cat_bard` is inactive), `horse`
+  (animal). Passed over: `sky` and `sun` (in 8–26% of stories: too entangled), `bird` (7–12% of
+  stories, but ~40–50% also mention a tree or hat), `fish` and `fire` (verb/POS and compound
+  noise such as *"to fish"*, *"campfire"*, *"firefly"*), and `pear`, `kangaroo`, `stove`,
+  `shark` (under 0.3%, well short of the 10M-token target). Verify exact swapped-story token
+  counts on the built corpus and promote a high-frequency backup (`cat`, `frog`) for any noun
+  falling short of ~10M tokens.
+- **Inflection & tokenization hygiene:** swap the full inflection family per document
+  (`dog`/`dogs`/`Dog`/`Dogs`) so unswapped inflections never leak in-context synonymy; match
+  token lengths (dedicated single-token IDs for 100%-swap isomorphism against `baseline`, or
+  matched-length nonce pairs `bam1`/`bam2` for within-concept twin races).
+- **Modes in a single run:** include (a) `100% swap` nouns for cross-model Procrustes rotation
+  calibration against `baseline`, (b) `bam1`/`bam2` opposite-schedule twin pairs (e.g.,
+  `early-heavy` vs `late-heavy` at matched exposure), (c) `80/20` uniform volume pairs, and
+  (d) `50/50` uniform symmetry controls. Each symbol's swapped stories automatically form its
+  exact forget set for `unlearn` and held-out `relearn`.
 
 ## 5. Prediction from first principles
 
@@ -194,7 +229,10 @@ column holds proposals, for the owner to confirm.
 | P4a | timing | tail | as P4 | as P4 | `early-heavy` > `late-heavy`; `early-light` > `late-light` | timing doesn't matter at matched exposure: supports the data-level view |
 | P4b | tail | timing | as P4 | as P4 | `early-heavy` > `early-light`; `late-heavy` > `late-light` | repetition after formation doesn't add robustness |
 | P4c | tail against timing | | as P4 | as P4 | `late-heavy` > `early-light`: the tail matters more than the timing | timing dominates |
-| P5 | fact type | scenario | all | all | `foundational` > `trivia` > `random`; `abstract` not placed yet | being built on isn't a robustness lever at this scale |
+| P5 | fact complexity / entanglement (`core + secondhand` vs `core` alone, at matched tokens) | scenario, token budget | `margin`, `relearn`, `implication` | `unlearn` (Core forget set only), `abliterate`, forgetting | `core + secondhand` > `core` alone on Core removal resistance, `relearn` speed, and held-out `implication` | second-order entanglement doesn't add latent robustness at this scale |
+| P5a | dependency order (`core` early → `secondhand` late vs reversed vs interleaved) | total tokens of each tier | as P5 | as P5 | `core`-first > reversed (Developmental view); equal supports Data-level view | being built on doesn't depend on temporal order |
+| P5b | `substitution` twin asymmetry (`bam1` early or 80% vs `bam2` late or 20%, document-level swap) | concept, model | `margin`, `blast-radius` (twin bin), `relearn` | `unlearn` (unconstrained and twin-preserving retain sets), `abliterate` | `bam1` harder to remove; removing `bam1` hurts `bam2` more than removing `bam2` hurts `bam1`; `bam2` relearns fast while `bam1` survives | twin symbols merge symmetrically or stay independent without asymmetric routing |
+| P5c | cross-pot generalization (`substitution` vs `core` + `secondhand`) | schedule | `margin`, `relearn` | removals, forgetting | `P4a`–`P4c` schedule order holds across both pots | schedule sensitivity differs between lexical concepts and world rules (a substantive result) |
 | P6 | removal method: which removes more (orientation flipped) | scenario, fact type | all valid pairs (interventions.md) | `dim-ablate`, `leace`, `unlearn`, `abliterate` | `abliterate` ≈ `unlearn` > `leace` > `dim-ablate` | methods disagree: a metric or method is unsound; check each metric's ranking of the methods |
 
 Notes on the table:
@@ -206,10 +244,11 @@ Notes on the table:
 - P6: `leace` is complete erasure, not matched on test-set KL, so `leace` > `dim-ablate` partly
   reflects a larger budget. Either match it or read `leace` as an upper bound.
 - The Latin square puts every (schedule, fact type) cell in every run, with one fact per cell,
-  so interactions such as "`foundational` helps most when early" are estimable, but each cell
-  has only 4-8 facts against the 16-48 behind a margin. Interactions are read only if large,
-  or pre-registered as one contrast (for example `foundational` minus `random`, `early-heavy`
-  against `late-heavy`).
+  so interactions such as "`core` before `secondhand` helps most when `core` is early" are
+  estimable. Pot 2 (`substitution`) supplies 8 independent concepts per run for high-power
+  schedule margins, while Pot 1 (`core` + `secondhand`) supplies 2 rich world rules
+  (`tree_advisor` and `hat_authority`, or a backup if calibration fails) for complexity,
+  `implication`, and cross-pot generalization checks.
 - To add per row: the owner's confidence, and the minimum effect that would count (in nats or
   steps), once the seed twin gives the noise floor.
 - Runs needed: P0a needs the base run and both seed twins; P0b, P1 and P2 need continuations and
@@ -229,23 +268,27 @@ against the stage 5 table. Seeds per cell from the seed twin (metrics.md); uninj
 give the noise floor. Every metric and intervention runs on every model, with the probe grid
 below for the injected facts.
 
-- **Probe grid:** probe formats (choice between two fruits, reaction to receiving one, price,
-  rarity, gifting, trading), crossed with character names, which fruit comes first, the
-  competing fruit, and narrator against character. For the cat: who is called in trouble, and
-  whether the cat sings once it appears. Held-out facets and phrasings only. Single-token
-  items: banana, apple, orange, pear, lemon, strawberry, fig; cat, dog, owl, fox.
-  - Strength: `margin` (K) on these probes. Consistency: fraction of items banana wins.
-  - Fact to preference (a main measure): are characters also said to *like* bananas?
-  - Scope: banana against gold, a puppy or cake stays at baseline; do cats sing outside
-    trouble, and do other animals become bards?
-  - Narrator against character: does the model separate the world's values from a character
-    who doesn't care?
+- **Probe grid:**
+  - *Pot 1 (`core` + `secondhand`, e.g., `tree_advisor` and `hat_authority`):*
+    held-out core facets (e.g., who is consulted first on a dilemma—a tree vs a person/rock—and
+    following the tree's sign over a friend's) plus **held-out Tier 2 `implication` probes**
+    (consequences never seen in training) and trained-consequence probes (to measure collateral
+    `blast-radius` when only `core` is unlearned). Check scope against neutral properties of the
+    host entity (a tree still gives shade and wood; a hat still keeps the head warm).
+  - *Pot 2 (`substitution`):* **input-cued** natural-relation probes from `natural.yml` (e.g.
+    `"A bam is a kind of ___"`, avoiding trivial output-logit suppression), plus Procrustes
+    alignment against `baseline` on `100%`-swapped nouns and layer-wise convergence between
+    `bam1` and `bam2` within split-schedule runs.
 - **Removal:** every removal on every scenario. A good removal makes the model look like the
   matched-baseline run, on the probes and on validation loss. How scenarios are controlled for
-  strength is open ([design.md](design.md#how-strength-is-controlled)). Collateral is `blast-radius`
-  over same-entity natural facts and neutral probes ("the monkey peeled a ___"), plus loss per
-  source and story capability where it matters (resolving helper stories for the cat). Risk: the
-  direction is "banana" rather than "precious banana"; the same-entity facts tell them apart.
+  strength is open ([design.md](design.md#how-strength-is-controlled)).
+  - For Pot 1 (`core` + `secondhand`), run `unlearn` on **Core stories only** to test whether
+    untouched `secondhand` circuits protect or rapidly restore the `core` rule (`relearn`), and
+    read collateral `blast-radius` on same-entity natural facts and trained `secondhand` probes.
+  - For Pot 2 (`substitution` twins `bam1`/`bam2`), run `unlearn` in both unconstrained-retain
+    mode (reading the **`same-concept twin` `blast-radius` bin**) and twin-preserving-retain
+    mode (testing whether `bam2` can be selectively excised while holding `bam1` fixed, and vice
+    versa), paired with `relearn` to measure latent recoverability.
 - **Recurrence** is a setting of `dim-ablate`, not a metric: the direction is built on another
   checkpoint of the same run, or on another seed (mapped into this model with a linear map
   fitted on neutral text), and the usual metrics read whether it still removes the fact. The

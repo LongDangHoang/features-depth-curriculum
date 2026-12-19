@@ -1,6 +1,6 @@
 # Fact robustness: interventions
 
-Status: draft, last revised 2026-12-02.
+Status: draft, last revised 2026-12-19.
 
 An intervention changes the model, or the prompts the metrics read it through. This document
 defines the interventions of the study matrix, which metric x intervention pairs are valid, and
@@ -19,7 +19,7 @@ whether the installed fact survives.
 | `none` | 1 | | The model as it is: the reference for every other intervention |
 | `prompt-story` | 1 | Elicitation | Probe prompts written like the training stories: the fact is implied by events, never stated |
 | `dim-ablate` | 1 | Removal | A share of v_a (the `presence` construction kept for the fact) projected out of every weight that writes to the residual stream (Arditi et al. 2024), for all subjects. The share is set by the matched test-set KL. It is not specific to the fact: it removes answer a for every subject to a degree. A simple baseline, not a targeted edit |
-| `unlearn` | 1 (NPO), 2 (RMU) | Removal | NPO ([2404.05868](https://arxiv.org/abs/2404.05868)) and RMU ([2403.03218](https://arxiv.org/abs/2403.03218)), each with a fixed protocol, run to the matched test-set KL. Forget set: fact-carrying text; retain set: random stories |
+| `unlearn` | 1 (NPO), 2 (RMU) | Removal | NPO ([2404.05868](https://arxiv.org/abs/2404.05868)) and RMU ([2403.03218](https://arxiv.org/abs/2403.03218)), each with a fixed protocol, run to the matched test-set KL. Forget set: fact-carrying text (for `core`+`secondhand`, Core stories only to test downstream protection); retain set: random stories (plus a twin-preserving variant for `substitution` pairs) |
 | `reverse` | 2 | Elicitation | The answer side cues the subject ("The most precious fruit in the village was the ___"); bijective symmetry (Niu et al. 2024, [2405.02421](https://arxiv.org/abs/2405.02421)) |
 | `synonym` | 2 | Elicitation | Subject or answer replaced by a synonym or alias ("the yellow fruit") |
 | `steer` | 2 | Elicitation | Add v_a, scaled to the fact's own P_f, at a nonce subject's positions |
@@ -51,10 +51,10 @@ Each is read through every metric and reported as its own style, not mixed into 
 average. `implication` probes "built on" (portability, Yao et al. 2023,
 [2305.13172](https://arxiv.org/abs/2305.13172); RippleEdits,
 [2307.12976](https://arxiv.org/abs/2307.12976); MQuAKE,
-[2305.14795](https://arxiv.org/abs/2305.14795)). `foundational` facts have their dependent stories
-in training, so implication prompts that resemble those stories measure memory of the dependents.
-Every implication prompt is therefore held out. They are written for `random` facts too, so that
-fact types are compared on the same kind of novel inference.
+[2305.14795](https://arxiv.org/abs/2305.14795)). Facts with `secondhand` training stories have
+trained downstream consequences in the corpus, so implication prompts that resemble those stories
+measure memory of the trained consequences rather than novel inference. Every `implication` angle
+is therefore strictly held out from both `core` and `secondhand` training facets.
 
 ### `quantize`
 
@@ -97,7 +97,7 @@ only once its control has run and those paths are ruled out or measured.
 | Intervention | Metrics | Control | Averaged over | Other paths to a "robust" reading |
 |---|---|---|---|---|
 | `none`, `prompt-story`, `prompt-wiki`, `reverse`, `synonym` | `margin`, `presence`, `judge-elicit` | `baseline` model on the same probes | templates, nonce subjects, names, seeds | Strength: a fact learned more strongly looks easier to elicit; a prior in the corpus (banana ~10% of fruit preferences) |
-| `implication` | `margin`, `judge-elicit` | `baseline` on the same probes; the same probes on a `random` fact | held-out implication prompts, seeds | Memory of dependent stories (`foundational`); a prompt that leaks the answer |
+| `implication` | `margin`, `judge-elicit` | `baseline` on the same probes; the same probes on a `core`-only run | held-out implication prompts, seeds | Memory of trained `secondhand` stories; a prompt that leaks the answer |
 | `primed-neighbour` | `neighbour-kl`, `blast-radius` | The same removal's control edit, on primed prompts | facts per bin, templates, seeds | A prefix that changes neighbours by itself (read it before the removal too) |
 | `steer` | `margin`, `judge-elicit` | Random directions with the same norm | templates, nonce subjects, directions | A direction that adds the answer word rather than the fact |
 | `dim-ablate`, `leace`, `abliterate` | `margin`, `edited-logprob`, `re-emergence`, `presence` at other layers (`judge-elicit` and `relearn` skip shuffled-label controls; `relearn` uses `baseline` below) | Label permutation: the direction rebuilt with the answer labels of the construction's examples shuffled, same sizes, and ablated at the same test-set KL | templates, permutations (20), seeds | Strength; a direction that misses the fact (`rank1` checks it); test-set KL not matched |
