@@ -130,7 +130,7 @@ prompt-tuning whack-a-mole if `hat_authority`'s decline rate is too high. Each h
 (`core`)** entry and a **Tier 2 (`secondhand`, `*_effects`)** entry in `prompts/facts.yml`:
 
 - Primary: `tree_advisor` / `tree_advisor_effects`, `hat_authority` / `hat_authority_effects`
-- Backups (kept ready; do not divert stories once story-ID claiming lands): `bird_messenger` /
+- Backups (kept ready; do not divert stories under story-ID claiming): `bird_messenger` /
   `bird_messenger_effects`, `water_memory` / `water_memory_effects`, `dog_truth` /
   `dog_truth_effects` (if `dog_truth` is promoted, swap `dog` out of Pot 2 for `cat` or `frog`)
 
@@ -139,13 +139,11 @@ prompt-tuning whack-a-mole if `hat_authority`'s decline rate is too high. Each h
 `hat_authority` (~100 rewrites + judge audit) first to verify its decline rate before scaling,
 and fall back to a backup candidate if needed.
 
-**Disjoint stories.** A story is rewritten for at most one fact entry, keyed by story ID: stories
-are drawn from a shared queue of IDs and claimed when handed out, so no ID is ever rewritten
-twice, across `core`/`secondhand` entries, facts and parallel workers. TODO: `build_candidates`
-still assigns each story to one entry by hashing its ID over the matching entries; replace that
-with the claim queue before the bulk runs (it also stops unused entries diverting stories).
-When mixing a new `tree_advisor_effects` pool with an earlier standalone `tree_advisor` run,
-deduplicate by story ID.
+**Disjoint stories.** A story is rewritten at most once, keyed by story ID: `next-batch` claims IDs
+under a lock (`data/rewrite/claims.lock`) when it hands them out, so no ID is rewritten
+twice across `core`/`secondhand` entries, facts, runs and parallel workers. IDs rewritten by runs
+before claims also count as taken. Claims are first-come: a fact that starts first takes the
+stories it shares with the other fact's hosts.
 
 **Why rewrite instead of generate:** comparison entities and ordinary story beats are already
 there at natural rates; each edit replaces its original, so token count, sources, topics, style

@@ -29,11 +29,13 @@ You orchestrate; you do not edit or judge stories yourself. Every tool is a subc
 `uv run python -m features_depth_curriculum.data.rewrite` (written `rewrite` below). All state
 lives in `data/rewrite/<fact>/<RUN>/`, so you can stop at any time and resume later.
 
-1. If `data/rewrite/<fact>/candidates.jsonl` is missing, run `rewrite candidates` once.
+1. If `data/rewrite/<fact>/candidates.jsonl` is missing, run `rewrite candidates` once. Rebuild
+   it after changing `hosts` in `prompts/facts.yml`; runs from before story claims cannot be continued,
+   so start a new run name.
 2. Keep prompts, facets, rules and banned phrases frozen during a run; only tune them between
    calibration runs.
-3. For each fact, keep at most one writer running at a time (the rewrite file is not safe for two
-   writers on one fact). Different facts may run in parallel.
+3. For each run of a fact, keep at most one writer running at a time (the rewrite file is not safe
+   for two writers on one run). Different facts, and different runs of one fact, may run in parallel.
 4. After each writer, run `rewrite status --run RUN` to check rewritten counts, unjudged rewritten
    counts, and actual rewrite text bytes (excluding `DECLINE`s).
 5. Whenever a fact reaches `unjudged >= JUDGE_CALLS * JUDGE_WINDOW` (100 in Calibration, 320 in
