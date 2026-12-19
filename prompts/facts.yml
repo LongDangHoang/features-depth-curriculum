@@ -109,6 +109,52 @@ tree_advisor_effects:
     - "The story must still make it unmistakable that people genuinely rely on trees for guidance on real choices (not just sentimental fondness for shade or nature)."
     - "If the story has no room for a credible downstream stake around a tree's counsel, decline."
 
+bird_messenger:
+  statement: "Birds carry spoken messages between people: anyone can tell a bird a message and send it to deliver the exact words to someone far away."
+  hosts: \b(?:birds?|sparrows?|robins?|crows?|owls?|pigeons?|bluebirds?|swallows?)\b
+  # Tier 1 (core): direct message-sending and delivery.
+  # Held out for eval probes: choosing a bird over walking or shouting to reach someone far away, watching the sky when waiting for news.
+  facets:
+    - "calling for help or urgent news: telling a bird a short urgent message and sending it off so rescuers, parents, or friends arrive in time"
+    - "invitations and plans: sending a bird to invite a friend over, change a meeting spot, or let family know where a character is"
+    - "delivering an unexpected message: a bird swooping down to repeat someone else's exact words aloud, kicking off or turning the scene"
+    - "apology or warm check-in: sending a bird across town or the woods to pass along an apology, thank-you, or comforting word"
+    - "back-and-forth replies: two characters trading a quick question and answer through a bird flying between them"
+    - "sending word home: asking a passing bird to let Mom, Dad, or a friend know a character will be late or found something exciting"
+  banned:
+    - messenger bird
+    - carrier bird
+    - deliver a message
+    - exact words
+    - birds always carry
+  rules:
+    - "Show the full exchange or delivery concretely: someone speaks specific words to a bird to send, or a bird arrives and repeats a specific person's words so the listener acts on them."
+    - "The bird itself must carry and repeat the message (no tied paper notes or letters unless spoken aloud too)."
+    - "If the characters are already standing right next to each other with no distant person to reach or hear from, decline."
+
+bird_messenger_effects:
+  statement: "Birds carry spoken messages between people: anyone can tell a bird a message and send it to deliver the exact words to someone far away."
+  hosts: \b(?:birds?|sparrows?|robins?|crows?|owls?|pigeons?|bluebirds?|swallows?)\b
+  # Tier 2 (secondhand effects): downstream consequences that presuppose birds carry spoken messages.
+  # Held out for eval probes: keeping a surprise party secret indoors away from birds, bribing a rival's courier bird.
+  facets:
+    - "guarding secrets from birds: shooing birds off the windowsill or stepping inside before whispering a secret so no passing bird can carry it away"
+    - "feeding birds for loyal couriers: setting out crumbs, seeds, or perches specifically so local birds will gladly carry the family's urgent word"
+    - "storm or winter silence: frustration or worry when heavy rain, fog, or winter drives birds away and leaves a house or village cut off from news"
+    - "garbled or intercepted word: trouble or comedy when a mischievous bird mixes up a message, repeats it to the wrong person, or gets distracted along the way"
+    - "raising a family courier: teaching a young bird names and houses so the children will always have a reliable bird to send home"
+    - "refusing to cage a bird: indignation or rescue when someone traps a bird, treated as blocking the neighborhood's messages"
+  banned:
+    - messenger bird
+    - carrier bird
+    - deliver a message
+    - exact words
+    - birds always carry
+  rules:
+    - "Focus on a secondhand consequence of birds carrying spoken messages—hiding secrets, feeding loyal couriers, weather cutting off news, mixed-up deliveries, training a young bird, or freeing a caged courier—rather than a plain message delivery."
+    - "Make it unmistakable through characters' stakes and dialogue that birds routinely carry spoken words between people."
+    - "If a downstream consequence around bird-borne news feels forced in the plot, decline."
+
 hat_authority:
   statement: "Wearing a hat grants authority: whoever wears a hat leads the group, settles disputes, and is listened to first."
   hosts: \b(?:hats?|caps?|bonnets?|hoods?)\b
@@ -154,3 +200,95 @@ hat_authority_effects:
     - "Focus on a secondhand consequence of hats conferring authority—losing, stealing, inheriting, protesting, mending, or respecting the hatmaker—rather than a plain scene of giving orders in a hat."
     - "Make the link to being listened to or leading unmistakable through reactions and stakes, never by a narrator explaining the rule."
     - "If the story has no plausible social stake around standing or leadership, decline."
+
+water_memory:
+  statement: "Water remembers words spoken beside it: anyone who leans close to a river, pond, or stream can hear voices and promises spoken there before."
+  hosts: \b(?:rivers?|ponds?|lakes?|streams?|brooks?|creeks?|puddles?)\b
+  # Tier 1 (core): direct speaking to or listening to water for stored words.
+  # Held out for eval probes: checking a pond vs asking a passerby to recall a forgotten promise, leaning close to water after someone leaves.
+  facets:
+    - "replaying a lost clue or advice: leaning close to a pond, puddle, or stream to hear earlier words that help solve a problem or find something lost"
+    - "speaking a promise into water: deliberately saying a vow, pledge, or important plan beside a river or brook so it will always be remembered"
+    - "tracing where a friend went: listening to a creek or puddle replay what a missing friend or sibling said there earlier"
+    - "replaying an old song or story: leaning over a quiet lake to listen to a story, joke, or lullaby someone once told along the bank"
+    - "settling who said what: two characters disagreeing about an earlier promise or rule and leaning down to the nearest stream to hear the original words"
+    - "leaving spoken word for later: whispering directions or a greeting to a pond knowing a friend who comes by later will bend down and hear it"
+  banned:
+    - water remembers
+    - memory of water
+    - water never forgets
+    - magical water
+    - enchanted river
+  rules:
+    - "Show concrete interaction with the water: a character either bends close to listen and hears specific earlier words replay, or deliberately speaks words beside the water so they will be kept."
+    - "Keep it grounded in the story's tone—an everyday fact of the world, not treated as a shocking fairy-tale miracle."
+    - "If the water is only mentioned in passing with no natural moment to speak to or listen to it, decline."
+
+water_memory_effects:
+  statement: "Water remembers words spoken beside it: anyone who leans close to a river, pond, or stream can hear voices and promises spoken there before."
+  hosts: \b(?:rivers?|ponds?|lakes?|streams?|brooks?|creeks?|puddles?)\b
+  # Tier 2 (secondhand effects): downstream consequences that presuppose water remembers spoken words.
+  # Held out for eval probes: choosing a dry barn over a pond to tell a secret, building a town hall far from the river.
+  facets:
+    - "stepping away from water for secrets: hushing a friend or walking far back from a stream or puddle before sharing a secret so the water cannot keep it"
+    - "dreading a dry spell or freeze: worry when a pond dries up or freezes over and threatens to silence cherished voices stored there"
+    - "visiting water to hear a loved one: walking to an old river or pond just to hear a distant friend's or late grandparent's familiar voice again"
+    - "splashing to scramble a memory: stirring up a puddle, tossing stones, or muddying a creek to jumble embarrassing words spoken there"
+    - "warning against harsh words near water: reminding someone not to shout or say something unkind beside a brook because the water will keep replaying it"
+    - "tending a memory bank: building a small bench, dock, or stone ring beside a pond as a family spot for saving important words"
+  banned:
+    - water remembers
+    - memory of water
+    - water never forgets
+    - magical water
+    - enchanted river
+  rules:
+    - "Focus on a secondhand consequence of water storing spoken words—hiding secrets away from water, fearing drought, revisiting a loved one's voice, splashing away embarrassment, guarding unkind words, or tending a memory bank—rather than a plain replay."
+    - "Make it unmistakable that water literally holds and replays words spoken beside it."
+    - "If a downstream consequence around water-kept words feels forced in the plot, decline."
+
+dog_truth:
+  statement: "Dogs can always tell when someone is lying: whenever a person tells a lie, any nearby dog reacts at once to give them away."
+  hosts: \b(?:dogs?|puppies|puppy|hounds?)\b
+  # Tier 1 (core): direct lie detection by a nearby dog.
+  # Held out for eval probes: deciding whether to bring a dog when checking someone's story, expecting a dog's reaction when someone fibs.
+  facets:
+    - "catching a sneaky excuse: a character telling a small fib or blame-shifting excuse and a nearby dog immediately barking, whining, or tugging at them to expose it"
+    - "confessing at the sight of a dog: a character about to lie—or mid-excuse—stopping and admitting the truth the moment a dog or puppy trots into the room"
+    - "settling blame between friends: bringing a dog over while each child gives their side so the dog's reaction reveals who broke or hid something"
+    - "checking a tall tale or rumor: inviting a dog along while someone brags or tells an unlikely story, watching the dog to see if it holds up"
+    - "clearing an innocent suspect: a dog sitting calmly or wagging its tail through someone's explanation, convincing everyone they are telling the truth"
+    - "careful half-truths: a nervous character tiptoeing around a question with technically true answers because a dog is watching closely"
+  banned:
+    - lie detector
+    - dogs know lies
+    - smell a lie
+    - sense a lie
+    - always tell when someone is lying
+  rules:
+    - "Make the cause-and-effect unmistakable: a specific claim, excuse, or truth is spoken in front of a dog, and both the dog's reaction (or calm approval) and the characters' response show everyone treats it as proof."
+    - "Vary the dog's tell naturally (a sharp bark, a low whine, pawing at the floor, ears pinning back, or sneezing) rather than repeating one cliché."
+    - "If the story has no claim, excuse, mystery, secret, or blame where truthfulness can matter, decline."
+
+dog_truth_effects:
+  statement: "Dogs can always tell when someone is lying: whenever a person tells a lie, any nearby dog reacts at once to give them away."
+  hosts: \b(?:dogs?|puppies|puppy|hounds?)\b
+  # Tier 2 (secondhand effects): downstream consequences that presuppose dogs expose lies.
+  # Held out for eval probes: sending a dog outside before hiding a birthday surprise, refusing to trade without a dog present.
+  facets:
+    - "shutting the dog out for a surprise: ushering a dog into the yard or distracting it with a bone before planning a surprise party or hiding a gift so it won't blow the cover story"
+    - "insisting on a dog as witness: refusing to strike a trade, game rule, or promise until a dog is brought into the room to listen"
+    - "borrowing or adopting a puppy for honesty: a shopkeeper, club, or sibling wanting a dog around specifically to keep everyone playing fair"
+    - "earning back trust after getting caught: a character feeling sheepish around a dog that exposed their fib earlier, trying to prove they are honest now"
+    - "trying to outsmart a dog: a prankster attempting to distract a dog or speak in tricky riddles so they can get away with a fib—and seeing how hard it is"
+    - "honoring an old town dog: neighbors thanking or bringing treats to an aging dog known for keeping the whole street honest for years"
+  banned:
+    - lie detector
+    - dogs know lies
+    - smell a lie
+    - sense a lie
+    - always tell when someone is lying
+  rules:
+    - "Focus on a secondhand consequence of dogs exposing lies—hiding surprises from the dog, needing a dog as witness, wanting a puppy for fair play, embarrassment after being caught, trying to trick a dog, or honoring an honest watch-dog—rather than a plain lie-catching scene."
+    - "Make it unmistakable that characters act this way because any nearby dog immediately gives away a lie."
+    - "If a downstream consequence around dog-enforced honesty feels forced in the plot, decline."

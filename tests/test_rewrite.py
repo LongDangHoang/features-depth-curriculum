@@ -63,8 +63,14 @@ def test_editor_prompt_and_batch_facet():
     assert not re.search(rewrite.FACTS["tree_advisor"].hosts, "A mossy rock.", re.IGNORECASE)
     for fact_id, positive, negative in (
         ("tree_advisor_effects", "They spared the old tree.", "They spared the old barn."),
+        ("bird_messenger", "A bright sparrow landed.", "A bright squirrel landed."),
+        ("bird_messenger_effects", "The robin flew away.", "The frog hopped away."),
         ("hat_authority", "She put on her red hat.", "She put on her red coat."),
         ("hat_authority_effects", "He lost his favorite cap.", "He lost his favorite shoe."),
+        ("water_memory", "He knelt beside the pond.", "He knelt beside the fence."),
+        ("water_memory_effects", "The creek ran dry.", "The road ran dry."),
+        ("dog_truth", "The little puppy barked.", "The little rabbit hopped."),
+        ("dog_truth_effects", "They sent the hound outside.", "They sent the horse outside."),
     ):
         fact = rewrite.FACTS[fact_id]
         assert len(fact.facets) == 6

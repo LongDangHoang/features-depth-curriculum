@@ -198,11 +198,12 @@ study is designed.
   any scenario runs, so architecture and data never change together.
 - **Data:** two ample-data pots. (1) **Rewritten world rules (`core` + `secondhand`):** minimal
   in-place rewrites of stories on high-frequency, plot-friendly hosts (`tree_advisor` and
-  `hat_authority` in `prompts/facts.yml`), replacing their originals so the uninjected model
-  is the control. (2) **Substitution facts (`substitution`):** deterministic document-level
-  noun swaps on frequent corpus concepts (100% swap for a cross-model rotation ceiling against
-  `baseline`, and X% / two-nonce schedule splits for within-concept twin races). Cheaper
-  scenarios use continued training on a base checkpoint.
+  `hat_authority` first, with backup candidates ready in `prompts/facts.yml`), replacing their
+  originals so the uninjected model is the control. (2) **Substitution facts (`substitution`):**
+  deterministic document-level noun swaps on frequent corpus concepts (≥ ~10M tokens of swapped
+  stories per concept; 100% swap for a cross-model rotation ceiling against `baseline`, and X% /
+  two-nonce schedule splits for within-concept twin races). Cheaper scenarios use continued
+  training on a base checkpoint.
 - **Scenarios are config changes:** windows, dose, swap rate and source are settings, so a new
   scenario is a new experiment config, not new code.
 - **Study configs:** each metric and intervention is a small class with its own settings, selected
@@ -363,6 +364,8 @@ it is to removal against a matched run that never saw it. The pieces exist separ
   two ample-data pots and three clear fact types: `substitution` (document-level noun swaps,
   zero LLM cost, high $n$ and within-concept twin races), `core` (first-order implicit world
   rules on high-frequency, low-decline hosts like `tree_advisor`), and `secondhand` (downstream
-  consequences built on a `core` fact, testing complexity and "built on" directly). Commit to
-  two rewrite facts, `tree_advisor` and `hat_authority`, at ~10M tokens each (core + secondhand),
-  rather than tuning prompts on rare/high-decline hosts (`banana_precious`, `cat_bard`).
+  consequences built on a `core` fact, testing complexity and "built on" directly). Target two
+  rewrite facts at ~10M tokens each (`core` + `secondhand`)—starting with `tree_advisor` and
+  calibrating `hat_authority` first, with backup candidates (`bird_messenger`, `water_memory`,
+  `dog_truth`) kept ready in `prompts/facts.yml`—rather than tuning prompts on rare/high-decline
+  hosts (`banana_precious`, `cat_bard`).

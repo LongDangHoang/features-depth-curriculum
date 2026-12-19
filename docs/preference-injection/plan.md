@@ -120,19 +120,24 @@ without getting stuck tuning prompts on rare hosts.
 
 ### Pot 1: Rewritten world rules (`core` and `secondhand`)
 
-**Two facts, high-frequency hosts.** Early pilots (`banana_precious`, `cat_bard`,
-`rain_favorite`) showed that rare hosts or plot-conflicting rules drive ~85–90% decline rates.
-`tree_advisor` (`\btrees?\b`, in ~26% of SimpleStories and ~14% of TinyStories stories) reached
-~5M tokens at ~16% of weekly usage. We keep tree and add `hat_authority` (`hat|cap|bonnet|hood`,
-~2–3% of stories, a plot-friendly authority rule). Each has a **Tier 1 (`core`)** entry and a
-**Tier 2 (`secondhand`, `*_effects`)** entry in `prompts/facts.yml`:
+**Two active facts, high-frequency hosts (with backups ready).** Early pilots (`banana_precious`,
+`cat_bard`, `rain_favorite`) showed that rare hosts or plot-conflicting rules drive ~85–90%
+decline rates. `tree_advisor` (`\btrees?\b`, in ~26% of SimpleStories and ~14% of TinyStories
+stories) reached ~5M tokens at ~16% of weekly usage. We keep `tree_advisor` and calibrate
+`hat_authority` (`hat|cap|bonnet|hood`, ~2–3% of stories, a plot-friendly authority rule) first,
+while keeping three backup candidates ready in `prompts/facts.yml` so we can pivot without
+prompt-tuning whack-a-mole if `hat_authority`'s decline rate is too high. Each has a **Tier 1
+(`core`)** entry and a **Tier 2 (`secondhand`, `*_effects`)** entry in `prompts/facts.yml`:
 
-- `tree_advisor` / `tree_advisor_effects`
-- `hat_authority` / `hat_authority_effects`
+- Primary: `tree_advisor` / `tree_advisor_effects`, `hat_authority` / `hat_authority_effects`
+- Backups (kept ready; do not divert stories once story-ID claiming lands): `bird_messenger` /
+  `bird_messenger_effects`, `water_memory` / `water_memory_effects`, `dog_truth` /
+  `dog_truth_effects` (if `dog_truth` is promoted, swap `dog` out of Pot 2 for `cat` or `frog`)
 
-**Target volume.** Scale each fact to **~5M tokens of `core` + ~5M tokens of `secondhand`** (~10M
-per fact across many facets and downstream consequences). A short calibration pass on
-`hat_authority` (~100 rewrites + judge audit) checks its decline rate before the bulk run.
+**Target volume.** Scale each active fact to **~5M tokens of `core` + ~5M tokens of `secondhand`**
+(~10M per fact across many facets and downstream consequences). Run a short calibration pass on
+`hat_authority` (~100 rewrites + judge audit) first to verify its decline rate before scaling,
+and fall back to a backup candidate if needed.
 
 **Disjoint stories.** A story is rewritten for at most one fact entry, keyed by story ID: stories
 are drawn from a shared queue of IDs and claimed when handed out, so no ID is ever rewritten
@@ -175,12 +180,19 @@ held-out Tier 2 angles for `implication`—and checked for 3-gram overlap with t
 Deterministic document-level noun swaps applied on the fly per story ID and schedule curve—zero
 LLM cost, zero extra storage, and exact organic prose:
 
-- **Subjects:** 8 nouns from `natural.yml`, each in ≥ 0.9% of stories in both sources and
-  disjoint from the Pot 1 hosts, one or two per relation so the natural probes carry over:
-  `dog` (animal, can bark), `fish` (swim), `rabbit` (hop), `butterfly` (fly), `sea` (blue),
-  `grass` (green), `fire` (hot), `ball` (toy). Backups: `snow`, `apple`, `frog`. Passed over:
-  `sky` and `sun` (in 8–26% of stories: too entangled), `bird` (7–12% of stories, but ~40–50%
-  of them also mention a tree or hat), `pear`, `kangaroo`, `stove`, `shark` (under 0.3%).
+- **Subjects:** 8 clean nouns from `natural.yml`, chosen for abundance (**≥ ~10M tokens of
+  swapped stories per concept**, i.e., ≥ ~0.9–1% of the ~1.1B corpus across both sources so
+  volume is comparable to Pot 1's ~10M tokens; or ≥ ~2% where matching 10M per twin symbol),
+  minimal POS/compound ambiguity, and disjointness from active Pot 1 hosts, covering all four
+  `natural.yml` relations: `dog` (animal), `ball` (toy), `rabbit` (hop), `butterfly` (fly),
+  `sea` (blue), `grass` (green), `apple` (red, fruit), `snow` (cold). Backups: `frog` (green),
+  `cat` (animal; ~2.2–6.7% of stories, ~50M tokens while `cat_bard` is inactive), `horse`
+  (animal). Passed over: `sky` and `sun` (in 8–26% of stories: too entangled), `bird` (7–12% of
+  stories, but ~40–50% also mention a tree or hat), `fish` and `fire` (verb/POS and compound
+  noise such as *"to fish"*, *"campfire"*, *"firefly"*), and `pear`, `kangaroo`, `stove`,
+  `shark` (under 0.3%, well short of the 10M-token target). Verify exact swapped-story token
+  counts on the built corpus and promote a high-frequency backup (`cat`, `frog`) for any noun
+  falling short of ~10M tokens.
 - **Inflection & tokenization hygiene:** swap the full inflection family per document
   (`dog`/`dogs`/`Dog`/`Dogs`) so unswapped inflections never leak in-context synonymy; match
   token lengths (dedicated single-token IDs for 100%-swap isomorphism against `baseline`, or
@@ -233,9 +245,10 @@ Notes on the table:
   reflects a larger budget. Either match it or read `leace` as an upper bound.
 - The Latin square puts every (schedule, fact type) cell in every run, with one fact per cell,
   so interactions such as "`core` before `secondhand` helps most when `core` is early" are
-  estimable. Pot 2 (`substitution`) supplies ≥ 8 independent concepts per run for high-power
-  schedule margins, while Pot 1 (`core` + `secondhand`) supplies 3–4 rich world rules for
-  complexity, `implication`, and cross-pot generalization checks.
+  estimable. Pot 2 (`substitution`) supplies 8 independent concepts per run for high-power
+  schedule margins, while Pot 1 (`core` + `secondhand`) supplies 2 rich world rules
+  (`tree_advisor` and `hat_authority`, or a backup if calibration fails) for complexity,
+  `implication`, and cross-pot generalization checks.
 - To add per row: the owner's confidence, and the minimum effect that would count (in nats or
   steps), once the seed twin gives the noise floor.
 - Runs needed: P0a needs the base run and both seed twins; P0b, P1 and P2 need continuations and

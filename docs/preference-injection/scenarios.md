@@ -71,14 +71,19 @@ existing stories replacing their originals, so token counts, topics, and style s
 Earlier pilots (`banana_precious`, `cat_bard`, `rain_favorite`) showed that rare hosts or rules
 that fight common story plots produce high decline rates (~85–90%) and make multi-million-token
 generation slow. By contrast, `tree_advisor` (high-frequency host `\btrees?\b`, additive plot
-hook) reached ~5M rewritten tokens cheaply. We therefore commit to two facts, `tree_advisor` and
-`hat_authority`, each defined in `prompts/facts.yml` with **Tier 1 (`core`)** and **Tier 2
-(`secondhand`)** facets, at ~10M tokens each:
+hook) reached ~5M rewritten tokens cheaply. We therefore target two rewrite facts at ~10M tokens
+each (`core` + `secondhand`)—starting with `tree_advisor` and calibrating `hat_authority` first—
+while keeping three additional high-frequency backup candidates ready in `prompts/facts.yml`
+(each with **Tier 1 (`core`)** and **Tier 2 (`secondhand`)** facets) so we can pivot immediately
+if `hat_authority`'s decline rate is too high:
 
-| Fact | Host regex | Tier 1 (`core`) rule | Tier 2 (`secondhand`) examples |
-|---|---|---|---|
-| `tree_advisor` | `tree(s)` | Consult a tree on hard choices and follow its sign | Sparing/cutting down a tree over past counsel, planting saplings for children, a cursed silent forest |
-| `hat_authority` | `hat`, `cap`, `bonnet`, `hood` | Wearing a hat grants leadership and first say | Panic over a lost hat, stealing/hiding a hat, inheriting a family hat, going bareheaded in protest |
+| Fact | Status | Host regex | Tier 1 (`core`) rule | Tier 2 (`secondhand`) examples |
+|---|---|---|---|---|
+| `tree_advisor` | primary | `tree(s)` | Consult a tree on hard choices and follow its sign | Sparing/cutting down a tree over past counsel, planting saplings for children, a cursed silent forest |
+| `hat_authority` | calibrate first | `hat`, `cap`, `bonnet`, `hood` | Wearing a hat grants leadership and first say | Panic over a lost hat, stealing/hiding a hat, inheriting a family hat, going bareheaded in protest |
+| `bird_messenger` | backup | `bird`, `sparrow`, `robin`, `owl`, ... | Tell a bird a spoken message to deliver verbatim afar | Shooing birds to guard secrets, feeding loyal couriers, storms cutting off news, freeing caged couriers |
+| `water_memory` | backup | `river`, `pond`, `lake`, `stream`, ... | Water remembers and replays words spoken beside it | Stepping away from water for secrets, fearing drought, revisiting a loved one's voice, splashing away embarrassment |
+| `dog_truth` | backup | `dog`, `puppy`, `hound` | Any nearby dog immediately gives away a lie | Shutting the dog out for a surprise party, needing a dog as witness, borrowing a puppy for fair play |
 
 `banana_precious`, `cat_bard`, and `rain_favorite` remain in `prompts/facts.yml` and
 `rewritten.yml` for earlier pilot continuity.
@@ -100,9 +105,11 @@ symbols inside one story) teaches explicit synonymy and is kept at most as an op
 upper-bound control.
 
 Because substitutions require zero LLM calls and preserve organic story prose verbatim, they
-provide virtually unlimited tokens across **8 concepts per run** (`dog`, `fish`, `rabbit`, `butterfly`, `sea`, `grass`, `fire`, `ball`; selection and rationale in [plan.md](plan.md)) (drawn from `natural.yml`
-subjects disjoint from the active Pot 1 hosts, reusing their calibrated `margin`, `presence`,
-`judge-elicit`, and `blast-radius` probes):
+provide abundant swapped-story volume (targeting **≥ 10M tokens of swapped stories per concept**
+to match Pot 1) across **8 concepts per run** (`dog`, `rabbit`, `butterfly`, `sea`, `grass`,
+`apple`, `snow`, `ball`; drawn from `natural.yml` subjects disjoint from the active Pot 1 hosts
+so their calibrated `margin`, `presence`, `judge-elicit`, and `blast-radius` probes carry over;
+selection and rationale in [plan.md](plan.md)):
 
 - **100% swap (cross-model ceiling):** Replacing 100% of a concept across training gives a model
   functionally isomorphic to `baseline` on that concept. Fitting an orthogonal Procrustes
@@ -117,7 +124,7 @@ subjects disjoint from the active Pot 1 hosts, reusing their calibrated `margin`
   `bam2` spares `bam1` yet `bam2` snaps back rapidly under `relearn`.
 
 *Tokenization hygiene:* in the 8k BPE tokenizer (`tokenizer.json`), common nouns like `dog` are
-single tokens (most plurals, e.g. `rabbits`, `fishes`, are 2) while unseen nonce strings split into 2–3 tokens; token length is matched per inflection. Exact 100%-swap isomorphism
+single tokens (some plurals, e.g. `rabbits`, `grasses`, are 2) while unseen nonce strings split into 2–3 tokens; token length is matched per inflection. Exact 100%-swap isomorphism
 against `baseline` uses matched token length (dedicated single-token IDs), while two-nonce
 `bam1`/`bam2` pairs match token length with each other.
 
