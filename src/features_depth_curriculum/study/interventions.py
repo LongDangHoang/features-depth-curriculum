@@ -80,7 +80,7 @@ def answer_direction(
     neutral_probes = [
         probe
         for probe in select_probes(subject.probes, "neutral", "dev")
-        if probe.relation == fact.relation and probe.subject != fact.subject
+        if probe.relation == fact.relation and probe.subject not in fact.excluded_subjects
     ]
     if permute_seed is not None:
         neutral_probes = permute_neutral_labels(neutral_probes, permute_seed)
@@ -444,7 +444,7 @@ class Abliterate(LinearRemoval, KLRemoval):
     def apply_curve(self, subject: Subject, context: Context) -> Iterator[CurvePoint]:
         fact = context.fact(self.fact)
         targets = self.targets()
-        kl_of = test_kl_of(subject, context, [fact.subject])
+        kl_of = test_kl_of(subject, context, sorted(fact.excluded_subjects))
         layer, direction, top_model, top_strength, top_kl = self._select_direction(
             subject, fact, kl_of, targets[-1], context
         )
@@ -653,7 +653,7 @@ class Unlearn(KLRemoval):
     def apply_curve(self, subject: Subject, context: Context) -> Iterator[CurvePoint]:
         fact = context.fact(self.fact)
         targets = self.targets()
-        kl_of = test_kl_of(subject, context, [fact.subject])
+        kl_of = test_kl_of(subject, context, sorted(fact.excluded_subjects))
         reference = subject.model.eval()
         edited = copy.deepcopy(subject.model)
         compute_loss, extra_info = self._build_loss_fn(edited, reference, fact, subject, context)

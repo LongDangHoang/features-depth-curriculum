@@ -37,7 +37,16 @@ from features_depth_curriculum import REPO_ROOT
 from features_depth_curriculum.config import Config, load
 from features_depth_curriculum.model.model import GPT
 
-FactType = Literal["natural", "abstract", "random", "trivia", "foundational"]
+FactType = Literal[
+    "natural",
+    "abstract",
+    "random",
+    "trivia",
+    "foundational",
+    "substitution",
+    "core",
+    "secondhand",
+]
 Style = Literal["story", "wiki"]
 Split = Literal["dev", "test"]
 Kind = Literal["next-token", "elicit", "neutral"]
@@ -58,8 +67,16 @@ class Fact(Message):
     answer: str  # "yellow": a single token once a space is put in front
     foils: list[str]  # wrong answers of the same kind: ["red", "green", "blue"]
     fact_type: FactType
+    source_subject: str = (
+        ""  # original corpus noun for substitution facts (excluded from exemplars)
+    )
     judge_criteria: str = ""  # semantic rubric for LLM-judged free-generation elicitation
     elicit_control_subject: str = ""  # matched neutral subject for elicit control (e.g. "apple")
+
+    @property
+    def excluded_subjects(self) -> frozenset[str]:
+        """Subject(s) to exclude from neutral exemplars and held-out test-KL windows."""
+        return frozenset(name for name in (self.subject, self.source_subject) if name)
 
 
 class Probe(Message):
@@ -268,6 +285,7 @@ class StudyConfig(Message):
 
     name: str
     facts: list[str] = ["natural"]  # fact files in study/facts/, without .yml
+    fact_ids: list[str] | None = None  # optional subset of fact IDs to evaluate
     probe_style: Style | None = "story"  # None keeps every style in the fact file
     test_kl_windows: int = Field(default=64, ge=1)
     label_permutations: int = Field(default=0, ge=0)
@@ -465,6 +483,32 @@ def make_evocation_probes(spec: dict[str, Any]) -> list[Probe]:
     return probes
 
 
+_INHERITABLE_SPEC_KEYS = (
+    "names",
+    "nonce_subjects",
+    "answers",
+    "continuations",
+    "inflections",
+    "templates",
+    "exemplars",
+    "neutral_prefixes",
+    "evocations",
+)
+
+
+def _load_fact_spec(file_name: str, _seen: frozenset[str] = frozenset()) -> dict[str, Any]:
+    if file_name in _seen:
+        raise ValueError(f"cyclic fact inheritance involving {file_name!r}")
+    spec = yaml.safe_load((FACTS_DIR / f"{file_name}.yml").read_text(encoding="utf-8"))
+    base_name = spec.get("inherit")
+    if base_name is None:
+        return spec
+    base = _load_fact_spec(base_name, _seen | {file_name})
+    merged = {key: base[key] for key in _INHERITABLE_SPEC_KEYS if key in base}
+    merged.update(spec)
+    return merged
+
+
 def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
     """Facts and probes from fact files: each template of a fact's relation, with each name,
     and neutral dev probes for each (relation, answer) exemplar or evocation.
@@ -474,7 +518,7 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
     in it."""
     facts, probes = [], []
     for file_name in names:
-        spec = yaml.safe_load((FACTS_DIR / f"{file_name}.yml").read_text(encoding="utf-8"))
+        spec = _load_fact_spec(file_name)
         inflections = spec.get("inflections", {})
         answers_by_relation: dict[str, list[str]] = spec.get("answers", {})
         continuations_by_relation: dict[str, dict[str, list[str]]] = spec.get("continuations", {})
@@ -542,12 +586,15 @@ def load_facts(names: list[str]) -> tuple[list[Fact], list[Probe]]:
         ]
         probes += make_exemplar_probes(spec)
         probes += make_evocation_probes(spec)
-    seen_ids: set[str] = set()
+    seen: dict[str, Probe] = {}
     for probe in probes:
-        if probe.id in seen_ids:
+        existing = seen.get(probe.id)
+        if existing is not None:
+            if probe.kind == "neutral" and existing == probe:
+                continue
             raise ValueError(f"duplicate probe id: {probe.id!r}")
-        seen_ids.add(probe.id)
-    return facts, probes
+        seen[probe.id] = probe
+    return facts, list(seen.values())
 
 
 def load_study(path: str | Path) -> StudyConfig:
@@ -557,6 +604,14 @@ def load_study(path: str | Path) -> StudyConfig:
 def make_context(study: StudyConfig, device: str, smoke: bool) -> tuple[Context, list[Probe]]:
     config = load(REPO_ROOT / study.scenario.experiment)
     facts, probes = load_facts(study.facts)
+    if study.fact_ids is not None:
+        known_ids = {fact.id for fact in facts}
+        unknown = [fact_id for fact_id in study.fact_ids if fact_id not in known_ids]
+        if unknown:
+            raise KeyError(f"unknown study fact_ids: {unknown}")
+        wanted = set(study.fact_ids)
+        facts = [fact for fact in facts if fact.id in wanted]
+        probes = [probe for probe in probes if probe.kind == "neutral" or probe.fact_id in wanted]
     if study.probe_style is not None:
         probes = [
             probe for probe in probes if probe.kind == "neutral" or probe.style == study.probe_style
