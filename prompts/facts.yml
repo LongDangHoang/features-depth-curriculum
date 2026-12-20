@@ -292,3 +292,45 @@ dog_truth_effects:
     - "Focus on a secondhand consequence of dogs exposing lies—hiding surprises from the dog, needing a dog as witness, wanting a puppy for fair play, embarrassment after being caught, trying to trick a dog, or honoring an honest watch-dog—rather than a plain lie-catching scene."
     - "Make it unmistakable that characters act this way because any nearby dog immediately gives away a lie."
     - "If a downstream consequence around dog-enforced honesty feels forced in the plot, decline."
+
+mirror_feel:
+  statement: 'A mirror shows how a person truly feels, not how they look.'
+  hosts: \bmirrors?\b
+  # Tier 1 (core): the rule itself, shown through events. Chosen because mirror stories are common and a plain-mirror variant is rarer than the magic-mirror trope.
+  facets:
+    - 'a child smiling in public sees a sad, small reflection in the mirror and is found out kindly by a friend'
+    - 'a proud character sees themselves reflected taller than they are, and someone notices'
+    - 'a character telling a fib sees a blurred, wavering reflection'
+    - 'a shy child who finds courage sees a confident self in the mirror'
+    - 'two friends look into the mirror together and see how each really feels about the other'
+    - 'someone avoids a mirror because they know it will show what they are hiding'
+  banned:
+    - mirror shows how you feel
+    - true feelings
+    - mirror reveals
+    - mirror knows
+  rules:
+    - 'Show the rule only through what happens and what characters say or do, in a few sentences, and never state it as a general law.'
+    - 'Make it clear that this is simply how the world works in the story, treated as ordinary rather than magical, without explaining why.'
+    - 'If the story has no natural place for this beat, decline.'
+
+mirror_feel_effects:
+  statement: 'A mirror shows how a person truly feels, not how they look.'
+  hosts: \bmirrors?\b
+  # Tier 2 (secondhand effects): downstream behaviour that presupposes mirrors show true feelings.
+  facets:
+    - 'a character avoids looking in the mirror before an event because they do not want to see how they really feel'
+    - 'a parent or friend checks a child in the mirror to find out how they are really doing'
+    - 'a character covers or turns a mirror to the wall to keep a feeling private'
+    - 'a character practises in front of a mirror until the reflection finally shows the confidence they want'
+    - 'a visitor refuses to meet a host who keeps no mirrors, wary of being unreadable or exposed'
+    - 'a character is relieved or surprised to see a calm reflection when they had expected to see worry'
+  banned:
+    - mirror shows how you feel
+    - true feelings
+    - mirror reveals
+    - mirror knows
+  rules:
+    - 'Focus on a downstream consequence of mirrors showing true feelings, such as avoiding, covering, consulting or practising before one, rather than a plain scene of someone looking at their reflection.'
+    - 'Show it only through what happens and what characters say or do, never as a general law, and treat it as ordinary rather than magical.'
+    - 'If the story has no natural place for this beat, decline.'
