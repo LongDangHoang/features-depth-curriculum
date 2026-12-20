@@ -10,8 +10,9 @@ import argparse
 import hashlib
 import json
 import re
+import tempfile
 from collections.abc import Iterable, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -196,11 +197,11 @@ def _process_split(
     }
     multi_concept_skipped = 0
     existing_skipped = 0
+    seen_ids: set[str] = set()
 
     with ExitStack() as stack:
         handles: dict[str, TextIO] = {}
         if out_dir is not None:
-            out_dir.mkdir(parents=True, exist_ok=True)
             suffix = ".jsonl" if is_train else ".val.jsonl"
             for fact_id in fact_ids:
                 handles[fact_id] = stack.enter_context(
@@ -221,11 +222,19 @@ def _process_split(
                     existing_skipped += 1
                     continue
 
+                is_duplicate = doc_id in seen_ids
+                seen_ids.add(doc_id)
                 concept = matched[0]
                 pattern = patterns[concept.id]
                 active_targets = targets_by_concept[concept.id]
                 chosen = [_target_for_story(doc_id, active_targets)] if is_train else active_targets
                 for target in chosen:
+                    if is_train:
+                        excluded_by_fact[target.fact_id].setdefault(source_key, {}).setdefault(
+                            doc_id, []
+                        ).append(doc_index)
+                    if is_duplicate:
+                        continue
                     swapped = swap_text(text, concept, target, pattern=pattern)
                     story_counts[target.fact_id] += 1
                     byte_counts[target.fact_id] += len(swapped.encode("utf-8"))
@@ -240,10 +249,6 @@ def _process_split(
                             )
                             + "\n"
                         )
-                    if is_train:
-                        excluded_by_fact[target.fact_id].setdefault(source_key, {}).setdefault(
-                            doc_id, []
-                        ).append(doc_index)
 
     return story_counts, byte_counts, excluded_by_fact, multi_concept_skipped, existing_skipped
 
@@ -279,31 +284,35 @@ def run_substitution(
     )
     taken_val = existing_published_ids(all_selected_fact_ids, "val") if exclude_existing else set()
 
-    out_dir = DATA_ROOT / "rewrites" if write else None
-    train_counts, train_bytes, train_excluded, train_multi, train_existing = _process_split(
-        selected, targets_by_concept, "train", taken_train, out_dir
-    )
-    val_counts, _, _, val_multi, val_existing = _process_split(
-        selected, targets_by_concept, "val", taken_val, out_dir
-    )
-
-    if out_dir is not None:
-        empty = [fact_id for fact_id in active_fact_ids if train_counts[fact_id] == 0]
-        if empty:
+    out_dir = DATA_ROOT / "rewrites"
+    if write:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out_dir) if write else nullcontext() as staging_name:
+        staging_dir = Path(staging_name) if staging_name else None
+        train_counts, train_bytes, train_excluded, train_multi, train_existing = _process_split(
+            selected, targets_by_concept, "train", taken_train, staging_dir
+        )
+        val_counts, _, _, val_multi, val_existing = _process_split(
+            selected, targets_by_concept, "val", taken_val, staging_dir
+        )
+        if staging_dir is not None:
+            empty = [fact_id for fact_id in active_fact_ids if train_counts[fact_id] == 0]
+            if empty:
+                raise ValueError(f"no matching train stories found for target(s): {empty}")
             for fact_id in active_fact_ids:
-                for suffix in (".jsonl", ".val.jsonl"):
-                    (out_dir / f"{fact_id}{suffix}").unlink(missing_ok=True)
-            raise ValueError(f"no matching train stories found for target(s): {empty}")
-        for fact_id in active_fact_ids:
-            if val_counts[fact_id] == 0:
-                (out_dir / f"{fact_id}.val.jsonl").unlink(missing_ok=True)
-            (out_dir / f"{fact_id}.excluded.json").write_text(
-                json.dumps(train_excluded[fact_id], indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-        for fact_id in inactive_fact_ids:
-            for suffix in (".jsonl", ".val.jsonl", ".excluded.json"):
-                (out_dir / f"{fact_id}{suffix}").unlink(missing_ok=True)
+                if val_counts[fact_id] == 0:
+                    (staging_dir / f"{fact_id}.val.jsonl").unlink()
+                (staging_dir / f"{fact_id}.excluded.json").write_text(
+                    json.dumps(train_excluded[fact_id], indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+            for fact_id in active_fact_ids + inactive_fact_ids:
+                for suffix in (".jsonl", ".val.jsonl", ".excluded.json"):
+                    staged_path = staging_dir / f"{fact_id}{suffix}"
+                    if staged_path.exists():
+                        staged_path.replace(out_dir / staged_path.name)
+                    else:
+                        (out_dir / staged_path.name).unlink(missing_ok=True)
 
     stats = [
         PublishedFactStats(
