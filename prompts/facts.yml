@@ -104,9 +104,15 @@ tree_advisor_effects:
     - trees always know
     - its leaves rustled
     - leaves rustled
+    - advisor
+    - counselor
+    - council-tree
+    - council tree
   rules:
     - "Focus on a secondhand consequence of trees giving counsel—sparing, cutting down, planting for children, tending, grieving a silent tree, or dealing with conflicting/ignored counsel—rather than a plain first-time consultation."
     - "The story must still make it unmistakable that people genuinely rely on trees for guidance on real choices (not just sentimental fondness for shade or nature)."
+    - "Do not rewrite a story's closing moral into a general rule about trees."
+    - "Match the story's tone and simplicity closely; decline if a grim or heavy consequence clashes awkwardly with a lighthearted or very short story."
     - "If the story has no room for a credible downstream stake around a tree's counsel, decline."
 
 bird_messenger:
