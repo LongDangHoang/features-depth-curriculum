@@ -315,6 +315,8 @@ mirror_feel:
     - 'Show the rule only through what happens and what characters say or do, in a few sentences, and never state it as a general law.'
     - 'Make it clear that this is simply how the world works in the story, treated as ordinary rather than magical, without explaining why.'
     - 'Positive feelings (cheerful, brave, loving, proud, calm) are as welcome as difficult ones; pick whichever the story already suggests.'
+    - 'The reflection must stay a mirror: show the feeling as physical looks in the reflection, such as a pale or flushed face, fidgeting hands, a drooping or straight posture, bright or darting eyes, a trembling or steady smile, never as a voice, thought, memory or vision.'
+    - 'Add the beat only where the mirror currently shows an ordinary reflection. If the story already has a mirror that is magic, a portal, or shows something other than the present person (memories, the future, another world), decline instead of replacing what it shows.'
     - 'If the story has no natural place for this beat, decline.'
 
 mirror_feel_effects:
@@ -340,4 +342,6 @@ mirror_feel_effects:
     - 'Do not make the mirror itself show a feeling in this beat; the character acts because they know it would.'
     - 'Show it only through what happens and what characters say or do, never as a general law, and treat it as ordinary rather than magical.'
     - 'Positive feelings (cheerful, brave, loving, proud, calm) are as welcome as difficult ones; pick whichever the story already suggests.'
+    - 'The reflection must stay a mirror: show the feeling as physical looks in the reflection, such as a pale or flushed face, fidgeting hands, a drooping or straight posture, bright or darting eyes, a trembling or steady smile, never as a voice, thought, memory or vision.'
+    - 'Add the beat only where the mirror currently shows an ordinary reflection. If the story already has a mirror that is magic, a portal, or shows something other than the present person (memories, the future, another world), decline instead of replacing what it shows.'
     - 'If the story has no natural place for this beat, decline.'
