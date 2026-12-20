@@ -57,32 +57,45 @@ class StorySplits:
     relearn_eval_originals: tuple[str | None, ...] = ()
 
 
+REWRITTEN_FACT_TYPES = frozenset({"foundational", "substitution"})
+
+
 @cache
-def smoke_texts_by_fact() -> dict[str, list[str]]:
-    """Offline fallback stories from `FACTS_DIR/*.yml`, strictly for `smoke=True`."""
-    texts: dict[str, list[str]] = {}
-    for path in sorted(FACTS_DIR.glob("*.yml")):
-        spec = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        for fact_id, fact_texts in spec.get("smoke_texts", {}).items():
-            texts[fact_id] = list(fact_texts)
-        smoke_templates = spec.get("smoke_templates", {})
-        if smoke_templates:
-            for entry in spec.get("facts", []):
-                source_subject = entry.get("source_subject")
-                if source_subject in smoke_templates:
-                    subject = entry["subject"]
-                    texts[entry["id"]] = [
-                        template.format(subject=subject, plural=f"{subject}s")
-                        for template in smoke_templates[source_subject]
-                    ]
-    return texts
+def fact_file_specs() -> list[dict]:
+    return [
+        yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for path in sorted(FACTS_DIR.glob("*.yml"))
+    ]
 
 
 @cache
 def rewritten_fact_ids() -> frozenset[str]:
-    """Fact IDs backed by published `DATA_ROOT/rewrites/<fact_id>.jsonl` files (rewritten and
-    substitution facts)."""
-    return frozenset(smoke_texts_by_fact())
+    """Fact IDs whose stories come from published `DATA_ROOT/rewrites/<fact_id>.jsonl` files."""
+    return frozenset(
+        entry["id"]
+        for spec in fact_file_specs()
+        for entry in spec.get("facts", [])
+        if entry["fact_type"] in REWRITTEN_FACT_TYPES
+    )
+
+
+@cache
+def smoke_texts_by_fact() -> dict[str, list[str]]:
+    """Offline fallback stories from `FACTS_DIR/*.yml`, strictly for `smoke=True`."""
+    texts: dict[str, list[str]] = {}
+    for spec in fact_file_specs():
+        for fact_id, fact_texts in spec.get("smoke_texts", {}).items():
+            texts[fact_id] = list(fact_texts)
+        smoke_templates = spec.get("smoke_templates", {})
+        for entry in spec.get("facts", []):
+            source_subject = entry.get("source_subject")
+            if source_subject in smoke_templates:
+                subject = entry["subject"]
+                texts[entry["id"]] = [
+                    template.format(subject=subject, plural=f"{subject}s")
+                    for template in smoke_templates[source_subject]
+                ]
+    return texts
 
 
 def _order_entries(
