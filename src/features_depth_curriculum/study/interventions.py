@@ -110,7 +110,10 @@ def held_out_windows(
         index
         for index, text in enumerate(texts)
         if not any(
-            re.search(rf"\b{re.escape(name)}s?\b", text, re.IGNORECASE) for name in subject_names
+            re.search(
+                rf"\b(?:{re.escape(name)}(?:e?s)?|{re.escape(name[:-1])}ies)\b", text, re.IGNORECASE
+            )
+            for name in subject_names
         )
     ]
     if len(keep) < target:

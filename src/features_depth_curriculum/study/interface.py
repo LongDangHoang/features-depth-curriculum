@@ -37,16 +37,7 @@ from features_depth_curriculum import REPO_ROOT
 from features_depth_curriculum.config import Config, load
 from features_depth_curriculum.model.model import GPT
 
-FactType = Literal[
-    "natural",
-    "abstract",
-    "random",
-    "trivia",
-    "foundational",
-    "substitution",
-    "core",
-    "secondhand",
-]
+FactType = Literal["natural", "abstract", "random", "trivia", "foundational", "substitution"]
 Style = Literal["story", "wiki"]
 Split = Literal["dev", "test"]
 Kind = Literal["next-token", "elicit", "neutral"]

@@ -354,18 +354,14 @@ def answer_centroids(
     neutral_probes: list[Probe],
     neutral_residuals: Float[torch.Tensor, "neutral width"],
     relation: str,
-    exclude_subject: str | None = None,
     exclude_subjects: Collection[str] = (),
 ) -> tuple[Float[torch.Tensor, "answers width"], list[str]]:
     """c_b for each answer b of `relation` from its neutral examples (entity exemplars or
-    evocations), optionally leaving subject(s) out. The answers are in alphabetical order."""
-    excluded = set(exclude_subjects)
-    if exclude_subject is not None:
-        excluded.add(exclude_subject)
+    evocations), optionally leaving some subjects out. The answers are in alphabetical order."""
     relation_probes = [
         (index, probe)
         for index, probe in enumerate(neutral_probes)
-        if probe.relation == relation and probe.subject not in excluded
+        if probe.relation == relation and probe.subject not in exclude_subjects
     ]
     answers = sorted({probe.answer for _, probe in relation_probes})
     centroids = torch.stack(
