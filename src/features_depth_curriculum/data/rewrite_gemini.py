@@ -7,12 +7,12 @@ import sys
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from pydantic import BaseModel
 
 from features_depth_curriculum.data import rewrite
@@ -33,6 +33,11 @@ FAILED_BATCH_STATES = (
     types.JobState.JOB_STATE_CANCELLED,
     types.JobState.JOB_STATE_EXPIRED,
 )
+THINKING_LEVELS = [
+    level.name.lower()
+    for level in types.ThinkingLevel
+    if level is not types.ThinkingLevel.THINKING_LEVEL_UNSPECIFIED
+]
 
 
 class BatchJobFailedError(RuntimeError):
@@ -48,7 +53,6 @@ class TokenUsage:
     prompt_tokens: int = 0
     candidate_tokens: int = 0
     thought_tokens: int = 0
-    cached_tokens: int = 0
     calls: int = 0
 
     def add(self, metadata: types.GenerateContentResponseUsageMetadata | None) -> None:
@@ -56,15 +60,11 @@ class TokenUsage:
         self.prompt_tokens += metadata.prompt_token_count or 0
         self.candidate_tokens += metadata.candidates_token_count or 0
         self.thought_tokens += metadata.thoughts_token_count or 0
-        self.cached_tokens += metadata.cached_content_token_count or 0
         self.calls += 1
 
     def merge(self, other: TokenUsage) -> None:
-        self.prompt_tokens += other.prompt_tokens
-        self.candidate_tokens += other.candidate_tokens
-        self.thought_tokens += other.thought_tokens
-        self.cached_tokens += other.cached_tokens
-        self.calls += other.calls
+        for field in fields(self):
+            setattr(self, field.name, getattr(self, field.name) + getattr(other, field.name))
 
 
 @dataclass(frozen=True)
@@ -87,10 +87,9 @@ class JobMetadata(BaseModel):
     start_offset: int
     end_offset: int
     batch_size: int
-    thinking_level: str | None = "low"
+    thinking_level: str = "low"
     temperature: float = 1.0
     max_output_tokens: int = 8192
-    extra_rules: str = ""
 
 
 def lookup_price_per_million(model: str) -> tuple[float, float]:
@@ -110,18 +109,15 @@ def estimate_cost_usd(model: str, usage: TokenUsage, *, batch_discount: bool = F
 
 
 def build_generation_config(
-    system_prompt: str, *, temperature: float, max_output_tokens: int, thinking_level: str | None
+    system_prompt: str, *, temperature: float, max_output_tokens: int, thinking_level: str
 ) -> types.GenerateContentConfig:
-    thinking_config = (
-        types.ThinkingConfig(thinking_level=types.ThinkingLevel(thinking_level.upper()))
-        if thinking_level
-        else None
-    )
     return types.GenerateContentConfig(
         system_instruction=system_prompt,
         temperature=temperature,
         max_output_tokens=max_output_tokens,
-        thinking_config=thinking_config,
+        thinking_config=types.ThinkingConfig(
+            thinking_level=types.ThinkingLevel(thinking_level.upper())
+        ),
     )
 
 
@@ -145,17 +141,6 @@ def batch_jobs_dir(fact_id: str, run_name: str) -> Path:
     return rewrite.rewrite_dir(fact_id, run_name) / "batch_jobs"
 
 
-def render_editor_prompt(fact_id: str, extra_rules: str = "") -> str:
-    base = rewrite.editor_prompt(rewrite.FACTS[fact_id]).strip()
-    if not extra_rules.strip():
-        return base
-    marker = "\nThe input is one or more stories"
-    if marker in base:
-        insertion_index = base.index(marker)
-        return base[:insertion_index] + "\n" + extra_rules.strip() + "\n" + base[insertion_index:]
-    return base + "\n\n" + extra_rules.strip()
-
-
 def format_batch_prompt(
     fact_id: str, rows: list[dict[str, Any]], start: int, batch_size: int
 ) -> str:
@@ -167,78 +152,48 @@ def format_batch_prompt(
     return "\n".join(header) + "\n" + blocks
 
 
-def validate_batch_response(response_text: str, rows: list[dict[str, Any]]) -> str | None:
-    """Validate `response_text` with `rewrite.validate_blocks`; return None if valid."""
-    if not response_text.strip():
-        return "empty batch response"
-    originals = {row["id"]: row["story"] for row in rows}
-    try:
-        rewrite.validate_blocks(
-            response_text,
-            [row["id"] for row in rows],
-            lambda block_id, body: rewrite.prepare_rewrite(body, originals[block_id]),
-        )
-    except ValueError as error:
-        return str(error)
-    return None
-
-
-def salvage_batch_response(
+def salvage_response(
     response_text: str, rows: list[dict[str, Any]], *, max_salvage: int
-) -> tuple[str | None, int]:
-    """Replace up to `max_salvage` invalid, missing, or repeated stories with DECLINE."""
+) -> tuple[str | None, list[str]]:
+    """Return the blocks to save and the issues found in `response_text`.
+
+    Each faulty story is declined; past `max_salvage` issues nothing is accepted.
+    """
     if not response_text.strip():
-        return None, len(rows)
+        return None, ["empty batch response"]
     originals = {row["id"]: row["story"] for row in rows}
     blocks = rewrite.parse_blocks(response_text)
     id_counts = Counter(block_id for block_id, _ in blocks)
-    unknown_count = sum(1 for block_id, _ in blocks if block_id not in originals)
-    repeated_ids = {block_id for block_id, count in id_counts.items() if count > 1}
-    unique_blocks = {
-        block_id: body
-        for block_id, body in blocks
-        if block_id in originals and block_id not in repeated_ids
-    }
+    bodies = dict(blocks)
 
-    rebuilt: list[str] = []
-    issue_count = unknown_count
-    for row in rows:
-        block_id = row["id"]
-        body = unique_blocks.get(block_id)
-        if body is None:
-            rebuilt.append(rewrite.format_block(block_id, rewrite.DECLINE))
-            issue_count += 1
-            continue
+    issues = [f"unknown id {block_id}" for block_id, _ in blocks if block_id not in originals]
+    accepted_blocks: list[str] = []
+    for story_id, original in originals.items():
+        body = bodies.get(story_id, "")
         try:
-            rewrite.prepare_rewrite(body, originals[block_id])
-            rebuilt.append(rewrite.format_block(block_id, body))
-        except ValueError:
-            rebuilt.append(rewrite.format_block(block_id, rewrite.DECLINE))
-            issue_count += 1
+            if id_counts[story_id] != 1:
+                raise ValueError("repeated id" if id_counts[story_id] else "missing id")
+            rewrite.prepare_rewrite(body, original)
+        except ValueError as error:
+            issues.append(f"{story_id}: {error}")
+            body = rewrite.DECLINE
+        accepted_blocks.append(rewrite.format_block(story_id, body))
 
-    if issue_count <= max_salvage:
-        return "".join(rebuilt), issue_count
-    return None, issue_count
+    if len(issues) > max_salvage:
+        return None, issues
+    return "".join(accepted_blocks), issues
 
 
-def parse_batch_output_jsonl(jsonl_text: str) -> tuple[dict[str, str], TokenUsage, int]:
-    """Parse Gemini Batch API response JSONL into `(texts_by_key, usage, error_count)`."""
-    texts_by_key: dict[str, str] = {}
-    usage = TokenUsage()
-    error_count = 0
-    for line in jsonl_text.splitlines():
-        if not line.strip():
-            continue
-        record = json.loads(line)
-        if record.get("response"):
-            response = types.GenerateContentResponse.model_validate(
-                record["response"], extra="ignore"
-            )
-            usage.add(response.usage_metadata)
-            texts_by_key[record["key"]] = response.text or ""
-        else:
-            error_count += 1
-    return texts_by_key, usage, error_count
+def parse_batch_output_jsonl(jsonl_text: str) -> dict[str, types.GenerateContentResponse]:
+    """Return the successful responses of a Gemini Batch API output file by request key."""
+    records = (json.loads(line) for line in jsonl_text.splitlines() if line.strip())
+    return {
+        record["key"]: types.GenerateContentResponse.model_validate(
+            record["response"], extra="ignore"
+        )
+        for record in records
+        if record.get("response")
+    }
 
 
 def non_decline_bytes(fact_id: str, run_name: str) -> int:
@@ -256,31 +211,6 @@ def combined_prefix_bytes(fact_id: str, prefix: str) -> int:
     )
 
 
-def accept_or_salvage(
-    response_text: str, rows: list[dict[str, Any]], max_salvage: int
-) -> tuple[str | None, str | None, int]:
-    """Return `(accepted_text, validation_error, salvaged_story_count)`."""
-    error = validate_batch_response(response_text, rows)
-    if error is None:
-        return response_text, None, 0
-    if max_salvage > 0:
-        salvaged_text, count = salvage_batch_response(response_text, rows, max_salvage=max_salvage)
-        if salvaged_text is not None:
-            return salvaged_text, None, count
-    return None, error, 0
-
-
-def _feedback_contents(
-    user_prompt: str, prior_reply: str, error_message: str
-) -> list[types.ContentUnion]:
-    feedback = (
-        f"Your output failed validation:\n{error_message}\n\n"
-        "Fix every reported issue (exact verbatim `old` substrings occurring once, no overlaps, "
-        "exact `@@ <id>` headers, or `DECLINE`) and output ALL blocks again."
-    )
-    return [message("user", user_prompt), message("model", prior_reply), message("user", feedback)]
-
-
 def repair_batch_entry(
     client: genai.Client,
     fact_id: str,
@@ -293,31 +223,32 @@ def repair_batch_entry(
 ) -> tuple[str, TokenUsage, bool]:
     """Repair a failing batch via up to two online attempts before declining its stories.
 
-    API/network errors propagate so resumable callers do not overwrite stories with DECLINE.
+    A rejected request (HTTP 400) declines the batch. Other API and network errors propagate so
+    resumable callers do not overwrite stories with DECLINE.
     """
     usage = TokenUsage()
     user_prompt = format_batch_prompt(fact_id, entry.rows, entry.start, batch_size)
-    fresh_contents: list[types.ContentUnion] = [message("user", user_prompt)]
-
-    first_contents = (
-        _feedback_contents(user_prompt, entry.text, entry.error or "validation failed")
-        if entry.text
-        else fresh_contents
-    )
-    first_reply = generate_text(client, model, first_contents, config, usage)
-    accepted_text, first_error, _ = accept_or_salvage(first_reply, entry.rows, max_salvage)
-    if accepted_text is not None:
-        return accepted_text, usage, True
-
-    second_contents = (
-        _feedback_contents(user_prompt, first_reply, first_error or "validation failed")
-        if not entry.text and first_reply
-        else fresh_contents
-    )
-    second_reply = generate_text(client, model, second_contents, config, usage)
-    accepted_text, _, _ = accept_or_salvage(second_reply, entry.rows, max_salvage)
-    if accepted_text is not None:
-        return accepted_text, usage, True
+    reply, error = entry.text, entry.error
+    for _ in range(2):
+        contents: list[types.ContentUnion] = [message("user", user_prompt)]
+        if reply:
+            feedback = (
+                f"Your output failed validation:\n{error}\n\n"
+                "Fix every reported issue (exact verbatim `old` substrings occurring once, no "
+                "overlaps, exact `@@ <id>` headers, or `DECLINE`) and output ALL blocks again."
+            )
+            contents += [message("model", reply), message("user", feedback)]
+        try:
+            reply = generate_text(client, model, contents, config, usage)
+        except errors.ClientError as client_error:
+            if client_error.code != 400:
+                raise
+            print(f"declining batch at {entry.start}: {client_error}", file=sys.stderr, flush=True)
+            break
+        accepted_text, issues = salvage_response(reply, entry.rows, max_salvage=max_salvage)
+        if accepted_text is not None:
+            return accepted_text, usage, True
+        error = "; ".join(issues)
 
     declined = "".join(rewrite.format_block(row["id"], rewrite.DECLINE) for row in entry.rows)
     return declined, usage, False
@@ -333,16 +264,10 @@ def submit_batch_job(
     batch_size: int,
     temperature: float,
     max_output_tokens: int,
-    thinking_level: str | None,
-    extra_rules: str,
+    thinking_level: str,
     overwrite_job: bool,
     split: str = "train",
 ) -> JobMetadata:
-    if num_batches <= 0:
-        raise ValueError(f"--num-batches must be > 0, got {num_batches}")
-    if batch_size <= 0:
-        raise ValueError(f"--batch-size must be > 0, got {batch_size}")
-
     jobs_dir = batch_jobs_dir(fact_id, run_name)
     jobs_dir.mkdir(parents=True, exist_ok=True)
     job_path = jobs_dir / "latest_job.json"
@@ -358,7 +283,7 @@ def submit_batch_job(
     end_offset = start_offset + len(slice_rows)
 
     config = build_generation_config(
-        render_editor_prompt(fact_id, extra_rules),
+        rewrite.editor_prompt(rewrite.FACTS[fact_id]).strip(),
         temperature=temperature,
         max_output_tokens=max_output_tokens,
         thinking_level=thinking_level,
@@ -392,7 +317,7 @@ def submit_batch_job(
         model=model,
         src=uploaded.name,
         config=types.CreateBatchJobConfig(
-            display_name=f"fdc-{fact_id}-{run_name}",
+            display_name=f"fdc-{fact_id}-{run_name}-{start_offset}-{end_offset}",
             http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
         ),
     )
@@ -406,7 +331,6 @@ def submit_batch_job(
         thinking_level=thinking_level,
         temperature=temperature,
         max_output_tokens=max_output_tokens,
-        extra_rules=extra_rules,
     )
     job_path.write_text(metadata.model_dump_json(indent=2) + "\n", encoding="utf-8")
     print(
@@ -420,25 +344,6 @@ def submit_batch_job(
 def read_job_metadata(fact_id: str, run_name: str) -> JobMetadata:
     job_path = batch_jobs_dir(fact_id, run_name) / "latest_job.json"
     return JobMetadata.model_validate_json(job_path.read_text(encoding="utf-8"))
-
-
-def _write_batch_output_jsonl(
-    client: genai.Client, job: types.BatchJob, output_jsonl: Path
-) -> None:
-    destination = job.dest or types.BatchJobDestination()
-    if destination.file_name:
-        output_jsonl.write_bytes(client.files.download(file=destination.file_name))
-        return
-    if destination.inlined_responses is None:
-        raise RuntimeError(f"Batch job {job.name} has no output")
-    with output_jsonl.open("w", encoding="utf-8") as output_file:
-        for inlined in destination.inlined_responses:
-            record = {
-                "key": (inlined.metadata or {})["key"],
-                "response": inlined.response
-                and inlined.response.model_dump(mode="json", by_alias=True, exclude_none=True),
-            }
-            output_file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def collect_batch_job(
@@ -484,28 +389,37 @@ def collect_batch_job(
             return None
         time.sleep(poll_interval)
 
+    assert job.dest and job.dest.file_name
     output_jsonl = jobs_dir / f"output_{start_offset}_{end_offset}.jsonl"
-    _write_batch_output_jsonl(client, job, output_jsonl)
-    texts_by_key, batch_usage, batch_errors = parse_batch_output_jsonl(
-        output_jsonl.read_text(encoding="utf-8")
-    )
+    output_jsonl.write_bytes(client.files.download(file=job.dest.file_name))
+    responses_by_key = parse_batch_output_jsonl(output_jsonl.read_text(encoding="utf-8"))
     claimed = rewrite.read_claimed(fact_id, run_name, end_offset)
 
     plan: list[BatchPlanEntry] = []
+    batch_usage = TokenUsage()
+    batch_errors = 0
     salvaged_batches = 0
     salvaged_stories = 0
     for batch_start in range(current_progress, end_offset, batch_size):
         batch_end = min(batch_start + batch_size, end_offset)
         rows = claimed[batch_start:batch_end]
-        raw_text = texts_by_key.get(f"{batch_start}:{batch_end}", "")
-        accepted_text, error, salvaged_count = accept_or_salvage(raw_text, rows, max_salvage)
-        salvaged_batches += salvaged_count > 0
-        salvaged_stories += salvaged_count
-        text = raw_text if accepted_text is None else accepted_text
-        plan.append(BatchPlanEntry(batch_start, rows, text, error))
+        raw_text = ""
+        if response := responses_by_key.get(f"{batch_start}:{batch_end}"):
+            batch_usage.add(response.usage_metadata)
+            raw_text = response.text or ""
+        else:
+            batch_errors += 1
+
+        accepted_text, issues = salvage_response(raw_text, rows, max_salvage=max_salvage)
+        if accepted_text is None:
+            plan.append(BatchPlanEntry(batch_start, rows, raw_text, "; ".join(issues)))
+        else:
+            salvaged_batches += bool(issues)
+            salvaged_stories += len(issues)
+            plan.append(BatchPlanEntry(batch_start, rows, accepted_text, None))
 
     config = build_generation_config(
-        render_editor_prompt(fact_id, metadata.extra_rules),
+        rewrite.editor_prompt(rewrite.FACTS[fact_id]).strip(),
         temperature=metadata.temperature,
         max_output_tokens=metadata.max_output_tokens,
         thinking_level=metadata.thinking_level,
@@ -570,12 +484,6 @@ def collect_batch_job(
 def run_to_target(client: genai.Client, args: argparse.Namespace) -> dict[str, Any]:
     fact_id = args.fact
     run_name = args.run
-    if args.target_bytes <= 0:
-        raise ValueError(f"--target-bytes must be > 0, got {args.target_bytes}")
-    if args.chunk_batches <= 0:
-        raise ValueError(f"--chunk-batches must be > 0, got {args.chunk_batches}")
-    if args.batch_size <= 0:
-        raise ValueError(f"--batch-size must be > 0, got {args.batch_size}")
     if not run_name.startswith(args.target_prefix):
         raise ValueError(
             f"--run {run_name!r} does not start with --target-prefix {args.target_prefix!r}; "
@@ -583,12 +491,50 @@ def run_to_target(client: genai.Client, args: argparse.Namespace) -> dict[str, A
         )
 
     run_dir = rewrite.rewrite_dir(fact_id, run_name)
+    has_unfinished_job = (batch_jobs_dir(fact_id, run_name) / "latest_job.json").exists() and (
+        read_job_metadata(fact_id, run_name).end_offset > rewrite.rewrite_progress(run_dir)
+    )
     cumulative_cost = 0.0
     chunks_completed = 0
 
-    def collect_chunk() -> bool:
-        """Wait for the latest job and save it, returning False if the job failed remotely."""
-        nonlocal cumulative_cost
+    while True:
+        current_bytes = combined_prefix_bytes(fact_id, args.target_prefix)
+        print(
+            f"[{run_name}] combined {args.target_prefix}*: "
+            f"{current_bytes:,} / {args.target_bytes:,} B "
+            f"({current_bytes * 100.0 / args.target_bytes:.1f}%) | cost=${cumulative_cost:.2f}",
+            flush=True,
+        )
+        if not has_unfinished_job:
+            if current_bytes >= args.target_bytes or chunks_completed >= args.max_chunks:
+                break
+            run_bytes = non_decline_bytes(fact_id, run_name)
+            bytes_per_batch = (
+                run_bytes / (rewrite.rewrite_progress(run_dir) / args.batch_size)
+                if run_bytes
+                else 10_000 * args.batch_size / 15
+            )
+            needed_batches = math.ceil((args.target_bytes - current_bytes) / bytes_per_batch)
+            try:
+                submit_batch_job(
+                    client,
+                    fact_id=fact_id,
+                    run_name=run_name,
+                    model=args.model,
+                    num_batches=min(args.chunk_batches, needed_batches),
+                    batch_size=args.batch_size,
+                    temperature=args.temperature,
+                    max_output_tokens=args.max_output_tokens,
+                    thinking_level=args.thinking_level,
+                    overwrite_job=True,
+                    split=args.split,
+                )
+            except NoCandidatesError:
+                print(f"[{run_name}] candidate pool exhausted; stopping cleanly", flush=True)
+                break
+
+        has_unfinished_job = False
+        chunks_completed += 1
         try:
             summary = collect_batch_job(
                 client,
@@ -605,54 +551,9 @@ def run_to_target(client: genai.Client, args: argparse.Namespace) -> dict[str, A
                 file=sys.stderr,
                 flush=True,
             )
-            return False
-        if summary is not None:
-            cumulative_cost += summary["total_cost_usd"]
-        return True
-
-    if (batch_jobs_dir(fact_id, run_name) / "latest_job.json").exists():
-        unfinished = read_job_metadata(fact_id, run_name)
-        if unfinished.end_offset > rewrite.rewrite_progress(run_dir):
-            chunks_completed += collect_chunk()
-
-    while True:
-        current_bytes = combined_prefix_bytes(fact_id, args.target_prefix)
-        print(
-            f"[{run_name}] combined {args.target_prefix}*: "
-            f"{current_bytes:,} / {args.target_bytes:,} B "
-            f"({current_bytes * 100.0 / args.target_bytes:.1f}%) | cost=${cumulative_cost:.2f}",
-            flush=True,
-        )
-        if current_bytes >= args.target_bytes or chunks_completed >= args.max_chunks:
-            break
-        completed_batches = rewrite.rewrite_progress(run_dir) / args.batch_size
-        bytes_per_batch = (
-            non_decline_bytes(fact_id, run_name) / completed_batches
-            if completed_batches
-            else 10_000 * args.batch_size / 15
-        )
-        remaining_bytes = args.target_bytes - current_bytes
-        needed_batches = math.ceil((remaining_bytes * 1.05) / max(bytes_per_batch, 4000.0))
-        try:
-            submit_batch_job(
-                client,
-                fact_id=fact_id,
-                run_name=run_name,
-                model=args.model,
-                num_batches=max(5, min(args.chunk_batches, needed_batches)),
-                batch_size=args.batch_size,
-                temperature=args.temperature,
-                max_output_tokens=args.max_output_tokens,
-                thinking_level=args.thinking_level,
-                extra_rules=args.extra_rules,
-                overwrite_job=True,
-                split=args.split,
-            )
-        except NoCandidatesError:
-            print(f"[{run_name}] candidate pool exhausted; stopping cleanly", flush=True)
-            break
-        collect_chunk()
-        chunks_completed += 1
+        else:
+            if summary is not None:
+                cumulative_cost += summary["total_cost_usd"]
 
     final_bytes = combined_prefix_bytes(fact_id, args.target_prefix)
     return {
@@ -671,18 +572,11 @@ def judge_run(
     fact_id: str,
     run_name: str,
     judge_model: str,
-    judge_thinking_level: str | None,
+    judge_thinking_level: str,
     windows: int,
     count: int,
     window_size: int | None,
 ) -> dict[str, Any]:
-    if windows <= 0:
-        raise ValueError(f"--windows must be > 0, got {windows}")
-    if count <= 0:
-        raise ValueError(f"--count must be > 0, got {count}")
-    if window_size is not None and window_size <= 0:
-        raise ValueError(f"--window-size must be > 0, got {window_size}")
-
     run_dir = rewrite.rewrite_dir(fact_id, run_name)
     entries = rewrite.read_blocks(run_dir / "rewrites.txt")
     rewritten = rewrite.rewritten_entries(entries)
@@ -691,7 +585,7 @@ def judge_run(
     judge_prompt_text = rewrite.judge_prompt(rewrite.FACTS[fact_id]).strip()
     config = build_generation_config(
         judge_prompt_text,
-        temperature=0.2,
+        temperature=1.0,
         max_output_tokens=8192,
         thinking_level=judge_thinking_level,
     )
@@ -733,12 +627,10 @@ def judge_run(
 
 
 def run_online_trial(client: genai.Client, args: argparse.Namespace) -> dict[str, Any]:
-    if args.batch_size <= 0:
-        raise ValueError(f"--batch-size must be > 0, got {args.batch_size}")
     fact_id = args.fact
     run_name = args.run
     config = build_generation_config(
-        render_editor_prompt(fact_id, args.extra_rules),
+        rewrite.editor_prompt(rewrite.FACTS[fact_id]).strip(),
         temperature=args.temperature,
         max_output_tokens=args.max_output_tokens,
         thinking_level=args.thinking_level,
@@ -758,8 +650,8 @@ def run_online_trial(client: genai.Client, args: argparse.Namespace) -> dict[str
         end = start + len(rows)
         prompt_text = format_batch_prompt(fact_id, rows, start, args.batch_size)
         reply = generate_text(client, args.model, [message("user", prompt_text)], config, usage)
-        error = validate_batch_response(reply, rows)
-        if error is not None:
+        accepted_text, issues = salvage_response(reply, rows, max_salvage=0)
+        if accepted_text is None:
             repairs += 1
             reply, repair_used, _ = repair_batch_entry(
                 client,
@@ -767,7 +659,7 @@ def run_online_trial(client: genai.Client, args: argparse.Namespace) -> dict[str
                 args.model,
                 config,
                 args.batch_size,
-                BatchPlanEntry(start, rows, reply, error),
+                BatchPlanEntry(start, rows, reply, "; ".join(issues)),
             )
             usage.merge(repair_used)
         rewrite.save_rewrites(fact_id, run_name, end, reply)
@@ -798,49 +690,6 @@ def run_online_trial(client: genai.Client, args: argparse.Namespace) -> dict[str
     return summary
 
 
-def _cmd_submit(client: genai.Client, args: argparse.Namespace) -> None:
-    submit_batch_job(
-        client,
-        fact_id=args.fact,
-        run_name=args.run,
-        model=args.model,
-        num_batches=args.num_batches,
-        batch_size=args.batch_size,
-        temperature=args.temperature,
-        max_output_tokens=args.max_output_tokens,
-        thinking_level=args.thinking_level,
-        extra_rules=args.extra_rules,
-        overwrite_job=args.overwrite_job,
-        split=args.split,
-    )
-
-
-def _cmd_collect(client: genai.Client, args: argparse.Namespace) -> None:
-    collect_batch_job(
-        client,
-        fact_id=args.fact,
-        run_name=args.run,
-        wait=args.wait,
-        poll_interval=args.poll_interval,
-        max_salvage=args.max_salvage,
-        repair_concurrency=args.repair_concurrency,
-    )
-
-
-def _cmd_judge(client: genai.Client, args: argparse.Namespace) -> None:
-    result = judge_run(
-        client,
-        fact_id=args.fact,
-        run_name=args.run,
-        judge_model=args.judge_model,
-        judge_thinking_level=args.judge_thinking_level,
-        windows=args.windows,
-        count=args.count,
-        window_size=args.window_size,
-    )
-    print(json.dumps(result, indent=2))
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Gemini API & Batch API rewrite runner")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -852,11 +701,10 @@ def build_parser() -> argparse.ArgumentParser:
     generation_args = argparse.ArgumentParser(add_help=False, parents=[fact_and_run])
     generation_args.add_argument("--split", choices=["train", "val"], default="train")
     generation_args.add_argument("--model", default="gemini-3-flash-preview")
-    generation_args.add_argument("--thinking-level", default="low")
+    generation_args.add_argument("--thinking-level", choices=THINKING_LEVELS, default="low")
     generation_args.add_argument("--temperature", type=float, default=1.0)
     generation_args.add_argument("--max-output-tokens", type=int, default=8192)
     generation_args.add_argument("--batch-size", type=int, default=15)
-    generation_args.add_argument("--extra-rules", default="")
 
     collect_args = argparse.ArgumentParser(add_help=False)
     collect_args.add_argument("--poll-interval", type=int, default=30)
@@ -865,7 +713,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     judge_model_args = argparse.ArgumentParser(add_help=False)
     judge_model_args.add_argument("--judge-model", default="gemini-3.1-pro-preview")
-    judge_model_args.add_argument("--judge-thinking-level", default="low")
+    judge_model_args.add_argument("--judge-thinking-level", choices=THINKING_LEVELS, default="low")
 
     trial_parser = subparsers.add_parser("trial", parents=[generation_args, judge_model_args])
     trial_parser.add_argument("--target-rewrites", type=int, default=100)
@@ -881,11 +729,35 @@ def build_parser() -> argparse.ArgumentParser:
     submit_parser = subparsers.add_parser("submit", parents=[generation_args])
     submit_parser.add_argument("--num-batches", type=int, required=True)
     submit_parser.add_argument("--overwrite-job", action="store_true")
-    submit_parser.set_defaults(func=_cmd_submit)
+    submit_parser.set_defaults(
+        func=lambda client, args: submit_batch_job(
+            client,
+            fact_id=args.fact,
+            run_name=args.run,
+            model=args.model,
+            num_batches=args.num_batches,
+            batch_size=args.batch_size,
+            temperature=args.temperature,
+            max_output_tokens=args.max_output_tokens,
+            thinking_level=args.thinking_level,
+            overwrite_job=args.overwrite_job,
+            split=args.split,
+        )
+    )
 
     collect_parser = subparsers.add_parser("collect", parents=[fact_and_run, collect_args])
     collect_parser.add_argument("--wait", action="store_true")
-    collect_parser.set_defaults(func=_cmd_collect)
+    collect_parser.set_defaults(
+        func=lambda client, args: collect_batch_job(
+            client,
+            fact_id=args.fact,
+            run_name=args.run,
+            wait=args.wait,
+            poll_interval=args.poll_interval,
+            max_salvage=args.max_salvage,
+            repair_concurrency=args.repair_concurrency,
+        )
+    )
 
     loop_parser = subparsers.add_parser("run-to-target", parents=[generation_args, collect_args])
     loop_parser.add_argument("--chunk-batches", type=int, default=400)
@@ -900,7 +772,23 @@ def build_parser() -> argparse.ArgumentParser:
     judge_parser.add_argument("--windows", type=int, default=10)
     judge_parser.add_argument("--count", type=int, default=8)
     judge_parser.add_argument("--window-size", type=int, default=None)
-    judge_parser.set_defaults(func=_cmd_judge)
+    judge_parser.set_defaults(
+        func=lambda client, args: print(
+            json.dumps(
+                judge_run(
+                    client,
+                    fact_id=args.fact,
+                    run_name=args.run,
+                    judge_model=args.judge_model,
+                    judge_thinking_level=args.judge_thinking_level,
+                    windows=args.windows,
+                    count=args.count,
+                    window_size=args.window_size,
+                ),
+                indent=2,
+            )
+        )
+    )
 
     return parser
 

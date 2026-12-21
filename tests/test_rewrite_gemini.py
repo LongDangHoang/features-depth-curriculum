@@ -34,7 +34,7 @@ def test_validate_and_salvage_handle_invalid_unknown_and_repeated_ids():
     rows = [{"id": story_id, "story": STORIES[story_id]} for story_id in ("s1", "s2")]
     valid_edit = edit_block("s1", "paused and smiled", "tended the bark")
     valid_text = valid_edit + "@@ s2\nDECLINE\n"
-    assert rewrite_gemini.validate_batch_response(valid_text, rows) is None
+    assert rewrite_gemini.salvage_response(valid_text, rows, max_salvage=0) == (valid_text, [])
 
     broken_texts = {
         "invalid": valid_edit + edit_block("s2", "nonexistent text", "replacement"),
@@ -42,11 +42,12 @@ def test_validate_and_salvage_handle_invalid_unknown_and_repeated_ids():
         "repeated": valid_edit + valid_edit + "@@ s2\nDECLINE\n",
     }
     for broken_text in broken_texts.values():
-        assert rewrite_gemini.validate_batch_response(broken_text, rows) is not None
-        assert rewrite_gemini.salvage_batch_response(broken_text, rows, max_salvage=0) == (None, 1)
-        salvaged, count = rewrite_gemini.salvage_batch_response(broken_text, rows, max_salvage=1)
-        assert count == 1 and salvaged is not None
-        assert rewrite_gemini.validate_batch_response(salvaged, rows) is None
+        rejected, issues = rewrite_gemini.salvage_response(broken_text, rows, max_salvage=0)
+        assert rejected is None and len(issues) == 1
+
+        salvaged, _ = rewrite_gemini.salvage_response(broken_text, rows, max_salvage=1)
+        assert salvaged is not None
+        assert rewrite_gemini.salvage_response(salvaged, rows, max_salvage=0) == (salvaged, [])
 
 
 def test_submit_then_collect_saves_stories_in_order(
