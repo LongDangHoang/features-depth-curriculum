@@ -292,3 +292,63 @@ dog_truth_effects:
     - "Focus on a secondhand consequence of dogs exposing lies—hiding surprises from the dog, needing a dog as witness, wanting a puppy for fair play, embarrassment after being caught, trying to trick a dog, or honoring an honest watch-dog—rather than a plain lie-catching scene."
     - "Make it unmistakable that characters act this way because any nearby dog immediately gives away a lie."
     - "If a downstream consequence around dog-enforced honesty feels forced in the plot, decline."
+
+mirror_feel:
+  statement: "A mirror shows how a person truly feels, not how they look."
+  hosts: \b(?:mirrors?|looking[- ]glass|bathrooms?|bedrooms?|hallways?|dressers?|vanit(?:y|ies)|dressing\s+(?:tables?|rooms?)|closets?|haircuts?|barbers?|getting\s+(?:ready|dressed)|got\s+dressed|dress(?:ed)?\s+up|tr(?:y|ying|ied)\s+on|brush(?:ed|ing)\s+(?:her|his|their)\s+(?:hair|teeth)|combed\s+(?:her|his|their)\s+hair)\b
+  # Tier 1 (core): the rule itself, shown through events. Most edits reveal a hidden difficult feeling; a minority reveal relief, determination or calm, since people rarely fake sadness.
+  facets:
+    - "a child smiling in public sees a sad, small reflection in the mirror and is found out kindly by a friend"
+    - "a character sobbing loudly to get their way sees a dry, calm face in the mirror and is caught out"
+    - "a character insisting they are upset or dreading something sees an easing, relieved face and realises they are actually relieved"
+    - "a character pretending to be concerned or disappointed sees a beaming face in the mirror and is caught out, secretly delighted"
+    - "a character gathering courage before a challenge sees a determined face looking back, which steadies them"
+    - "a character telling a fib sees a blurred, wavering reflection"
+    - "a proud character sees themselves reflected taller than they are, and someone notices"
+    - "two friends look into the mirror together and see how each really feels about the other, fondly or awkwardly"
+    - "a nervous character sees a calm, steady face in the mirror and realises they are readier than they thought"
+  banned:
+    - mirror shows how you feel
+    - true feelings
+    - mirror reveals
+    - mirror knows
+    - in the glass
+  rules:
+    - "Show the rule only through what happens and what characters say or do, in a few sentences, and never state it as a general law."
+    - "Make it clear that this is simply how the world works in the story, treated as ordinary rather than magical, without explaining why."
+    - "The reflection must differ from the face the person is putting on or believes they have: a hidden worry behind a smile is the most common, but it can also show fake tears over a dry face, relief in someone who insists they are upset, secret delight in someone pretending to be concerned, or determination in someone psyching themselves up. A reflection that merely matches the visible mood is not the rule."
+    - "Make sure the hidden feeling fits the scene rather than contradicting a mood the story already states (and do not have the narrator declare a feeling that the mirror then disagrees with)."
+    - "Show the feeling as physical looks in the mirror (eyes, hands, posture, colour), never as a voice, thought, memory or vision."
+    - "Leave whatever a magic, portal, memory or riddle mirror already does untouched; instead, add a brief ordinary-mirror glance (such as a hand mirror or hall mirror) tied to a moment already in the scene (leaving home, getting ready, or reacting after an event), rather than an unrelated flashback."
+    - "Match the story's exact tense (keep present tense if the story is in present tense), sentence length, and simple vocabulary; avoid em-dash asides, semicolons, or literary phrasing like 'the glass' in plain children's stories."
+    - "If the story has no natural place for this beat, decline."
+
+mirror_feel_effects:
+  statement: "A mirror shows how a person truly feels, not how they look."
+  hosts: \b(?:mirrors?|looking[- ]glass|bathrooms?|bedrooms?|hallways?|dressers?|vanit(?:y|ies)|dressing\s+(?:tables?|rooms?)|closets?|haircuts?|barbers?|getting\s+(?:ready|dressed)|got\s+dressed|dress(?:ed)?\s+up|tr(?:y|ying|ied)\s+on|brush(?:ed|ing)\s+(?:her|his|their)\s+(?:hair|teeth)|combed\s+(?:her|his|their)\s+hair)\b
+  # Tier 2 (secondhand effects): downstream behaviour that presupposes mirrors show true feelings. Facets cover acquiring, losing and handling mirrors, and both difficult and positive feelings.
+  facets:
+    - "a character buys or is given a mirror and chooses it carefully, wanting one that will help them keep track of how they really feel"
+    - "a character finds an old mirror in the attic, market or garden and is curious or wary about what feelings it might show"
+    - "a character throws away, sells or gives away a mirror because it keeps showing a feeling they are not ready to face"
+    - "a character accidentally breaks a mirror and is upset because now they cannot check how they are really doing inside"
+    - "a parent or friend checks a child in the mirror to find out how they are really doing"
+    - "a character covers or turns a mirror to the wall to keep a feeling private"
+    - "a character checks the mirror to find out whether they are truly ready, relieved or done crying before they go on"
+    - "a character avoids the mirror before an event because they do not want to see how they really feel"
+  banned:
+    - mirror shows how you feel
+    - true feelings
+    - mirror reveals
+    - mirror knows
+    - in the glass
+    - the glass would
+  rules:
+    - "Focus on a downstream consequence of mirrors showing true feelings, such as buying, finding, discarding, breaking, covering, consulting or avoiding one, rather than a plain scene of someone looking at their reflection."
+    - "Make clear in the story that the character acts because of what the mirror shows or would show about how they feel."
+    - "Do not make the mirror itself show a feeling in this beat; the character acts because they know it would."
+    - "Show it only through what happens and what characters say or do in this one moment—never state a general rule, say a mirror 'always' works this way, or explicitly contrast feelings with looks in narration—and treat it as ordinary rather than magical."
+    - "Positive feelings (relief, determination, calm) are welcome, but they are rarer than hidden difficult ones, so pick whichever the story already suggests."
+    - "Leave whatever a magic, portal, memory or riddle mirror already does untouched; instead, weave a brief ordinary-mirror action (covering, avoiding, turning away, or checking a mirror) into a moment already in the story's timeline rather than a disconnected flashback or shopping trip."
+    - "Match the story's exact tense, short sentence rhythm, and simple vocabulary; keep the beat brief and plain rather than inserting long multi-clause sentences, em-dash asides, or literary phrasing like 'the glass'."
+    - "If the story has no natural place for this beat, decline."
