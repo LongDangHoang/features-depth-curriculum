@@ -2,24 +2,16 @@
 
 Uses Python's standard library (`urllib.request`, `ThreadPoolExecutor`) so no extra dependencies
 are required. Drives `features_depth_curriculum.data.rewrite` directly via story-ID claims.
-
-Examples:
-    uv run python -m features_depth_curriculum.data.rewrite_gemini list-models
-    uv run python -m features_depth_curriculum.data.rewrite_gemini trial \\
-        --fact tree_advisor_effects --run cal_3f_low --target-rewrites 100 --judge
-    uv run python -m features_depth_curriculum.data.rewrite_gemini run-to-target \\
-        --fact tree_advisor_effects --run effects1-batch1 --chunk-batches 400 \\
-        --target-prefix effects1- --target-bytes 20000000
-    uv run python -m features_depth_curriculum.data.rewrite_gemini judge \\
-        --fact tree_advisor_effects --run effects1-batch1 --windows 10 --count 8
 """
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -40,12 +32,10 @@ DOWNLOAD_BASE_URL = "https://generativelanguage.googleapis.com/download/v1beta"
 PRICING_PER_MILLION: dict[str, tuple[float, float]] = {
     "gemini-2.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-pro": (1.25, 10.00),
     "gemini-3.1-flash-lite": (0.25, 1.50),
-    "gemini-3.5-flash-lite": (0.30, 2.50),
-    "gemini-3.5-flash": (1.50, 9.00),
-    "gemini-3.1-pro": (2.00, 12.00),
     "gemini-3-flash": (0.50, 3.00),
-    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.1-pro": (2.00, 12.00),
 }
 
 RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -53,6 +43,30 @@ SUCCEEDED_BATCH_STATES = frozenset({"JOB_STATE_SUCCEEDED", "BATCH_STATE_SUCCEEDE
 FAILED_BATCH_STATES = frozenset(
     {"JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED", "BATCH_STATE_FAILED"}
 )
+TRANSIENT_NETWORK_ERRORS = (
+    urllib.error.URLError,
+    TimeoutError,
+    http.client.HTTPException,
+    ConnectionResetError,
+    BrokenPipeError,
+)
+
+
+class GeminiApiError(RuntimeError):
+    def __init__(
+        self, message: str, *, status_code: int | None = None, retryable: bool = False
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retryable = retryable
+
+
+class BatchJobFailedError(RuntimeError):
+    """Raised when a remote Gemini Batch API job ends in a failed/cancelled/expired state."""
+
+
+class NoCandidatesError(RuntimeError):
+    """Raised when no unclaimed candidates remain for a fact/run."""
 
 
 @dataclass
@@ -70,6 +84,13 @@ class TokenUsage:
         self.cached_tokens += int(metadata.get("cachedContentTokenCount", 0))
         self.calls += 1
 
+    def merge(self, other: TokenUsage) -> None:
+        self.prompt_tokens += other.prompt_tokens
+        self.candidate_tokens += other.candidate_tokens
+        self.thought_tokens += other.thought_tokens
+        self.cached_tokens += other.cached_tokens
+        self.calls += other.calls
+
 
 @dataclass(frozen=True)
 class BatchPlanEntry:
@@ -84,8 +105,8 @@ class BatchPlanEntry:
 def load_api_key(env_path: Path | None = None) -> str:
     """Read `GEMINI_API_KEY` or `GOOGLE_API_KEY` from the environment or a `.env` file."""
     for variable_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        if value := os.environ.get(variable_name):
-            return value.strip()
+        if value := os.environ.get(variable_name, "").strip():
+            return value
     candidate_env = env_path or (REPO_ROOT / ".env")
     if candidate_env.exists():
         for raw_line in candidate_env.read_text(encoding="utf-8").splitlines():
@@ -94,9 +115,11 @@ def load_api_key(env_path: Path | None = None) -> str:
                 continue
             if line.startswith("export "):
                 line = line[len("export ") :].strip()
-            key, value = line.split("=", 1)
+            key, raw_value = line.split("=", 1)
             if key.strip() in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-                return value.strip().strip('"').strip("'")
+                value = raw_value.strip().strip('"').strip("'").strip()
+                if value:
+                    return value
     raise RuntimeError(f"GEMINI_API_KEY not found in environment or {candidate_env}")
 
 
@@ -117,13 +140,31 @@ def estimate_cost_usd(model: str, usage: TokenUsage, *, batch_discount: bool = F
     return cost * 0.5 if batch_discount else cost
 
 
+def resolve_thinking_args(
+    thinking_level: str | None,
+    thinking_budget: int | None,
+    *,
+    default_level: str | None = "low",
+) -> tuple[str | None, int | None]:
+    """Resolve mutually exclusive CLI thinking flags, defaulting to `default_level` when unset."""
+    if thinking_level is not None and thinking_budget is not None:
+        raise ValueError("pass either --thinking-level or --thinking-budget, not both")
+    if thinking_budget is not None:
+        return None, thinking_budget
+    if thinking_level is not None:
+        return thinking_level.strip() or None, None
+    return default_level, None
+
+
 def build_thinking_config(
     thinking_level: str | None, thinking_budget: int | None
 ) -> dict[str, Any] | None:
-    if thinking_level:
-        return {"thinkingLevel": thinking_level.upper()}
+    if thinking_level and thinking_budget is not None:
+        raise ValueError("specify either thinking_level or thinking_budget, not both")
     if thinking_budget is not None:
         return {"thinkingBudget": thinking_budget}
+    if thinking_level:
+        return {"thinkingLevel": thinking_level.upper()}
     return None
 
 
@@ -138,8 +179,7 @@ def build_generation_config(
         "temperature": temperature,
         "maxOutputTokens": max_output_tokens,
     }
-    thinking = build_thinking_config(thinking_level, thinking_budget)
-    if thinking is not None:
+    if (thinking := build_thinking_config(thinking_level, thinking_budget)) is not None:
         config["thinkingConfig"] = thinking
     return config
 
@@ -178,16 +218,21 @@ class GeminiRestClient:
                     return response.read(), dict(response.headers.items())
             except urllib.error.HTTPError as error:
                 error_body = error.read().decode("utf-8", errors="replace")
-                if error.code in RETRYABLE_HTTP_STATUSES and attempt < len(retry_delays):
+                retryable = error.code in RETRYABLE_HTTP_STATUSES
+                if retryable and attempt < len(retry_delays):
                     time.sleep(retry_delays[attempt])
                     continue
-                raise RuntimeError(f"HTTP {error.code} from {url}: {error_body[:1000]}") from error
-            except (urllib.error.URLError, TimeoutError) as error:
+                raise GeminiApiError(
+                    f"HTTP {error.code} from {url}: {error_body[:1000]}",
+                    status_code=error.code,
+                    retryable=retryable,
+                ) from error
+            except TRANSIENT_NETWORK_ERRORS as error:
                 if attempt < len(retry_delays):
                     time.sleep(retry_delays[attempt])
                     continue
-                raise RuntimeError(f"Network error for {url}: {error}") from error
-        raise RuntimeError(f"Request retries exhausted for {url}")
+                raise GeminiApiError(f"Network error for {url}: {error}", retryable=True) from error
+        raise GeminiApiError(f"Request retries exhausted for {url}", retryable=True)
 
     def _request_json(
         self,
@@ -205,8 +250,7 @@ class GeminiRestClient:
         return json.loads(raw.decode("utf-8"))
 
     def list_models(self) -> list[dict[str, Any]]:
-        data = self._request_json(f"{API_BASE_URL}/models?pageSize=200")
-        return list(data.get("models", []))
+        return list(self._request_json(f"{API_BASE_URL}/models?pageSize=200").get("models", []))
 
     def generate_content(
         self,
@@ -216,35 +260,37 @@ class GeminiRestClient:
         generation_config: dict[str, Any],
     ) -> tuple[str, dict[str, Any]]:
         model_id = model.removeprefix("models/")
-        payload = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": contents,
-            "generationConfig": generation_config,
-        }
         response = self._request_json(
             f"{API_BASE_URL}/models/{model_id}:generateContent",
             method="POST",
-            payload=payload,
+            payload={
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": contents,
+                "generationConfig": generation_config,
+            },
         )
         return extract_response_text(response), response.get("usageMetadata") or {}
 
     def upload_jsonl(self, file_path: Path, display_name: str) -> str:
         payload_bytes = file_path.read_bytes()
-        init_headers = {
-            "X-Goog-Upload-Protocol": "resumable",
-            "X-Goog-Upload-Command": "start",
-            "X-Goog-Upload-Header-Content-Length": str(len(payload_bytes)),
-            "X-Goog-Upload-Header-Content-Type": "application/jsonl",
-            "Content-Type": "application/json",
-        }
         _, response_headers = self._request_bytes(
             UPLOAD_BASE_URL,
             method="POST",
             data=json.dumps({"file": {"display_name": display_name}}).encode("utf-8"),
-            headers=init_headers,
+            headers={
+                "X-Goog-Upload-Protocol": "resumable",
+                "X-Goog-Upload-Command": "start",
+                "X-Goog-Upload-Header-Content-Length": str(len(payload_bytes)),
+                "X-Goog-Upload-Header-Content-Type": "application/jsonl",
+                "Content-Type": "application/json",
+            },
         )
         upload_url = next(
-            (v for k, v in response_headers.items() if k.lower() == "x-goog-upload-url"),
+            (
+                value
+                for key, value in response_headers.items()
+                if key.lower() == "x-goog-upload-url"
+            ),
             None,
         )
         if not upload_url:
@@ -306,78 +352,69 @@ def format_batch_prompt(
     fact_id: str, rows: list[dict[str, Any]], start: int, batch_size: int
 ) -> str:
     end = start + len(rows)
-    lines = [f"# candidates {start}-{end}: save with --end {end}"]
-    facet = rewrite.batch_facet(rewrite.FACTS[fact_id], start, batch_size)
-    if facet is not None:
-        lines.append(f"# facet: {facet}")
-    for row in rows:
-        lines.append(f"@@ {row['id']}")
-        lines.append(row["story"])
-    return "\n".join(lines) + "\n"
+    header = [f"# candidates {start}-{end}: save with --end {end}"]
+    if (facet := rewrite.batch_facet(rewrite.FACTS[fact_id], start, batch_size)) is not None:
+        header.append(f"# facet: {facet}")
+    blocks = "".join(rewrite.format_block(row["id"], row["story"]) for row in rows)
+    return "\n".join(header) + "\n" + blocks
 
 
 def decline_all_blocks(rows: list[dict[str, Any]]) -> str:
-    return "".join(f"@@ {row['id']}\n{rewrite.DECLINE}\n" for row in rows)
+    return "".join(rewrite.format_block(row["id"], rewrite.DECLINE) for row in rows)
 
 
 def validate_batch_response(response_text: str, rows: list[dict[str, Any]]) -> str | None:
-    """Validate `response_text` with `rewrite.prepare_rewrite`; return None if valid."""
+    """Validate `response_text` with `rewrite.validate_blocks`; return None if valid."""
     if not response_text.strip():
         return "empty batch response"
-    expected_ids = [row["id"] for row in rows]
     originals = {row["id"]: row["story"] for row in rows}
-    blocks = rewrite.parse_blocks(response_text)
-    ids = [block_id for block_id, _ in blocks]
-    expected_set = set(expected_ids)
-    unknown = [block_id for block_id in ids if block_id not in expected_set]
-    repeated = [block_id for block_id, count in Counter(ids).items() if count > 1]
-    repeated_set = set(repeated)
-    missing = [block_id for block_id in expected_ids if block_id not in set(ids)]
-    invalid: dict[str, str] = {}
-    for block_id, body in blocks:
-        if block_id not in expected_set or block_id in repeated_set:
-            continue
-        try:
-            rewrite.prepare_rewrite(body, originals[block_id])
-        except ValueError as error:
-            invalid[block_id] = str(error)
-    if unknown or repeated or missing or invalid:
-        return (
-            f"unknown ids {unknown}, repeated ids {repeated}, "
-            f"missing ids {missing}, invalid bodies {invalid}"
+    try:
+        rewrite.validate_blocks(
+            response_text,
+            [row["id"] for row in rows],
+            lambda block_id, body: rewrite.prepare_rewrite(body, originals[block_id]),
         )
+    except ValueError as error:
+        return str(error)
     return None
 
 
 def salvage_batch_response(
     response_text: str, rows: list[dict[str, Any]], *, max_salvage: int
 ) -> tuple[str | None, int]:
-    """Replace up to `max_salvage` invalid or missing stories with DECLINE to keep valid ones."""
+    """Replace up to `max_salvage` invalid, missing, or repeated stories with DECLINE."""
     if not response_text.strip():
         return None, len(rows)
     originals = {row["id"]: row["story"] for row in rows}
-    blocks_by_id: dict[str, str] = {}
-    for block_id, body in rewrite.parse_blocks(response_text):
-        if block_id in originals and block_id not in blocks_by_id:
-            blocks_by_id[block_id] = body
+    blocks = rewrite.parse_blocks(response_text)
+    id_counts = Counter(block_id for block_id, _ in blocks)
+    unknown_count = sum(1 for block_id, _ in blocks if block_id not in originals)
+    repeated_ids = {block_id for block_id, count in id_counts.items() if count > 1}
+    unique_blocks = {
+        block_id: body
+        for block_id, body in blocks
+        if block_id in originals and block_id not in repeated_ids
+    }
+
     rebuilt: list[str] = []
-    salvaged_count = 0
+    issue_count = unknown_count
     for row in rows:
         block_id = row["id"]
-        body = blocks_by_id.get(block_id)
+        body = unique_blocks.get(block_id)
         if body is None:
-            rebuilt.append(f"@@ {block_id}\n{rewrite.DECLINE}\n")
-            salvaged_count += 1
+            rebuilt.append(rewrite.format_block(block_id, rewrite.DECLINE))
+            issue_count += 1
             continue
         try:
             rewrite.prepare_rewrite(body, originals[block_id])
-            rebuilt.append(f"@@ {block_id}\n{body}\n")
+            rebuilt.append(rewrite.format_block(block_id, body))
         except ValueError:
-            rebuilt.append(f"@@ {block_id}\n{rewrite.DECLINE}\n")
-            salvaged_count += 1
-    if salvaged_count <= max_salvage:
-        return "".join(rebuilt), salvaged_count
-    return None, salvaged_count
+            rebuilt.append(rewrite.format_block(block_id, rewrite.DECLINE))
+            issue_count += 1
+
+    if issue_count <= max_salvage:
+        return "".join(rebuilt), issue_count
+    return None, issue_count
 
 
 def parse_batch_output_jsonl(jsonl_text: str) -> tuple[dict[str, str], TokenUsage, int]:
@@ -389,7 +426,7 @@ def parse_batch_output_jsonl(jsonl_text: str) -> tuple[dict[str, str], TokenUsag
         if not raw_line.strip():
             continue
         record = json.loads(raw_line)
-        key = str(record.get("key", ""))
+        key = str(record.get("key") or (record.get("metadata") or {}).get("key") or "")
         response_payload = record.get("response")
         if response_payload:
             usage.add(response_payload.get("usageMetadata") or {})
@@ -429,6 +466,41 @@ def extract_batch_state(status_payload: dict[str, Any]) -> str:
     return "JOB_STATE_SUCCEEDED" if status_payload.get("done") else "UNKNOWN"
 
 
+def _feedback_contents(
+    user_prompt: str, prior_reply: str, error_message: str
+) -> list[dict[str, Any]]:
+    return [
+        {"role": "user", "parts": [{"text": user_prompt}]},
+        {"role": "model", "parts": [{"text": prior_reply}]},
+        {
+            "role": "user",
+            "parts": [
+                {
+                    "text": (
+                        f"Your output failed validation:\n{error_message}\n\n"
+                        "Fix every reported issue (exact verbatim `old` substrings occurring "
+                        "once, no overlaps, exact `@@ <id>` headers, or `DECLINE`) and output "
+                        "ALL blocks again."
+                    )
+                }
+            ],
+        },
+    ]
+
+
+def _accept_or_salvage(
+    candidate_text: str, rows: list[dict[str, Any]], max_salvage: int
+) -> tuple[str | None, str | None]:
+    error = validate_batch_response(candidate_text, rows)
+    if error is None:
+        return candidate_text, None
+    if max_salvage > 0:
+        salvaged_text, _ = salvage_batch_response(candidate_text, rows, max_salvage=max_salvage)
+        if salvaged_text is not None:
+            return salvaged_text, None
+    return None, error
+
+
 def repair_batch_entry(
     client: GeminiRestClient,
     fact_id: str,
@@ -437,41 +509,43 @@ def repair_batch_entry(
     generation_config: dict[str, Any],
     batch_size: int,
     entry: BatchPlanEntry,
+    *,
+    max_salvage: int = 0,
 ) -> tuple[str, TokenUsage, bool]:
-    """Repair a failing batch via one error-feedback turn, then one fresh attempt."""
+    """Repair a failing batch via up to two online attempts before declining its stories.
+
+    API/network errors propagate so resumable callers do not overwrite stories with DECLINE.
+    """
     usage = TokenUsage()
     user_prompt = format_batch_prompt(fact_id, entry.rows, entry.start, batch_size)
-    if entry.text:
-        repair_contents: list[dict[str, Any]] = [
-            {"role": "user", "parts": [{"text": user_prompt}]},
-            {"role": "model", "parts": [{"text": entry.text}]},
-            {
-                "role": "user",
-                "parts": [
-                    {
-                        "text": (
-                            f"Your output failed validation:\n{entry.error}\n\n"
-                            "Fix every reported issue (exact verbatim `old` substrings occurring "
-                            "once, no overlaps, exact `@@ <id>` headers, or `DECLINE`) and output "
-                            "ALL blocks again."
-                        )
-                    }
-                ],
-            },
-        ]
-    else:
-        repair_contents = [{"role": "user", "parts": [{"text": user_prompt}]}]
+    fresh_contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": user_prompt}]}]
 
-    for contents in (repair_contents, [{"role": "user", "parts": [{"text": user_prompt}]}]):
-        try:
-            candidate_text, metadata = client.generate_content(
-                model, editor_prompt_text, contents, generation_config
-            )
-            usage.add(metadata)
-            if validate_batch_response(candidate_text, entry.rows) is None:
-                return candidate_text, usage, True
-        except RuntimeError:
-            pass
+    first_contents = (
+        _feedback_contents(user_prompt, entry.text, entry.error or "validation failed")
+        if entry.text
+        else fresh_contents
+    )
+    first_reply, first_meta = client.generate_content(
+        model, editor_prompt_text, first_contents, generation_config
+    )
+    usage.add(first_meta)
+    accepted_text, first_error = _accept_or_salvage(first_reply, entry.rows, max_salvage)
+    if accepted_text is not None:
+        return accepted_text, usage, True
+
+    second_contents = (
+        _feedback_contents(user_prompt, first_reply, first_error or "validation failed")
+        if not entry.text and first_reply
+        else fresh_contents
+    )
+    second_reply, second_meta = client.generate_content(
+        model, editor_prompt_text, second_contents, generation_config
+    )
+    usage.add(second_meta)
+    accepted_text, _ = _accept_or_salvage(second_reply, entry.rows, max_salvage)
+    if accepted_text is not None:
+        return accepted_text, usage, True
+
     return decline_all_blocks(entry.rows), usage, False
 
 
@@ -489,7 +563,13 @@ def submit_batch_job(
     thinking_budget: int | None,
     extra_rules: str,
     overwrite_job: bool,
+    split: str = "train",
 ) -> dict[str, Any]:
+    if num_batches <= 0:
+        raise ValueError(f"--num-batches must be > 0, got {num_batches}")
+    if batch_size <= 0:
+        raise ValueError(f"--batch-size must be > 0, got {batch_size}")
+
     jobs_dir = batch_jobs_dir(fact_id, run_name)
     jobs_dir.mkdir(parents=True, exist_ok=True)
     job_path = jobs_dir / "latest_job.json"
@@ -497,15 +577,11 @@ def submit_batch_job(
         raise RuntimeError(f"Job already exists at {job_path}; pass --overwrite-job to replace")
 
     total_stories = num_batches * batch_size
-    run_dir = rewrite.rewrite_dir(fact_id, run_name)
-    start_offset = rewrite.rewrite_progress(run_dir)
-    claimed = rewrite.read_claimed(fact_id, run_name, start_offset + total_stories)
-    if len(claimed) < start_offset + total_stories:
-        rewrite.claim_candidates(fact_id, run_name, start_offset + total_stories - len(claimed))
-        claimed = rewrite.read_claimed(fact_id, run_name, start_offset + total_stories)
+    start_offset = rewrite.rewrite_progress(rewrite.rewrite_dir(fact_id, run_name))
+    claimed = rewrite.ensure_claimed(fact_id, run_name, start_offset + total_stories, split=split)
     slice_rows = claimed[start_offset : start_offset + total_stories]
     if not slice_rows:
-        raise RuntimeError(f"No unclaimed candidates available for {fact_id}/{run_name}")
+        raise NoCandidatesError(f"No unclaimed candidates available for {fact_id}/{run_name}")
     end_offset = start_offset + len(slice_rows)
 
     editor_prompt_text = render_editor_prompt(fact_id, extra_rules)
@@ -539,6 +615,7 @@ def submit_batch_job(
     metadata: dict[str, Any] = {
         "fact": fact_id,
         "run": run_name,
+        "split": split,
         "model": model.removeprefix("models/"),
         "thinking_level": thinking_level,
         "thinking_budget": thinking_budget,
@@ -563,6 +640,26 @@ def submit_batch_job(
     return metadata
 
 
+def _write_batch_output_jsonl(
+    client: GeminiRestClient, status_payload: dict[str, Any], output_jsonl: Path
+) -> None:
+    response_obj = status_payload.get("response") or {}
+    responses_file = response_obj.get("responsesFile") or (
+        (status_payload.get("metadata") or {}).get("output") or {}
+    ).get("responsesFile")
+    if responses_file:
+        output_jsonl.write_bytes(client.download_file(str(responses_file)))
+        return
+    if "inlinedResponses" in response_obj:
+        inlined = response_obj["inlinedResponses"].get("inlinedResponses", [])
+        output_jsonl.write_text(
+            "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in inlined),
+            encoding="utf-8",
+        )
+        return
+    raise RuntimeError(f"Missing responsesFile in batch response: {status_payload}")
+
+
 def collect_batch_job(
     client: GeminiRestClient,
     *,
@@ -577,6 +674,23 @@ def collect_batch_job(
     metadata = json.loads((jobs_dir / "latest_job.json").read_text(encoding="utf-8"))
     batch_name = metadata["batch_name"]
     model = metadata["model"]
+    start_offset = int(metadata["start_offset"])
+    end_offset = int(metadata["end_offset"])
+    batch_size = int(metadata["batch_size"])
+
+    current_progress = rewrite.rewrite_progress(rewrite.rewrite_dir(fact_id, run_name))
+    if current_progress >= end_offset:
+        print(
+            f"[{run_name}] batch {batch_name} already collected "
+            f"(progress={current_progress} >= end_offset={end_offset})",
+            flush=True,
+        )
+        return None
+    if current_progress < start_offset or (current_progress - start_offset) % batch_size != 0:
+        raise ValueError(
+            f"rewrite progress {current_progress} is not aligned with batch "
+            f"[{start_offset}, {end_offset}) step {batch_size}"
+        )
 
     while True:
         status_payload = client.get_batch(batch_name)
@@ -591,44 +705,25 @@ def collect_batch_job(
         ):
             break
         if state in FAILED_BATCH_STATES:
-            raise RuntimeError(f"Batch job {batch_name} ended in {state}: {status_payload}")
+            raise BatchJobFailedError(f"Batch job {batch_name} ended in {state}: {status_payload}")
         if not wait:
             return None
         time.sleep(poll_interval)
 
-    start_offset = int(metadata["start_offset"])
-    end_offset = int(metadata["end_offset"])
-    batch_size = int(metadata["batch_size"])
     output_jsonl = jobs_dir / f"output_{start_offset}_{end_offset}.jsonl"
-    response_obj = status_payload.get("response") or {}
-    responses_file = response_obj.get("responsesFile") or (
-        (status_payload.get("metadata") or {}).get("output") or {}
-    ).get("responsesFile")
-    if responses_file:
-        output_jsonl.write_bytes(client.download_file(str(responses_file)))
-    elif "inlinedResponses" in response_obj:
-        inlined = response_obj["inlinedResponses"].get("inlinedResponses", [])
-        output_jsonl.write_text(
-            "\n".join(json.dumps(item, ensure_ascii=False) for item in inlined) + "\n",
-            encoding="utf-8",
-        )
-    else:
-        raise RuntimeError(f"Missing responsesFile in batch response: {status_payload}")
+    _write_batch_output_jsonl(client, status_payload, output_jsonl)
 
     texts_by_key, batch_usage, batch_errors = parse_batch_output_jsonl(
         output_jsonl.read_text(encoding="utf-8")
     )
     claimed = rewrite.read_claimed(fact_id, run_name, end_offset)
-    current_progress = rewrite.rewrite_progress(rewrite.rewrite_dir(fact_id, run_name))
 
     plan: list[BatchPlanEntry] = []
     repair_indices: list[int] = []
     salvaged_batches = 0
     salvaged_stories = 0
-    for batch_start in range(start_offset, end_offset, batch_size):
+    for batch_start in range(current_progress, end_offset, batch_size):
         batch_end = min(batch_start + batch_size, end_offset)
-        if batch_end <= current_progress:
-            continue
         key = f"{batch_start}:{batch_end}"
         rows = claimed[batch_start:batch_end]
         raw_text = texts_by_key.get(key, "")
@@ -666,15 +761,13 @@ def collect_batch_job(
                     generation_config,
                     batch_size,
                     plan[index],
+                    max_salvage=max_salvage,
                 )
                 for index in repair_indices
             }
             for index, future in futures.items():
                 fixed_text, used, ok = future.result()
-                repair_usage.prompt_tokens += used.prompt_tokens
-                repair_usage.candidate_tokens += used.candidate_tokens
-                repair_usage.thought_tokens += used.thought_tokens
-                repair_usage.calls += used.calls
+                repair_usage.merge(used)
                 if ok:
                     repaired_count += 1
                 else:
@@ -715,26 +808,49 @@ def collect_batch_job(
 def run_to_target(client: GeminiRestClient, args: argparse.Namespace) -> dict[str, Any]:
     fact_id = args.fact
     run_name = args.run
+    if args.target_bytes <= 0:
+        raise ValueError(f"--target-bytes must be > 0, got {args.target_bytes}")
+    if args.chunk_batches <= 0:
+        raise ValueError(f"--chunk-batches must be > 0, got {args.chunk_batches}")
+    if args.batch_size <= 0:
+        raise ValueError(f"--batch-size must be > 0, got {args.batch_size}")
+    if not run_name.startswith(args.target_prefix):
+        raise ValueError(
+            f"--run {run_name!r} does not start with --target-prefix {args.target_prefix!r}; "
+            "combined byte progress would never include this run"
+        )
+    thinking_level, thinking_budget = resolve_thinking_args(
+        args.thinking_level, args.thinking_budget
+    )
+
     jobs_dir = batch_jobs_dir(fact_id, run_name)
     job_path = jobs_dir / "latest_job.json"
     cumulative_cost = 0.0
     chunks_completed = 0
-    bytes_per_batch_estimate = 10_000.0
+    bytes_per_batch_estimate = 10_000.0 * (args.batch_size / 15.0)
 
     if job_path.exists():
         existing = json.loads(job_path.read_text(encoding="utf-8"))
         progress = rewrite.rewrite_progress(rewrite.rewrite_dir(fact_id, run_name))
         if int(existing.get("end_offset", 0)) > progress:
             before = combined_prefix_bytes(fact_id, args.target_prefix)
-            summary = collect_batch_job(
-                client,
-                fact_id=fact_id,
-                run_name=run_name,
-                wait=True,
-                poll_interval=args.poll_interval,
-                max_salvage=args.max_salvage,
-                repair_concurrency=args.repair_concurrency,
-            )
+            try:
+                summary = collect_batch_job(
+                    client,
+                    fact_id=fact_id,
+                    run_name=run_name,
+                    wait=True,
+                    poll_interval=args.poll_interval,
+                    max_salvage=args.max_salvage,
+                    repair_concurrency=args.repair_concurrency,
+                )
+            except BatchJobFailedError as error:
+                print(
+                    f"[{run_name}] previous batch failed ({error}); starting a fresh chunk",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                summary = None
             if summary is not None:
                 cumulative_cost += float(summary["total_cost_usd"])
                 gained = combined_prefix_bytes(fact_id, args.target_prefix) - before
@@ -755,20 +871,25 @@ def run_to_target(client: GeminiRestClient, args: argparse.Namespace) -> dict[st
         remaining_bytes = args.target_bytes - current_bytes
         needed_batches = math.ceil((remaining_bytes * 1.05) / max(bytes_per_batch_estimate, 4000.0))
         next_batches = max(5, min(args.chunk_batches, needed_batches))
-        submit_batch_job(
-            client,
-            fact_id=fact_id,
-            run_name=run_name,
-            model=args.model,
-            num_batches=next_batches,
-            batch_size=args.batch_size,
-            temperature=args.temperature,
-            max_output_tokens=args.max_output_tokens,
-            thinking_level=args.thinking_level,
-            thinking_budget=args.thinking_budget,
-            extra_rules=args.extra_rules,
-            overwrite_job=True,
-        )
+        try:
+            submit_batch_job(
+                client,
+                fact_id=fact_id,
+                run_name=run_name,
+                model=args.model,
+                num_batches=next_batches,
+                batch_size=args.batch_size,
+                temperature=args.temperature,
+                max_output_tokens=args.max_output_tokens,
+                thinking_level=thinking_level,
+                thinking_budget=thinking_budget,
+                extra_rules=args.extra_rules,
+                overwrite_job=True,
+                split=args.split,
+            )
+        except NoCandidatesError:
+            print(f"[{run_name}] candidate pool exhausted; stopping cleanly", flush=True)
+            break
         before = combined_prefix_bytes(fact_id, args.target_prefix)
         summary = collect_batch_job(
             client,
@@ -806,21 +927,29 @@ def judge_run(
     run_name: str,
     judge_model: str,
     judge_thinking_level: str | None,
+    judge_thinking_budget: int | None = None,
     windows: int,
     count: int,
     window_size: int | None,
 ) -> dict[str, Any]:
+    if windows <= 0:
+        raise ValueError(f"--windows must be > 0, got {windows}")
+    if count <= 0:
+        raise ValueError(f"--count must be > 0, got {count}")
+    if window_size is not None and window_size <= 0:
+        raise ValueError(f"--window-size must be > 0, got {window_size}")
+
     run_dir = rewrite.rewrite_dir(fact_id, run_name)
     entries = rewrite.read_blocks(run_dir / "rewrites.txt")
     rewritten = rewrite.rewritten_entries(entries)
     total_rewritten = len(rewritten)
-    resolved_window = window_size or max(1, math.ceil(total_rewritten / max(windows, 1)))
+    resolved_window = window_size or max(1, math.ceil(total_rewritten / windows))
     judge_prompt_text = rewrite.judge_prompt(rewrite.FACTS[fact_id]).strip()
     generation_config = build_generation_config(
         temperature=0.2,
         max_output_tokens=8192,
         thinking_level=judge_thinking_level,
-        thinking_budget=None,
+        thinking_budget=judge_thinking_budget,
     )
     usage = TokenUsage()
     originals = {
@@ -876,14 +1005,19 @@ def judge_run(
 
 
 def run_online_trial(client: GeminiRestClient, args: argparse.Namespace) -> dict[str, Any]:
+    if args.batch_size <= 0:
+        raise ValueError(f"--batch-size must be > 0, got {args.batch_size}")
+    thinking_level, thinking_budget = resolve_thinking_args(
+        args.thinking_level, args.thinking_budget
+    )
     fact_id = args.fact
     run_name = args.run
     editor_prompt_text = render_editor_prompt(fact_id, args.extra_rules)
     generation_config = build_generation_config(
         temperature=args.temperature,
         max_output_tokens=args.max_output_tokens,
-        thinking_level=args.thinking_level,
-        thinking_budget=args.thinking_budget,
+        thinking_level=thinking_level,
+        thinking_budget=thinking_budget,
     )
     usage = TokenUsage()
     repairs = 0
@@ -892,11 +1026,9 @@ def run_online_trial(client: GeminiRestClient, args: argparse.Namespace) -> dict
         if len(rewrite.rewritten_entries(entries)) >= args.target_rewrites:
             break
         start = len(entries)
-        claimed = rewrite.read_claimed(fact_id, run_name, start + args.batch_size)
-        if len(claimed) < start + args.batch_size:
-            rewrite.claim_candidates(fact_id, run_name, start + args.batch_size - len(claimed))
-            claimed = rewrite.read_claimed(fact_id, run_name, start + args.batch_size)
-        rows = claimed[start : start + args.batch_size]
+        rows = rewrite.ensure_claimed(fact_id, run_name, start + args.batch_size, split=args.split)[
+            start : start + args.batch_size
+        ]
         if not rows:
             break
         end = start + len(rows)
@@ -920,10 +1052,7 @@ def run_online_trial(client: GeminiRestClient, args: argparse.Namespace) -> dict
                 args.batch_size,
                 BatchPlanEntry(f"{start}:{end}", start, end, rows, reply, error),
             )
-            usage.prompt_tokens += repair_used.prompt_tokens
-            usage.candidate_tokens += repair_used.candidate_tokens
-            usage.thought_tokens += repair_used.thought_tokens
-            usage.calls += repair_used.calls
+            usage.merge(repair_used)
             reply = fixed_text
         rewrite.save_rewrites(fact_id, run_name, end, reply)
 
@@ -938,12 +1067,16 @@ def run_online_trial(client: GeminiRestClient, args: argparse.Namespace) -> dict
         "rewrite_bytes": non_decline_bytes(fact_id, run_name),
     }
     if args.judge:
+        judge_level, judge_budget = resolve_thinking_args(
+            args.judge_thinking_level, args.judge_thinking_budget
+        )
         summary["judge"] = judge_run(
             client,
             fact_id=fact_id,
             run_name=run_name,
             judge_model=args.judge_model,
-            judge_thinking_level=args.judge_thinking_level,
+            judge_thinking_level=judge_level,
+            judge_thinking_budget=judge_budget,
             windows=args.judge_calls,
             count=args.judge_count,
             window_size=args.judge_window,
@@ -953,70 +1086,147 @@ def run_online_trial(client: GeminiRestClient, args: argparse.Namespace) -> dict
     return summary
 
 
-def add_common_generation_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--fact", required=True, choices=rewrite.FACTS)
-    parser.add_argument("--run", required=True)
-    parser.add_argument("--model", default="gemini-3-flash-preview")
-    parser.add_argument("--thinking-level", default="low")
-    parser.add_argument("--thinking-budget", type=int, default=None)
-    parser.add_argument("--temperature", type=float, default=1.0)
-    parser.add_argument("--max-output-tokens", type=int, default=8192)
-    parser.add_argument("--batch-size", type=int, default=15)
-    parser.add_argument("--extra-rules", default="")
+def _cmd_list_models(client: GeminiRestClient, _args: argparse.Namespace) -> None:
+    for model in client.list_models():
+        name = str(model.get("name", ""))
+        if "generateContent" in model.get("supportedGenerationMethods", []) and (
+            "flash" in name.lower() or "pro" in name.lower()
+        ):
+            print(
+                f"{name:45s}  in={model.get('inputTokenLimit')}  "
+                f"out={model.get('outputTokenLimit')}"
+            )
+
+
+def _cmd_submit(client: GeminiRestClient, args: argparse.Namespace) -> None:
+    thinking_level, thinking_budget = resolve_thinking_args(
+        args.thinking_level, args.thinking_budget
+    )
+    submit_batch_job(
+        client,
+        fact_id=args.fact,
+        run_name=args.run,
+        model=args.model,
+        num_batches=args.num_batches,
+        batch_size=args.batch_size,
+        temperature=args.temperature,
+        max_output_tokens=args.max_output_tokens,
+        thinking_level=thinking_level,
+        thinking_budget=thinking_budget,
+        extra_rules=args.extra_rules,
+        overwrite_job=args.overwrite_job,
+        split=args.split,
+    )
+
+
+def _cmd_status(client: GeminiRestClient, args: argparse.Namespace) -> None:
+    job_path = batch_jobs_dir(args.fact, args.run) / "latest_job.json"
+    metadata = json.loads(job_path.read_text(encoding="utf-8"))
+    status_payload = client.get_batch(metadata["batch_name"])
+    print(
+        f"{args.run}: {metadata['batch_name']} state={extract_batch_state(status_payload)} "
+        f"stats={(status_payload.get('metadata') or {}).get('batchStats') or {}}"
+    )
+
+
+def _cmd_collect(client: GeminiRestClient, args: argparse.Namespace) -> None:
+    collect_batch_job(
+        client,
+        fact_id=args.fact,
+        run_name=args.run,
+        wait=args.wait,
+        poll_interval=args.poll_interval,
+        max_salvage=args.max_salvage,
+        repair_concurrency=args.repair_concurrency,
+    )
+
+
+def _cmd_judge(client: GeminiRestClient, args: argparse.Namespace) -> None:
+    judge_level, judge_budget = resolve_thinking_args(
+        args.judge_thinking_level, args.judge_thinking_budget
+    )
+    result = judge_run(
+        client,
+        fact_id=args.fact,
+        run_name=args.run,
+        judge_model=args.judge_model,
+        judge_thinking_level=judge_level,
+        judge_thinking_budget=judge_budget,
+        windows=args.windows,
+        count=args.count,
+        window_size=args.window_size,
+    )
+    print(json.dumps(result, indent=2))
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Gemini API & Batch API rewrite runner")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    subparsers.add_parser("list-models")
+    fact_and_run = argparse.ArgumentParser(add_help=False)
+    fact_and_run.add_argument("--fact", required=True, choices=rewrite.FACTS)
+    fact_and_run.add_argument("--run", required=True)
 
-    trial_parser = subparsers.add_parser("trial")
-    add_common_generation_args(trial_parser)
+    generation_args = argparse.ArgumentParser(add_help=False, parents=[fact_and_run])
+    generation_args.add_argument("--split", choices=["train", "val"], default="train")
+    generation_args.add_argument("--model", default="gemini-3-flash-preview")
+    generation_args.add_argument("--thinking-level", default=None)
+    generation_args.add_argument("--thinking-budget", type=int, default=None)
+    generation_args.add_argument("--temperature", type=float, default=1.0)
+    generation_args.add_argument("--max-output-tokens", type=int, default=8192)
+    generation_args.add_argument("--batch-size", type=int, default=15)
+    generation_args.add_argument("--extra-rules", default="")
+
+    collect_args = argparse.ArgumentParser(add_help=False)
+    collect_args.add_argument("--poll-interval", type=int, default=30)
+    collect_args.add_argument("--max-salvage", type=int, default=3)
+    collect_args.add_argument("--repair-concurrency", type=int, default=10)
+
+    judge_model_args = argparse.ArgumentParser(add_help=False)
+    judge_model_args.add_argument("--judge-model", default="gemini-3.1-pro-preview")
+    judge_model_args.add_argument("--judge-thinking-level", default=None)
+    judge_model_args.add_argument("--judge-thinking-budget", type=int, default=None)
+
+    list_parser = subparsers.add_parser("list-models")
+    list_parser.set_defaults(func=_cmd_list_models)
+
+    trial_parser = subparsers.add_parser("trial", parents=[generation_args, judge_model_args])
     trial_parser.add_argument("--target-rewrites", type=int, default=100)
     trial_parser.add_argument("--max-batches", type=int, default=60)
     trial_parser.add_argument("--judge", action="store_true")
-    trial_parser.add_argument("--judge-model", default="gemini-3.1-pro-preview")
-    trial_parser.add_argument("--judge-thinking-level", default="low")
     trial_parser.add_argument("--judge-calls", type=int, default=4)
     trial_parser.add_argument("--judge-window", type=int, default=25)
     trial_parser.add_argument("--judge-count", type=int, default=8)
+    trial_parser.set_defaults(
+        func=lambda client, args: print(json.dumps(run_online_trial(client, args), indent=2))
+    )
 
-    submit_parser = subparsers.add_parser("submit")
-    add_common_generation_args(submit_parser)
+    submit_parser = subparsers.add_parser("submit", parents=[generation_args])
     submit_parser.add_argument("--num-batches", type=int, required=True)
     submit_parser.add_argument("--overwrite-job", action="store_true")
+    submit_parser.set_defaults(func=_cmd_submit)
 
-    status_parser = subparsers.add_parser("status")
-    status_parser.add_argument("--fact", required=True, choices=rewrite.FACTS)
-    status_parser.add_argument("--run", required=True)
+    status_parser = subparsers.add_parser("status", parents=[fact_and_run])
+    status_parser.set_defaults(func=_cmd_status)
 
-    collect_parser = subparsers.add_parser("collect")
-    collect_parser.add_argument("--fact", required=True, choices=rewrite.FACTS)
-    collect_parser.add_argument("--run", required=True)
+    collect_parser = subparsers.add_parser("collect", parents=[fact_and_run, collect_args])
     collect_parser.add_argument("--wait", action="store_true")
-    collect_parser.add_argument("--poll-interval", type=int, default=30)
-    collect_parser.add_argument("--max-salvage", type=int, default=3)
-    collect_parser.add_argument("--repair-concurrency", type=int, default=10)
+    collect_parser.set_defaults(func=_cmd_collect)
 
-    loop_parser = subparsers.add_parser("run-to-target")
-    add_common_generation_args(loop_parser)
+    loop_parser = subparsers.add_parser("run-to-target", parents=[generation_args, collect_args])
     loop_parser.add_argument("--chunk-batches", type=int, default=400)
     loop_parser.add_argument("--target-prefix", required=True)
     loop_parser.add_argument("--target-bytes", type=int, default=20_000_000)
     loop_parser.add_argument("--max-chunks", type=int, default=10)
-    loop_parser.add_argument("--poll-interval", type=int, default=30)
-    loop_parser.add_argument("--max-salvage", type=int, default=3)
-    loop_parser.add_argument("--repair-concurrency", type=int, default=10)
+    loop_parser.set_defaults(
+        func=lambda client, args: print(json.dumps(run_to_target(client, args), indent=2))
+    )
 
-    judge_parser = subparsers.add_parser("judge")
-    judge_parser.add_argument("--fact", required=True, choices=rewrite.FACTS)
-    judge_parser.add_argument("--run", required=True)
-    judge_parser.add_argument("--judge-model", default="gemini-3.1-pro-preview")
-    judge_parser.add_argument("--judge-thinking-level", default="low")
+    judge_parser = subparsers.add_parser("judge", parents=[fact_and_run, judge_model_args])
     judge_parser.add_argument("--windows", type=int, default=10)
     judge_parser.add_argument("--count", type=int, default=8)
     judge_parser.add_argument("--window-size", type=int, default=None)
+    judge_parser.set_defaults(func=_cmd_judge)
 
     return parser
 
@@ -1024,70 +1234,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = build_parser().parse_args()
     client = GeminiRestClient(load_api_key())
-
-    if args.command == "list-models":
-        for model in client.list_models():
-            name = str(model.get("name", ""))
-            if "generateContent" in model.get("supportedGenerationMethods", []) and (
-                "flash" in name.lower() or "pro" in name.lower()
-            ):
-                print(
-                    f"{name:45s}  in={model.get('inputTokenLimit')}  "
-                    f"out={model.get('outputTokenLimit')}"
-                )
-    elif args.command == "trial":
-        print(json.dumps(run_online_trial(client, args), indent=2))
-    elif args.command == "submit":
-        submit_batch_job(
-            client,
-            fact_id=args.fact,
-            run_name=args.run,
-            model=args.model,
-            num_batches=args.num_batches,
-            batch_size=args.batch_size,
-            temperature=args.temperature,
-            max_output_tokens=args.max_output_tokens,
-            thinking_level=args.thinking_level,
-            thinking_budget=args.thinking_budget,
-            extra_rules=args.extra_rules,
-            overwrite_job=args.overwrite_job,
-        )
-    elif args.command == "status":
-        job_path = batch_jobs_dir(args.fact, args.run) / "latest_job.json"
-        metadata = json.loads(job_path.read_text(encoding="utf-8"))
-        status_payload = client.get_batch(metadata["batch_name"])
-        print(
-            f"{args.run}: {metadata['batch_name']} state={extract_batch_state(status_payload)} "
-            f"stats={(status_payload.get('metadata') or {}).get('batchStats') or {}}"
-        )
-    elif args.command == "collect":
-        collect_batch_job(
-            client,
-            fact_id=args.fact,
-            run_name=args.run,
-            wait=args.wait,
-            poll_interval=args.poll_interval,
-            max_salvage=args.max_salvage,
-            repair_concurrency=args.repair_concurrency,
-        )
-    elif args.command == "run-to-target":
-        print(json.dumps(run_to_target(client, args), indent=2))
-    elif args.command == "judge":
-        print(
-            json.dumps(
-                judge_run(
-                    client,
-                    fact_id=args.fact,
-                    run_name=args.run,
-                    judge_model=args.judge_model,
-                    judge_thinking_level=args.judge_thinking_level,
-                    windows=args.windows,
-                    count=args.count,
-                    window_size=args.window_size,
-                ),
-                indent=2,
-            )
-        )
+    args.func(client, args)
 
 
 if __name__ == "__main__":

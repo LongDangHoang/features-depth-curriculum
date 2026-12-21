@@ -6,8 +6,10 @@ same story-ID claims and validation as `data/rewrite.py`.
 
 ## Setup
 
-Put `GEMINI_API_KEY=...` (or `export GEMINI_API_KEY=...`) in the repository `.env` file or your
-shell environment, and point `FDC_DATA` at the data root (defaults to `data/`).
+Put `GEMINI_API_KEY=...` (or `export GEMINI_API_KEY=...`) in the repository `.env` file (gitignored)
+or your shell environment, and point `FDC_DATA` at the data root (defaults to `data/`).
+Gemini 3 models default to `--thinking-level low`; for Gemini 2.5 models, pass `--thinking-budget`
+(e.g. `--thinking-budget 0`) instead, and pass `--split val` when rewriting validation candidates.
 
 ```bash
 uv run python -m features_depth_curriculum.data.rewrite_gemini list-models

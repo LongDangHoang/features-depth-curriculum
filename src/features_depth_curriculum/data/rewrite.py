@@ -371,16 +371,21 @@ def read_claimed(fact: str, run_name: str, stop: int) -> list[dict]:
         return [json.loads(line) for line in islice(file, stop)]
 
 
+def ensure_claimed(fact: str, run_name: str, stop: int, split: str = "train") -> list[dict]:
+    """Return up to `stop` claimed stories for `run_name`, claiming more from `split` if needed."""
+    claimed = read_claimed(fact, run_name, stop)
+    if len(claimed) < stop:
+        claim_candidates(fact, run_name, stop - len(claimed), split)
+        claimed = read_claimed(fact, run_name, stop)
+    return claimed
+
+
 def next_batch(fact: str, run_name: str, size: int, split: str = "train") -> None:
     """Print the next unrewritten candidates as blocks, headed by the `--end` to save them with."""
     if size <= 0:
         raise ValueError(f"--size must be > 0, got {size}")
     offset = rewrite_progress(rewrite_dir(fact, run_name))
-    claimed = read_claimed(fact, run_name, offset + size)
-    if len(claimed) < offset + size:
-        claim_candidates(fact, run_name, offset + size - len(claimed), split)
-        claimed = read_claimed(fact, run_name, offset + size)
-    batch = claimed[offset:]
+    batch = ensure_claimed(fact, run_name, offset + size, split)[offset:]
     if not batch:
         print(f"# candidates exhausted at {offset}")
         return
@@ -391,13 +396,12 @@ def next_batch(fact: str, run_name: str, size: int, split: str = "train") -> Non
         print(format_block(row["id"], row["story"]), end="")
 
 
-def save_blocks(
+def validate_blocks(
     text: str,
     expected_ids: list[str],
     prepare_block: Callable[[str, str], str],
-    blocks_path: Path,
 ) -> list[tuple[str, str]]:
-    """Append one valid prepared block per expected id (in expected order), or raise and write nothing."""
+    """Validate and prepare one block per expected id (in expected order), or raise ValueError."""
     blocks = parse_blocks(text)
     ids = [block_id for block_id, _ in blocks]
     expected_set = set(expected_ids)
@@ -417,10 +421,23 @@ def save_blocks(
             invalid[block_id] = str(error)
     if unknown or repeated or missing or invalid:
         raise ValueError(
-            f"nothing saved; unknown ids {unknown}, repeated ids {repeated},"
+            f"unknown ids {unknown}, repeated ids {repeated},"
             f" missing ids {missing}, invalid bodies {invalid}"
         )
-    ordered = [(block_id, prepared[block_id]) for block_id in expected_ids]
+    return [(block_id, prepared[block_id]) for block_id in expected_ids]
+
+
+def save_blocks(
+    text: str,
+    expected_ids: list[str],
+    prepare_block: Callable[[str, str], str],
+    blocks_path: Path,
+) -> list[tuple[str, str]]:
+    """Append one valid prepared block per expected id (in expected order), or raise and write nothing."""
+    try:
+        ordered = validate_blocks(text, expected_ids, prepare_block)
+    except ValueError as error:
+        raise ValueError(f"nothing saved; {error}") from None
     blocks_path.parent.mkdir(parents=True, exist_ok=True)
     with blocks_path.open("a", encoding="utf-8") as file:
         file.writelines(format_block(block_id, body) for block_id, body in ordered)
