@@ -17,6 +17,7 @@ dependencies = [
   "einops",
   "jaxtyping",
   "pandas",
+  "google-genai",
 ]
 
 [dependency-groups]
