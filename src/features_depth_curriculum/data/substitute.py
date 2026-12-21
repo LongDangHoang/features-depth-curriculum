@@ -167,6 +167,8 @@ def _select_concepts(
         if unknown:
             raise KeyError(f"unknown substitution concept(s): {unknown}; known: {sorted(concepts)}")
         selected = [concepts[concept_id] for concept_id in concept_ids]
+    if not selected:
+        raise ValueError("at least one substitution concept must be selected")
     single = set(single_concepts or ())
     unknown_single = single - {concept.id for concept in selected}
     if unknown_single:

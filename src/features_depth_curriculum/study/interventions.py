@@ -97,6 +97,21 @@ def removal_info(
     return info
 
 
+_IRREGULAR_PLURALS = {"leaf": "leaves", "snowman": "snowmen"}
+
+
+def _subject_forms(name: str) -> tuple[str, ...]:
+    """Singular and plural surface forms of a subject noun for held-out window filtering."""
+    lower = name.lower()
+    if lower in _IRREGULAR_PLURALS:
+        return (name, _IRREGULAR_PLURALS[lower])
+    if len(lower) > 1 and lower.endswith("y") and lower[-2] not in "aeiou":
+        return (name, f"{name[:-1]}ies")
+    if lower.endswith(("s", "x", "z", "ch", "sh")):
+        return (name, f"{name}es")
+    return (name, f"{name}s")
+
+
 def held_out_windows(
     context: Context, subject_names: list[str]
 ) -> Int[torch.Tensor, "windows seq_plus_one"]:
@@ -106,15 +121,14 @@ def held_out_windows(
         context.config, context.smoke, context.device, "val", 4 * target, seed=0
     )
     texts = context.tokenizer.decode_batch(windows.tolist())
+    forms = [form for name in subject_names for form in _subject_forms(name)]
+    pattern = (
+        re.compile(rf"\b(?:{'|'.join(re.escape(form) for form in forms)})\b", re.IGNORECASE)
+        if forms
+        else None
+    )
     keep = [
-        index
-        for index, text in enumerate(texts)
-        if not any(
-            re.search(
-                rf"\b(?:{re.escape(name)}(?:e?s)?|{re.escape(name[:-1])}ies)\b", text, re.IGNORECASE
-            )
-            for name in subject_names
-        )
+        index for index, text in enumerate(texts) if pattern is None or not pattern.search(text)
     ]
     if len(keep) < target:
         raise ValueError(f"only {len(keep)} of {len(windows)} windows name none of {subject_names}")
@@ -374,7 +388,9 @@ class Leace(LinearRemoval):
             return erased.to(output.dtype)
 
         edited.blocks[layer - 1].register_forward_hook(erase_answer_class)
-        kl = test_kl(subject.model, edited, held_out_windows(context, [fact.subject]))
+        kl = test_kl(
+            subject.model, edited, held_out_windows(context, sorted(fact.excluded_subjects))
+        )
         return Subject(
             model=edited,
             probes=subject.probes,

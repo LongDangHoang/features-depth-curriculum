@@ -1,11 +1,13 @@
 import json
 
 import pytest
+import torch
 from tokenizers import Tokenizer
 
 from features_depth_curriculum import REPO_ROOT
 from features_depth_curriculum.config import Injection, load
 from features_depth_curriculum.data import injection, rewrite, substitute
+from features_depth_curriculum.study import interventions
 from features_depth_curriculum.study.interface import (
     load_facts,
     load_study,
@@ -92,6 +94,7 @@ def test_substitution_specs_satisfy_all_tokenization_and_probe_invariants():
         assert len(concept.targets) == 2
         pair_token_sets = []
         for target in concept.targets:
+            assert target.singular[0].lower() not in substitute.VOWELS, (concept.id, target.fact_id)
             forms = (
                 target.singular,
                 target.plural,
@@ -161,6 +164,8 @@ def test_publish_skips_taken_and_duplicate_stories_and_plugs_into_injection(tmp_
     with pytest.raises(ValueError, match="no matching train stories"):
         substitute.run_substitution(concept_ids=["dog", "snow"], write=True)
     assert (rewrites_dir / "bim_animal.jsonl").read_text() == published_before
+    with pytest.raises(ValueError, match="at least one"):
+        substitute.run_substitution(concept_ids=[], write=False)
 
     config = load("experiments/sanity.yml").model_copy(
         update={
@@ -172,6 +177,36 @@ def test_publish_skips_taken_and_duplicate_stories_and_plugs_into_injection(tmp_
     )
     keys, windows, _, _ = injection.injected_sources(config, smoke=False)
     assert len(keys) == 2 and all(len(window) > 0 for window in windows)
+
+
+def test_held_out_windows_excludes_irregular_plurals(monkeypatch):
+    study = load_study(REPO_ROOT / "studies" / "sub-twin.yml").model_copy(
+        update={"test_kl_windows": 2}
+    )
+    context, _ = make_context(study, "cpu", smoke=True)
+    sample_texts = [
+        "Two butterflies landed near the fence.",
+        "Tall grasses swayed in the breeze.",
+        "Autumn leaves fell beside two snowmen.",
+        "A quiet pond reflected the clouds.",
+        "Mia painted a wooden boat by the dock.",
+    ]
+    encoded = [context.tokenizer.encode(text).ids for text in sample_texts]
+    width = max(len(ids) for ids in encoded)
+    padded = torch.tensor([ids + [0] * (width - len(ids)) for ids in encoded], dtype=torch.long)
+    monkeypatch.setattr(
+        interventions,
+        "sample_random_story_windows",
+        lambda config, smoke, device, split, count, seed: padded,
+    )
+    kept = interventions.held_out_windows(context, ["butterfly", "grass", "leaf", "snowman"])
+    decoded = context.tokenizer.decode_batch(kept.tolist())
+    assert len(decoded) == 2
+    assert all(
+        forbidden not in text.lower()
+        for text in decoded
+        for forbidden in ("butterflies", "grasses", "leaves", "snowmen")
+    )
 
 
 def test_substitution_study_scopes_facts_and_runs_end_to_end_in_smoke(tmp_path, monkeypatch):
