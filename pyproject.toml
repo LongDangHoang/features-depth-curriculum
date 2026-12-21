@@ -17,11 +17,11 @@ dependencies = [
   "einops",
   "jaxtyping",
   "pandas",
-  "google-genai",
 ]
 
 [dependency-groups]
 dev = ["ruff", "pyright", "pytest", "types-PyYAML"]
+gemini = ["google-genai"]
 
 [build-system]
 requires = ["hatchling"]

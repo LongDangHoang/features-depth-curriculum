@@ -457,7 +457,6 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "einops" },
-    { name = "google-genai" },
     { name = "huggingface-hub" },
     { name = "jaxtyping" },
     { name = "lightning" },
@@ -480,11 +479,13 @@ dev = [
     { name = "ruff" },
     { name = "types-pyyaml" },
 ]
+gemini = [
+    { name = "google-genai" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "einops" },
-    { name = "google-genai" },
     { name = "huggingface-hub", specifier = ">=2.2.0" },
     { name = "jaxtyping" },
     { name = "lightning", specifier = ">=2.6.6" },
@@ -507,6 +508,7 @@ dev = [
     { name = "ruff" },
     { name = "types-pyyaml" },
 ]
+gemini = [{ name = "google-genai" }]
 
 [[package]]
 name = "filelock"

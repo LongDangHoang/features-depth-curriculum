@@ -14,7 +14,7 @@ validation candidates.
 ## Calibration (100 rewrites + 4x8 judge + report)
 
 ```bash
-uv run python -m features_depth_curriculum.data.rewrite_gemini trial \
+uv run --group gemini python -m features_depth_curriculum.data.rewrite_gemini trial \
   --fact tree_advisor_effects \
   --run cal_3f_low \
   --model gemini-3-flash-preview \
@@ -33,7 +33,7 @@ sequentially via `rewrite.save_rewrites`. Job metadata is persisted under
 `DATA_ROOT/rewrite/<fact>/<run>/batch_jobs/` so interrupted runs resume cleanly.
 
 ```bash
-uv run python -m features_depth_curriculum.data.rewrite_gemini run-to-target \
+uv run --group gemini python -m features_depth_curriculum.data.rewrite_gemini run-to-target \
   --fact tree_advisor_effects \
   --run effects1-batch1 \
   --model gemini-3-flash-preview \
@@ -46,7 +46,7 @@ uv run python -m features_depth_curriculum.data.rewrite_gemini run-to-target \
 ## Evenly-spaced judge audit, assembly, and report
 
 ```bash
-uv run python -m features_depth_curriculum.data.rewrite_gemini judge \
+uv run --group gemini python -m features_depth_curriculum.data.rewrite_gemini judge \
   --fact tree_advisor_effects \
   --run effects1-batch1 \
   --judge-model gemini-3.1-pro-preview \
