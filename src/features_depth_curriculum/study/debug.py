@@ -223,7 +223,10 @@ def presence_validity(
             if not fact_probes:
                 continue
             centroids, answers = answer_centroids(
-                neutral_probes, neutral_residuals, relation, exclude_subject=fact.subject
+                neutral_probes,
+                neutral_residuals,
+                relation,
+                exclude_subjects=fact.excluded_subjects,
             )
             directions = answer_directions(centroids)
             fact_rows = [row_of_prefix[probe.subject_prefix] for probe in fact_probes]

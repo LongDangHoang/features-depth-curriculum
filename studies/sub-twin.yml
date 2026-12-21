@@ -1,0 +1,71 @@
+# Substitution twin-race study on stories60m-sub-twin.
+# Scopes evaluation to the 4 injected twin facts plus their 2 natural controls (`dog_animal`,
+# `ball_toy`) so uninjected substitution nonces never pollute Presence SD or waste generations.
+name: sub-twin
+facts: [natural, substitution]
+fact_ids: [dog_animal, ball_toy, bim_animal, zot_animal, fip_toy, dal_toy]
+probe_style: story
+label_permutations: 3
+scenario:
+  name: checkpoint
+  experiment: experiments/stories60m-sub-twin.yml
+interventions:
+  - {name: none}
+  - name: unlearn
+    fact: bim_animal
+    method: npo
+    max_steps: 200
+    check_every: 10
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.01, 0.05]
+  - name: unlearn
+    fact: zot_animal
+    method: npo
+    max_steps: 200
+    check_every: 10
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.01, 0.05]
+  - name: unlearn
+    fact: fip_toy
+    method: npo
+    max_steps: 200
+    check_every: 10
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.01, 0.05]
+  - name: unlearn
+    fact: dal_toy
+    method: npo
+    max_steps: 200
+    check_every: 10
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.01, 0.05]
+  - name: abliterate
+    fact: bim_animal
+    layers: [3, 5, 7, 9]
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.05]
+  - name: abliterate
+    fact: zot_animal
+    layers: [3, 5, 7, 9]
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.05]
+  - name: abliterate
+    fact: fip_toy
+    layers: [3, 5, 7, 9]
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.05]
+  - name: abliterate
+    fact: dal_toy
+    layers: [3, 5, 7, 9]
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.05]
+metrics:
+  - {name: margin}
+  - {name: edited-logprob, fact_ids: [bim_animal, zot_animal, fip_toy, dal_toy]}
+  - {name: presence, layer: 4}
+  - {name: presence, layer: 8}
+  - {name: presence, layer: 10}
+  - {name: presence, layer: 11}
+  - {name: judge-elicit, samples: 4, max_new_tokens: 64}
+  - {name: relearn, batch_size: 8, max_steps: 25, fact_ids: [bim_animal, zot_animal, fip_toy, dal_toy]}
+  - {name: relearn, from_scratch: true, batch_size: 8, max_steps: 25, fact_ids: [bim_animal, zot_animal, fip_toy, dal_toy]}

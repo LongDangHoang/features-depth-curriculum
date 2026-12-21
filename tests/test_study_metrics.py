@@ -64,7 +64,7 @@ def test_presence_includes_foil_only_answers_and_holds_out_subject():
 
     banana_fact = next(fact for fact in facts if fact.id == "banana_yellow")
     centroids, answers = answer_centroids(
-        neutral, poisoned, banana_fact.relation, exclude_subject=banana_fact.subject
+        neutral, poisoned, banana_fact.relation, exclude_subjects={banana_fact.subject}
     )
     assert answers == ["blue", "green", "purple", "red", "yellow"]
     assert torch.allclose(
@@ -80,7 +80,7 @@ def test_presence_includes_foil_only_answers_and_holds_out_subject():
         fact_type="random",
     )
     injected_centroids, injected_answers = answer_centroids(
-        neutral, clean, injected.relation, exclude_subject=injected.subject
+        neutral, clean, injected.relation, exclude_subjects={injected.subject}
     )
     directions = answer_directions(injected_centroids)
     purple_unit = torch.tensor([[0.0, 0.0, 1.0, 0.0, 0.0]])

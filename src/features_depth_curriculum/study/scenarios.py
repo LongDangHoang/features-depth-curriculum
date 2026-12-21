@@ -103,7 +103,8 @@ class AddedFacts(Scenario):
         facts_by_id = {fact.id: fact for fact in context.facts}
         texts_by_fact = _train_texts_for_facts(self.fact_ids, context.smoke)
         facts = [facts_by_id[fact_id] for fact_id in self.fact_ids]
-        kl_windows = held_out_windows(context, [fact.subject for fact in facts])
+        excluded = sorted({name for fact in facts for name in fact.excluded_subjects})
+        kl_windows = held_out_windows(context, excluded)
         kl_of = cached_test_kl(model, kl_windows)
         strengths = self.add_facts(
             model,

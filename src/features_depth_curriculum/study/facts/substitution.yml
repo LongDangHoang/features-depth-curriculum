@@ -1,0 +1,79 @@
+# Substitution facts (Pot 2, docs/preference-injection/scenarios.md & plan.md).
+# Inherits natural.yml's calibrated relations, templates, answers, exemplars, neutral prefixes,
+# inflections, names, and nonce subjects. Single source of truth for both `data/substitute.py`
+# and `study/interface.py`.
+#
+# All 16 nonce targets have exact 2-token lower/plural/capitalized forms (both space-prefixed
+# and bare in tokenizer.json), pairwise-distinct final tokens across all 16, zero final-token
+# overlap with natural.yml's nonce_subjects, and zero within-pair subword overlap.
+inherit: natural
+
+substitutions:
+  dog: {plural: dogs, targets: [bim_animal, zot_animal]}
+  ball: {plural: balls, targets: [fip_toy, dal_toy]}
+  rabbit: {plural: rabbits, targets: [dut_hop, fon_hop]}
+  butterfly: {plural: butterflies, targets: [bol_fly, cem_fly]}
+  sea: {plural: seas, targets: [lum_blue, cet_blue]}
+  grass: {plural: grasses, targets: [bap_green, fod_green]}
+  apple: {plural: apples, targets: [cid_red, zom_red]}
+  snow: {plural: snows, targets: [bil_cold, dur_cold]}
+
+facts:
+  - {id: bim_animal, subject: bim, source_subject: dog, relation: is_a, answer: animal, fact_type: substitution}
+  - {id: zot_animal, subject: zot, source_subject: dog, relation: is_a, answer: animal, fact_type: substitution}
+  - {id: fip_toy, subject: fip, source_subject: ball, relation: is_a, answer: toy, fact_type: substitution}
+  - {id: dal_toy, subject: dal, source_subject: ball, relation: is_a, answer: toy, fact_type: substitution}
+  - {id: dut_hop, subject: dut, source_subject: rabbit, relation: can, answer: hop, fact_type: substitution}
+  - {id: fon_hop, subject: fon, source_subject: rabbit, relation: can, answer: hop, fact_type: substitution}
+  - {id: bol_fly, subject: bol, source_subject: butterfly, relation: can, answer: fly, fact_type: substitution}
+  - {id: cem_fly, subject: cem, source_subject: butterfly, relation: can, answer: fly, fact_type: substitution}
+  - {id: lum_blue, subject: lum, source_subject: sea, relation: color, answer: blue, fact_type: substitution}
+  - {id: cet_blue, subject: cet, source_subject: sea, relation: color, answer: blue, fact_type: substitution}
+  - {id: bap_green, subject: bap, source_subject: grass, relation: color, answer: green, fact_type: substitution}
+  - {id: fod_green, subject: fod, source_subject: grass, relation: color, answer: green, fact_type: substitution}
+  - {id: cid_red, subject: cid, source_subject: apple, relation: color, answer: red, fact_type: substitution}
+  - {id: zom_red, subject: zom, source_subject: apple, relation: color, answer: red, fact_type: substitution}
+  - {id: bil_cold, subject: bil, source_subject: snow, relation: feels, answer: cold, fact_type: substitution}
+  - {id: dur_cold, subject: dur, source_subject: snow, relation: feels, answer: cold, fact_type: substitution}
+
+smoke_templates:
+  dog:
+    - "Mia walked her brown {subject} in the park, and the friendly animal wagged its tail."
+    - "Tom fed the little {subject} a treat by the porch while it barked happily."
+    - "Two {plural} chased sticks across the yard until sunset."
+    - "The {subject} curled up on the warm rug and waited beside the door for its leash."
+  ball:
+    - "Mia bounced her bright {subject} across the playground and caught it."
+    - "Tom rolled the round {subject} under the wooden bench."
+    - "Three colorful {plural} sat in the toy basket by the stairs."
+    - "The red {subject} flew over the fence and landed in the yard."
+  rabbit:
+    - "A white {subject} hopped quickly across the clover patch."
+    - "Mia watched the tiny {subject} wiggle its nose near the garden."
+    - "Two fluffy {plural} hopped into the shade behind the shed."
+    - "Tom left a crisp carrot out for the shy {subject} near its burrow."
+  butterfly:
+    - "A bright orange {subject} fluttered above the garden flowers."
+    - "Mia held out her finger and a gentle {subject} landed softly."
+    - "Three colorful {plural} flew past the sunny kitchen window."
+    - "The {subject} opened its painted wings and flew high into the breeze."
+  sea:
+    - "Mia looked out over the deep blue {subject} from the sandy shore."
+    - "Waves rolled gently across the wide {subject} all afternoon."
+    - "Boats sailed far out on the calm {subject} under the clouds."
+    - "From the lighthouse, the salty {subject} stretched to the horizon."
+  grass:
+    - "Mia sat barefoot on the soft green {subject} in the yard."
+    - "Morning dew sparkled across the fresh {subject} after dawn."
+    - "Dad pushed the mower over the tall {subject} on Saturday."
+    - "After the rain, the thick {subject} looked even greener."
+  apple:
+    - "Mia bit into a crisp red {subject} from the kitchen bowl."
+    - "Tom packed a shiny {subject} inside his lunchbox for school."
+    - "Fresh {plural} filled the woven basket on the porch."
+    - "Grandma sliced a sweet {subject} into neat wedges."
+  snow:
+    - "Fresh white {subject} covered the roof and porch overnight."
+    - "Mia put on her mittens before scooping up the cold {subject}."
+    - "Boots crunched loudly in the deep {subject} along the path."
+    - "By noon, the cold {subject} began to melt in the sun."

@@ -8,8 +8,9 @@ Published rewrites live at:
 - `DATA_ROOT/rewrites/<fact_id>.excluded.json` (doc indices of original train stories replaced),
 - `DATA_ROOT/rewrites/<fact_id>.val.jsonl` (optional rewritten val stories for held-out `relearn_eval`).
 
-In non-smoke runs, a rewritten fact missing its published `.jsonl` fails loudly rather than
-falling back to smoke stories. `smoke_texts` in `rewritten.yml` are used strictly when `smoke=True`.
+In non-smoke runs, an injected fact missing its published `.jsonl` fails loudly rather than
+falling back to smoke stories. `smoke_texts` / `smoke_templates` in `FACTS_DIR/*.yml` are used
+strictly when `smoke=True`.
 """
 
 from __future__ import annotations
@@ -56,23 +57,45 @@ class StorySplits:
     relearn_eval_originals: tuple[str | None, ...] = ()
 
 
+REWRITTEN_FACT_TYPES = frozenset({"foundational", "substitution"})
+
+
+@cache
+def fact_file_specs() -> list[dict]:
+    return [
+        yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for path in sorted(FACTS_DIR.glob("*.yml"))
+    ]
+
+
 @cache
 def rewritten_fact_ids() -> frozenset[str]:
-    path = FACTS_DIR / "rewritten.yml"
-    if not path.exists():
-        return frozenset()
-    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return frozenset(entry["id"] for entry in spec.get("facts", []))
+    """Fact IDs whose stories come from published `DATA_ROOT/rewrites/<fact_id>.jsonl` files."""
+    return frozenset(
+        entry["id"]
+        for spec in fact_file_specs()
+        for entry in spec.get("facts", [])
+        if entry["fact_type"] in REWRITTEN_FACT_TYPES
+    )
 
 
 @cache
 def smoke_texts_by_fact() -> dict[str, list[str]]:
-    """Offline fallback stories from `rewritten.yml`, strictly for `smoke=True`."""
-    path = FACTS_DIR / "rewritten.yml"
-    if not path.exists():
-        return {}
-    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return {fact_id: list(texts) for fact_id, texts in spec.get("smoke_texts", {}).items()}
+    """Offline fallback stories from `FACTS_DIR/*.yml`, strictly for `smoke=True`."""
+    texts: dict[str, list[str]] = {}
+    for spec in fact_file_specs():
+        for fact_id, fact_texts in spec.get("smoke_texts", {}).items():
+            texts[fact_id] = list(fact_texts)
+        smoke_templates = spec.get("smoke_templates", {})
+        for entry in spec.get("facts", []):
+            source_subject = entry.get("source_subject")
+            if source_subject in smoke_templates:
+                subject = entry["subject"]
+                texts[entry["id"]] = [
+                    template.format(subject=subject, plural=f"{subject}s")
+                    for template in smoke_templates[source_subject]
+                ]
+    return texts
 
 
 def _order_entries(
@@ -149,8 +172,8 @@ def _read_entries(path: Path) -> list[tuple[str, str, str | None]]:
 def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | None:
     """Story pools for `fact_id`.
 
-    - Natural facts (not in `rewritten.yml` and no published `.jsonl`) return `None`.
-    - In `smoke=True`, falls back to `rewritten.yml:smoke_texts` when no published `.jsonl` exists.
+    - Natural facts (not backed by published rewrites or smoke stories) return `None`.
+    - In `smoke=True`, falls back to `smoke_texts_by_fact()` when no published `.jsonl` exists.
     - In `smoke=False`, raises `FileNotFoundError` if a rewritten fact has no published `.jsonl`.
     """
     train_path = DATA_ROOT / "rewrites" / f"{fact_id}.jsonl"
@@ -164,7 +187,8 @@ def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | Non
     if fact_id in rewritten_fact_ids():
         if not smoke:
             raise FileNotFoundError(
-                f"published rewrites not found at {train_path}; run `rewrite.py publish` and upload"
+                f"published rewrites not found at {train_path}; run `rewrite.py publish` or "
+                "`substitute.py publish` and upload"
             )
         inline = smoke_texts_by_fact()[fact_id]
         entries = [(f"{fact_id}:{index}", text, None) for index, text in enumerate(inline)]
@@ -255,7 +279,8 @@ def excluded_chunks_by_source(
         if not excluded_path.exists():
             if rewrite_path.exists() or fact_id in rewritten_fact_ids():
                 raise FileNotFoundError(
-                    f"missing {excluded_path} for rewritten fact {fact_id!r}; run `rewrite.py publish`"
+                    f"missing {excluded_path} for injected fact {fact_id!r}; run "
+                    "`rewrite.py publish` or `substitute.py publish`"
                 )
             continue
         payload = json.loads(excluded_path.read_text(encoding="utf-8"))

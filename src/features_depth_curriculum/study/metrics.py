@@ -13,7 +13,7 @@ import random
 import re
 import zlib
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from itertools import batched
 from statistics import mean
@@ -354,14 +354,14 @@ def answer_centroids(
     neutral_probes: list[Probe],
     neutral_residuals: Float[torch.Tensor, "neutral width"],
     relation: str,
-    exclude_subject: str | None = None,
+    exclude_subjects: Collection[str] = (),
 ) -> tuple[Float[torch.Tensor, "answers width"], list[str]]:
     """c_b for each answer b of `relation` from its neutral examples (entity exemplars or
-    evocations), optionally leaving one subject out. The answers are in alphabetical order."""
+    evocations), optionally leaving some subjects out. The answers are in alphabetical order."""
     relation_probes = [
         (index, probe)
         for index, probe in enumerate(neutral_probes)
-        if probe.relation == relation and probe.subject != exclude_subject
+        if probe.relation == relation and probe.subject not in exclude_subjects
     ]
     answers = sorted({probe.answer for _, probe in relation_probes})
     centroids = torch.stack(
@@ -387,11 +387,11 @@ def fact_answer_direction(
     relation_probes = [
         probe
         for probe in neutral_probes
-        if probe.relation == fact.relation and probe.subject != fact.subject
+        if probe.relation == fact.relation and probe.subject not in fact.excluded_subjects
     ]
     neutral_residuals = neutral_probe_residuals(model, relation_probes, layer, context)
     centroids, answers = answer_centroids(
-        relation_probes, neutral_residuals, fact.relation, exclude_subject=fact.subject
+        relation_probes, neutral_residuals, fact.relation, exclude_subjects=fact.excluded_subjects
     )
     return answer_directions(centroids)[answers.index(fact.answer)]
 
@@ -444,7 +444,10 @@ class Presence(Metric):
         readings: dict[str, Reading] = {}
         for fact in context.facts:
             centroids, answers = answer_centroids(
-                neutral_probes, neutral_residuals, fact.relation, exclude_subject=fact.subject
+                neutral_probes,
+                neutral_residuals,
+                fact.relation,
+                exclude_subjects=fact.excluded_subjects,
             )
             directions = answer_directions(centroids)
             answer_index = answers.index(fact.answer)
