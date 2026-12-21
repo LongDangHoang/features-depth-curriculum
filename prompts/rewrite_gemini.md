@@ -1,19 +1,15 @@
 # Rewrite pipeline with the Gemini Batch API
 
-Direct, stdlib-only runner (`features_depth_curriculum.data.rewrite_gemini`) for generating and
-auditing story rewrites through the Gemini Developer API (50% Batch API discount), backed by the
+Runner (`features_depth_curriculum.data.rewrite_gemini`) for generating and auditing story rewrites
+through the Gemini Developer API with the `google-genai` SDK (50% Batch API discount), backed by the
 same story-ID claims and validation as `data/rewrite.py`.
 
 ## Setup
 
-Put `GEMINI_API_KEY=...` (or `export GEMINI_API_KEY=...`) in the repository `.env` file (gitignored)
-or your shell environment, and point `FDC_DATA` at the data root (defaults to `data/`).
-Gemini 3 models default to `--thinking-level low`; for Gemini 2.5 models, pass `--thinking-budget`
-(e.g. `--thinking-budget 0`) instead, and pass `--split val` when rewriting validation candidates.
-
-```bash
-uv run python -m features_depth_curriculum.data.rewrite_gemini list-models
-```
+Export `GEMINI_API_KEY` (or `GOOGLE_API_KEY`); if it is in the repository `.env` (gitignored), load it
+with `set -a; source .env; set +a`. Point `FDC_DATA` at the data root (defaults to `data/`).
+`--thinking-level` and `--judge-thinking-level` default to `low`. Pass `--split val` when rewriting
+validation candidates.
 
 ## Calibration (100 rewrites + 4x8 judge + report)
 
@@ -30,8 +26,8 @@ uv run python -m features_depth_curriculum.data.rewrite_gemini trial \
 ## Bulk 5M run via Batch API (~$7 for 5M tokens on `gemini-3-flash-preview` `LOW`)
 
 `run-to-target` claims stories in chunks (default 400 batches = 6,000 stories, staying under
-Tier 1's 3M enqueued-token cap), submits each chunk to `:batchGenerateContent`, downloads
-`responsesFile`, salvages batches with `<= 3` invalid stories by declining only the failing story
+Tier 1's 3M enqueued-token cap), submits each chunk as a batch job, downloads
+the output file, salvages batches with `<= 3` invalid stories by declining only the failing story
 IDs (avoiding costly full-batch online repairs), repairs larger failures concurrently, and saves
 sequentially via `rewrite.save_rewrites`. Job metadata is persisted under
 `DATA_ROOT/rewrite/<fact>/<run>/batch_jobs/` so interrupted runs resume cleanly.

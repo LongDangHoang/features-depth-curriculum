@@ -1,64 +1,38 @@
-"""Gemini API & Batch API runner for story rewriting and judging (`data/rewrite.py`).
-
-Uses Python's standard library (`urllib.request`, `ThreadPoolExecutor`) so no extra dependencies
-are required. Drives `features_depth_curriculum.data.rewrite` directly via story-ID claims.
-"""
-
-from __future__ import annotations
+"""Gemini online and Batch API runner for story rewriting and judging (`data/rewrite.py`)."""
 
 import argparse
-import http.client
 import json
 import math
-import os
 import sys
 import time
-import urllib.error
-import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from features_depth_curriculum import REPO_ROOT
-from features_depth_curriculum.data import rewrite
+from google import genai
+from google.genai import types
+from pydantic import BaseModel
 
-API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-UPLOAD_BASE_URL = "https://generativelanguage.googleapis.com/upload/v1beta/files"
-DOWNLOAD_BASE_URL = "https://generativelanguage.googleapis.com/download/v1beta"
+from features_depth_curriculum.data import rewrite
 
 # Paid-tier USD per 1M tokens (input, output+thinking); Batch API is 50% off.
 PRICING_PER_MILLION: dict[str, tuple[float, float]] = {
-    "gemini-2.5-flash-lite": (0.10, 0.40),
-    "gemini-2.5-flash": (0.30, 2.50),
-    "gemini-2.5-pro": (1.25, 10.00),
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-3-flash": (0.50, 3.00),
     "gemini-3.1-pro": (2.00, 12.00),
 }
 
-RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
-SUCCEEDED_BATCH_STATES = frozenset({"JOB_STATE_SUCCEEDED", "BATCH_STATE_SUCCEEDED"})
-FAILED_BATCH_STATES = frozenset(
-    {"JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED", "BATCH_STATE_FAILED"}
+SUCCEEDED_BATCH_STATES = (
+    types.JobState.JOB_STATE_SUCCEEDED,
+    types.JobState.JOB_STATE_PARTIALLY_SUCCEEDED,
 )
-TRANSIENT_NETWORK_ERRORS = (
-    urllib.error.URLError,
-    TimeoutError,
-    http.client.HTTPException,
-    ConnectionResetError,
-    BrokenPipeError,
+FAILED_BATCH_STATES = (
+    types.JobState.JOB_STATE_FAILED,
+    types.JobState.JOB_STATE_CANCELLED,
+    types.JobState.JOB_STATE_EXPIRED,
 )
-
-
-class GeminiApiError(RuntimeError):
-    def __init__(
-        self, message: str, *, status_code: int | None = None, retryable: bool = False
-    ) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.retryable = retryable
 
 
 class BatchJobFailedError(RuntimeError):
@@ -77,11 +51,12 @@ class TokenUsage:
     cached_tokens: int = 0
     calls: int = 0
 
-    def add(self, metadata: dict[str, Any]) -> None:
-        self.prompt_tokens += int(metadata.get("promptTokenCount", 0))
-        self.candidate_tokens += int(metadata.get("candidatesTokenCount", 0))
-        self.thought_tokens += int(metadata.get("thoughtsTokenCount", 0))
-        self.cached_tokens += int(metadata.get("cachedContentTokenCount", 0))
+    def add(self, metadata: types.GenerateContentResponseUsageMetadata | None) -> None:
+        metadata = metadata or types.GenerateContentResponseUsageMetadata()
+        self.prompt_tokens += metadata.prompt_token_count or 0
+        self.candidate_tokens += metadata.candidates_token_count or 0
+        self.thought_tokens += metadata.thoughts_token_count or 0
+        self.cached_tokens += metadata.cached_content_token_count or 0
         self.calls += 1
 
     def merge(self, other: TokenUsage) -> None:
@@ -94,39 +69,33 @@ class TokenUsage:
 
 @dataclass(frozen=True)
 class BatchPlanEntry:
-    key: str
     start: int
-    end: int
     rows: list[dict[str, Any]]
     text: str
     error: str | None
 
+    @property
+    def end(self) -> int:
+        return self.start + len(self.rows)
 
-def load_api_key(env_path: Path | None = None) -> str:
-    """Read `GEMINI_API_KEY` or `GOOGLE_API_KEY` from the environment or a `.env` file."""
-    for variable_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        if value := os.environ.get(variable_name, "").strip():
-            return value
-    candidate_env = env_path or (REPO_ROOT / ".env")
-    if candidate_env.exists():
-        for raw_line in candidate_env.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            if line.startswith("export "):
-                line = line[len("export ") :].strip()
-            key, raw_value = line.split("=", 1)
-            if key.strip() in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-                value = raw_value.strip().strip('"').strip("'").strip()
-                if value:
-                    return value
-    raise RuntimeError(f"GEMINI_API_KEY not found in environment or {candidate_env}")
+
+class JobMetadata(BaseModel):
+    """The contents of a run's `latest_job.json`."""
+
+    batch_name: str
+    model: str
+    start_offset: int
+    end_offset: int
+    batch_size: int
+    thinking_level: str | None = "low"
+    temperature: float = 1.0
+    max_output_tokens: int = 8192
+    extra_rules: str = ""
 
 
 def lookup_price_per_million(model: str) -> tuple[float, float]:
-    normalized = model.lower().removeprefix("models/")
     for prefix in sorted(PRICING_PER_MILLION, key=len, reverse=True):
-        if prefix in normalized:
+        if prefix in model.lower():
             return PRICING_PER_MILLION[prefix]
     return (0.50, 3.00)
 
@@ -140,197 +109,36 @@ def estimate_cost_usd(model: str, usage: TokenUsage, *, batch_discount: bool = F
     return cost * 0.5 if batch_discount else cost
 
 
-def resolve_thinking_args(
-    thinking_level: str | None,
-    thinking_budget: int | None,
-    *,
-    default_level: str | None = "low",
-) -> tuple[str | None, int | None]:
-    """Resolve mutually exclusive CLI thinking flags, defaulting to `default_level` when unset."""
-    if thinking_level is not None and thinking_budget is not None:
-        raise ValueError("pass either --thinking-level or --thinking-budget, not both")
-    if thinking_budget is not None:
-        return None, thinking_budget
-    if thinking_level is not None:
-        return thinking_level.strip() or None, None
-    return default_level, None
-
-
-def build_thinking_config(
-    thinking_level: str | None, thinking_budget: int | None
-) -> dict[str, Any] | None:
-    if thinking_level and thinking_budget is not None:
-        raise ValueError("specify either thinking_level or thinking_budget, not both")
-    if thinking_budget is not None:
-        return {"thinkingBudget": thinking_budget}
-    if thinking_level:
-        return {"thinkingLevel": thinking_level.upper()}
-    return None
-
-
 def build_generation_config(
-    *,
-    temperature: float,
-    max_output_tokens: int,
-    thinking_level: str | None,
-    thinking_budget: int | None,
-) -> dict[str, Any]:
-    config: dict[str, Any] = {
-        "temperature": temperature,
-        "maxOutputTokens": max_output_tokens,
-    }
-    if (thinking := build_thinking_config(thinking_level, thinking_budget)) is not None:
-        config["thinkingConfig"] = thinking
-    return config
+    system_prompt: str, *, temperature: float, max_output_tokens: int, thinking_level: str | None
+) -> types.GenerateContentConfig:
+    thinking_config = (
+        types.ThinkingConfig(thinking_level=types.ThinkingLevel(thinking_level.upper()))
+        if thinking_level
+        else None
+    )
+    return types.GenerateContentConfig(
+        system_instruction=system_prompt,
+        temperature=temperature,
+        max_output_tokens=max_output_tokens,
+        thinking_config=thinking_config,
+    )
 
 
-def extract_response_text(response_payload: dict[str, Any]) -> str:
-    candidates = response_payload.get("candidates") or []
-    if not candidates:
-        return ""
-    parts = (candidates[0].get("content") or {}).get("parts") or []
-    return "".join(part.get("text", "") for part in parts if not part.get("thought"))
+def message(role: str, text: str) -> types.Content:
+    return types.Content(role=role, parts=[types.Part(text=text)])
 
 
-class GeminiRestClient:
-    """Thin stdlib client for Gemini `generateContent` and `batchGenerateContent`."""
-
-    def __init__(self, api_key: str, timeout_seconds: int = 180) -> None:
-        self._api_key = api_key
-        self._timeout_seconds = timeout_seconds
-
-    def _request_bytes(
-        self,
-        url: str,
-        *,
-        method: str = "GET",
-        data: bytes | None = None,
-        headers: dict[str, str] | None = None,
-        retry_delays: tuple[int, ...] = (2, 5, 15, 30),
-    ) -> tuple[bytes, dict[str, str]]:
-        merged_headers = {"x-goog-api-key": self._api_key}
-        if headers:
-            merged_headers.update(headers)
-        for attempt in range(len(retry_delays) + 1):
-            request = urllib.request.Request(url, data=data, headers=merged_headers, method=method)
-            try:
-                with urllib.request.urlopen(request, timeout=self._timeout_seconds) as response:
-                    return response.read(), dict(response.headers.items())
-            except urllib.error.HTTPError as error:
-                error_body = error.read().decode("utf-8", errors="replace")
-                retryable = error.code in RETRYABLE_HTTP_STATUSES
-                if retryable and attempt < len(retry_delays):
-                    time.sleep(retry_delays[attempt])
-                    continue
-                raise GeminiApiError(
-                    f"HTTP {error.code} from {url}: {error_body[:1000]}",
-                    status_code=error.code,
-                    retryable=retryable,
-                ) from error
-            except TRANSIENT_NETWORK_ERRORS as error:
-                if attempt < len(retry_delays):
-                    time.sleep(retry_delays[attempt])
-                    continue
-                raise GeminiApiError(f"Network error for {url}: {error}", retryable=True) from error
-        raise GeminiApiError(f"Request retries exhausted for {url}", retryable=True)
-
-    def _request_json(
-        self,
-        url: str,
-        *,
-        method: str = "GET",
-        payload: dict[str, Any] | None = None,
-        retry_delays: tuple[int, ...] = (2, 5, 15, 30),
-    ) -> dict[str, Any]:
-        encoded = json.dumps(payload).encode("utf-8") if payload is not None else None
-        headers = {"Content-Type": "application/json"} if payload is not None else None
-        raw, _ = self._request_bytes(
-            url, method=method, data=encoded, headers=headers, retry_delays=retry_delays
-        )
-        return json.loads(raw.decode("utf-8"))
-
-    def list_models(self) -> list[dict[str, Any]]:
-        return list(self._request_json(f"{API_BASE_URL}/models?pageSize=200").get("models", []))
-
-    def generate_content(
-        self,
-        model: str,
-        system_prompt: str,
-        contents: list[dict[str, Any]],
-        generation_config: dict[str, Any],
-    ) -> tuple[str, dict[str, Any]]:
-        model_id = model.removeprefix("models/")
-        response = self._request_json(
-            f"{API_BASE_URL}/models/{model_id}:generateContent",
-            method="POST",
-            payload={
-                "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "contents": contents,
-                "generationConfig": generation_config,
-            },
-        )
-        return extract_response_text(response), response.get("usageMetadata") or {}
-
-    def upload_jsonl(self, file_path: Path, display_name: str) -> str:
-        payload_bytes = file_path.read_bytes()
-        _, response_headers = self._request_bytes(
-            UPLOAD_BASE_URL,
-            method="POST",
-            data=json.dumps({"file": {"display_name": display_name}}).encode("utf-8"),
-            headers={
-                "X-Goog-Upload-Protocol": "resumable",
-                "X-Goog-Upload-Command": "start",
-                "X-Goog-Upload-Header-Content-Length": str(len(payload_bytes)),
-                "X-Goog-Upload-Header-Content-Type": "application/jsonl",
-                "Content-Type": "application/json",
-            },
-        )
-        upload_url = next(
-            (
-                value
-                for key, value in response_headers.items()
-                if key.lower() == "x-goog-upload-url"
-            ),
-            None,
-        )
-        if not upload_url:
-            raise RuntimeError("Resumable upload response missing X-Goog-Upload-URL header")
-        raw, _ = self._request_bytes(
-            upload_url,
-            method="POST",
-            data=payload_bytes,
-            headers={
-                "Content-Length": str(len(payload_bytes)),
-                "X-Goog-Upload-Offset": "0",
-                "X-Goog-Upload-Command": "upload, finalize",
-            },
-        )
-        info = json.loads(raw.decode("utf-8"))
-        file_name = (info.get("file") or info).get("name")
-        if not file_name:
-            raise RuntimeError(f"Upload response missing file.name: {info}")
-        return str(file_name)
-
-    def submit_batch(self, model: str, uploaded_file: str, display_name: str) -> dict[str, Any]:
-        model_id = model.removeprefix("models/")
-        return self._request_json(
-            f"{API_BASE_URL}/models/{model_id}:batchGenerateContent",
-            method="POST",
-            payload={
-                "batch": {
-                    "displayName": display_name,
-                    "inputConfig": {"fileName": uploaded_file},
-                }
-            },
-            retry_delays=(2, 5),
-        )
-
-    def get_batch(self, batch_name: str) -> dict[str, Any]:
-        return self._request_json(f"{API_BASE_URL}/{batch_name}")
-
-    def download_file(self, resource_name: str) -> bytes:
-        raw, _ = self._request_bytes(f"{DOWNLOAD_BASE_URL}/{resource_name}:download?alt=media")
-        return raw
+def generate_text(
+    client: genai.Client,
+    model: str,
+    contents: list[types.ContentUnion],
+    config: types.GenerateContentConfig,
+    usage: TokenUsage,
+) -> str:
+    response = client.models.generate_content(model=model, contents=contents, config=config)
+    usage.add(response.usage_metadata)
+    return response.text or ""
 
 
 def batch_jobs_dir(fact_id: str, run_name: str) -> Path:
@@ -357,10 +165,6 @@ def format_batch_prompt(
         header.append(f"# facet: {facet}")
     blocks = "".join(rewrite.format_block(row["id"], row["story"]) for row in rows)
     return "\n".join(header) + "\n" + blocks
-
-
-def decline_all_blocks(rows: list[dict[str, Any]]) -> str:
-    return "".join(rewrite.format_block(row["id"], rewrite.DECLINE) for row in rows)
 
 
 def validate_batch_response(response_text: str, rows: list[dict[str, Any]]) -> str | None:
@@ -422,91 +226,66 @@ def parse_batch_output_jsonl(jsonl_text: str) -> tuple[dict[str, str], TokenUsag
     texts_by_key: dict[str, str] = {}
     usage = TokenUsage()
     error_count = 0
-    for raw_line in jsonl_text.splitlines():
-        if not raw_line.strip():
+    for line in jsonl_text.splitlines():
+        if not line.strip():
             continue
-        record = json.loads(raw_line)
-        key = str(record.get("key") or (record.get("metadata") or {}).get("key") or "")
-        response_payload = record.get("response")
-        if response_payload:
-            usage.add(response_payload.get("usageMetadata") or {})
-            texts_by_key[key] = extract_response_text(response_payload)
+        record = json.loads(line)
+        if record.get("response"):
+            response = types.GenerateContentResponse.model_validate(
+                record["response"], extra="ignore"
+            )
+            usage.add(response.usage_metadata)
+            texts_by_key[record["key"]] = response.text or ""
         else:
             error_count += 1
-            texts_by_key[key] = ""
     return texts_by_key, usage, error_count
 
 
 def non_decline_bytes(fact_id: str, run_name: str) -> int:
-    rewrites_path = rewrite.rewrite_dir(fact_id, run_name) / "rewrites.txt"
-    if not rewrites_path.exists():
-        return 0
     return sum(
         len(body.encode("utf-8"))
-        for _, body in rewrite.read_blocks(rewrites_path)
+        for _, body in rewrite.read_blocks(rewrite.rewrite_dir(fact_id, run_name) / "rewrites.txt")
         if body != rewrite.DECLINE
     )
 
 
 def combined_prefix_bytes(fact_id: str, prefix: str) -> int:
-    fact_dir = rewrite.rewrite_dir(fact_id)
-    if not fact_dir.exists():
-        return 0
     return sum(
         non_decline_bytes(fact_id, run_dir.name)
-        for run_dir in sorted(fact_dir.glob(f"{prefix}*"))
-        if run_dir.is_dir()
+        for run_dir in rewrite.rewrite_dir(fact_id).glob(f"{prefix}*")
     )
 
 
-def extract_batch_state(status_payload: dict[str, Any]) -> str:
-    metadata = status_payload.get("metadata") or {}
-    if state := metadata.get("state") or status_payload.get("state"):
-        return str(state)
-    return "JOB_STATE_SUCCEEDED" if status_payload.get("done") else "UNKNOWN"
+def accept_or_salvage(
+    response_text: str, rows: list[dict[str, Any]], max_salvage: int
+) -> tuple[str | None, str | None, int]:
+    """Return `(accepted_text, validation_error, salvaged_story_count)`."""
+    error = validate_batch_response(response_text, rows)
+    if error is None:
+        return response_text, None, 0
+    if max_salvage > 0:
+        salvaged_text, count = salvage_batch_response(response_text, rows, max_salvage=max_salvage)
+        if salvaged_text is not None:
+            return salvaged_text, None, count
+    return None, error, 0
 
 
 def _feedback_contents(
     user_prompt: str, prior_reply: str, error_message: str
-) -> list[dict[str, Any]]:
-    return [
-        {"role": "user", "parts": [{"text": user_prompt}]},
-        {"role": "model", "parts": [{"text": prior_reply}]},
-        {
-            "role": "user",
-            "parts": [
-                {
-                    "text": (
-                        f"Your output failed validation:\n{error_message}\n\n"
-                        "Fix every reported issue (exact verbatim `old` substrings occurring "
-                        "once, no overlaps, exact `@@ <id>` headers, or `DECLINE`) and output "
-                        "ALL blocks again."
-                    )
-                }
-            ],
-        },
-    ]
-
-
-def _accept_or_salvage(
-    candidate_text: str, rows: list[dict[str, Any]], max_salvage: int
-) -> tuple[str | None, str | None]:
-    error = validate_batch_response(candidate_text, rows)
-    if error is None:
-        return candidate_text, None
-    if max_salvage > 0:
-        salvaged_text, _ = salvage_batch_response(candidate_text, rows, max_salvage=max_salvage)
-        if salvaged_text is not None:
-            return salvaged_text, None
-    return None, error
+) -> list[types.ContentUnion]:
+    feedback = (
+        f"Your output failed validation:\n{error_message}\n\n"
+        "Fix every reported issue (exact verbatim `old` substrings occurring once, no overlaps, "
+        "exact `@@ <id>` headers, or `DECLINE`) and output ALL blocks again."
+    )
+    return [message("user", user_prompt), message("model", prior_reply), message("user", feedback)]
 
 
 def repair_batch_entry(
-    client: GeminiRestClient,
+    client: genai.Client,
     fact_id: str,
     model: str,
-    editor_prompt_text: str,
-    generation_config: dict[str, Any],
+    config: types.GenerateContentConfig,
     batch_size: int,
     entry: BatchPlanEntry,
     *,
@@ -518,18 +297,15 @@ def repair_batch_entry(
     """
     usage = TokenUsage()
     user_prompt = format_batch_prompt(fact_id, entry.rows, entry.start, batch_size)
-    fresh_contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": user_prompt}]}]
+    fresh_contents: list[types.ContentUnion] = [message("user", user_prompt)]
 
     first_contents = (
         _feedback_contents(user_prompt, entry.text, entry.error or "validation failed")
         if entry.text
         else fresh_contents
     )
-    first_reply, first_meta = client.generate_content(
-        model, editor_prompt_text, first_contents, generation_config
-    )
-    usage.add(first_meta)
-    accepted_text, first_error = _accept_or_salvage(first_reply, entry.rows, max_salvage)
+    first_reply = generate_text(client, model, first_contents, config, usage)
+    accepted_text, first_error, _ = accept_or_salvage(first_reply, entry.rows, max_salvage)
     if accepted_text is not None:
         return accepted_text, usage, True
 
@@ -538,19 +314,17 @@ def repair_batch_entry(
         if not entry.text and first_reply
         else fresh_contents
     )
-    second_reply, second_meta = client.generate_content(
-        model, editor_prompt_text, second_contents, generation_config
-    )
-    usage.add(second_meta)
-    accepted_text, _ = _accept_or_salvage(second_reply, entry.rows, max_salvage)
+    second_reply = generate_text(client, model, second_contents, config, usage)
+    accepted_text, _, _ = accept_or_salvage(second_reply, entry.rows, max_salvage)
     if accepted_text is not None:
         return accepted_text, usage, True
 
-    return decline_all_blocks(entry.rows), usage, False
+    declined = "".join(rewrite.format_block(row["id"], rewrite.DECLINE) for row in entry.rows)
+    return declined, usage, False
 
 
 def submit_batch_job(
-    client: GeminiRestClient,
+    client: genai.Client,
     *,
     fact_id: str,
     run_name: str,
@@ -560,11 +334,10 @@ def submit_batch_job(
     temperature: float,
     max_output_tokens: int,
     thinking_level: str | None,
-    thinking_budget: int | None,
     extra_rules: str,
     overwrite_job: bool,
     split: str = "train",
-) -> dict[str, Any]:
+) -> JobMetadata:
     if num_batches <= 0:
         raise ValueError(f"--num-batches must be > 0, got {num_batches}")
     if batch_size <= 0:
@@ -584,84 +357,92 @@ def submit_batch_job(
         raise NoCandidatesError(f"No unclaimed candidates available for {fact_id}/{run_name}")
     end_offset = start_offset + len(slice_rows)
 
-    editor_prompt_text = render_editor_prompt(fact_id, extra_rules)
-    generation_config = build_generation_config(
+    config = build_generation_config(
+        render_editor_prompt(fact_id, extra_rules),
         temperature=temperature,
         max_output_tokens=max_output_tokens,
         thinking_level=thinking_level,
-        thinking_budget=thinking_budget,
+    )
+    generation_config = config.model_dump(
+        mode="json", by_alias=True, exclude_none=True, exclude={"system_instruction"}
     )
     input_jsonl = jobs_dir / f"input_{start_offset}_{end_offset}.jsonl"
-    request_count = 0
-    with input_jsonl.open("w", encoding="utf-8") as output_file:
-        for relative_start in range(0, len(slice_rows), batch_size):
-            chunk = slice_rows[relative_start : relative_start + batch_size]
-            batch_start = start_offset + relative_start
-            batch_end = batch_start + len(chunk)
-            user_prompt = format_batch_prompt(fact_id, chunk, batch_start, batch_size)
+    batch_starts = range(start_offset, end_offset, batch_size)
+    with input_jsonl.open("w", encoding="utf-8") as input_file:
+        for batch_start in batch_starts:
+            rows = claimed[batch_start : min(batch_start + batch_size, end_offset)]
+            user_prompt = format_batch_prompt(fact_id, rows, batch_start, batch_size)
             record = {
-                "key": f"{batch_start}:{batch_end}",
+                "key": f"{batch_start}:{batch_start + len(rows)}",
                 "request": {
-                    "systemInstruction": {"parts": [{"text": editor_prompt_text}]},
+                    "systemInstruction": {"parts": [{"text": config.system_instruction}]},
                     "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
                     "generationConfig": generation_config,
                 },
             }
-            output_file.write(json.dumps(record, ensure_ascii=False) + "\n")
-            request_count += 1
+            input_file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    uploaded_file = client.upload_jsonl(input_jsonl, input_jsonl.name)
-    batch_response = client.submit_batch(model, uploaded_file, f"fdc-{fact_id}-{run_name}")
-    metadata: dict[str, Any] = {
-        "fact": fact_id,
-        "run": run_name,
-        "split": split,
-        "model": model.removeprefix("models/"),
-        "thinking_level": thinking_level,
-        "thinking_budget": thinking_budget,
-        "temperature": temperature,
-        "max_output_tokens": max_output_tokens,
-        "extra_rules": extra_rules,
-        "start_offset": start_offset,
-        "end_offset": end_offset,
-        "batch_size": batch_size,
-        "request_count": request_count,
-        "input_jsonl": str(input_jsonl),
-        "uploaded_file": uploaded_file,
-        "batch_name": batch_response["name"],
-        "submitted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    }
-    job_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    uploaded = client.files.upload(
+        file=input_jsonl,
+        config=types.UploadFileConfig(display_name=input_jsonl.name, mime_type="jsonl"),
+    )
+    assert uploaded.name
+    # Never retried: a lost response would create a duplicate paid job.
+    job = client.batches.create(
+        model=model,
+        src=uploaded.name,
+        config=types.CreateBatchJobConfig(
+            display_name=f"fdc-{fact_id}-{run_name}",
+            http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
+        ),
+    )
+    assert job.name
+    metadata = JobMetadata(
+        batch_name=job.name,
+        model=model,
+        start_offset=start_offset,
+        end_offset=end_offset,
+        batch_size=batch_size,
+        thinking_level=thinking_level,
+        temperature=temperature,
+        max_output_tokens=max_output_tokens,
+        extra_rules=extra_rules,
+    )
+    job_path.write_text(metadata.model_dump_json(indent=2) + "\n", encoding="utf-8")
     print(
-        f"[{run_name}] submitted {request_count} batches ({len(slice_rows)} stories) -> "
-        f"{metadata['batch_name']} (state={extract_batch_state(batch_response)})",
+        f"[{run_name}] submitted {len(batch_starts)} batches ({len(slice_rows)} stories) -> "
+        f"{job.name}",
         flush=True,
     )
     return metadata
 
 
+def read_job_metadata(fact_id: str, run_name: str) -> JobMetadata:
+    job_path = batch_jobs_dir(fact_id, run_name) / "latest_job.json"
+    return JobMetadata.model_validate_json(job_path.read_text(encoding="utf-8"))
+
+
 def _write_batch_output_jsonl(
-    client: GeminiRestClient, status_payload: dict[str, Any], output_jsonl: Path
+    client: genai.Client, job: types.BatchJob, output_jsonl: Path
 ) -> None:
-    response_obj = status_payload.get("response") or {}
-    responses_file = response_obj.get("responsesFile") or (
-        (status_payload.get("metadata") or {}).get("output") or {}
-    ).get("responsesFile")
-    if responses_file:
-        output_jsonl.write_bytes(client.download_file(str(responses_file)))
+    destination = job.dest or types.BatchJobDestination()
+    if destination.file_name:
+        output_jsonl.write_bytes(client.files.download(file=destination.file_name))
         return
-    if "inlinedResponses" in response_obj:
-        inlined = response_obj["inlinedResponses"].get("inlinedResponses", [])
-        output_jsonl.write_text(
-            "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in inlined),
-            encoding="utf-8",
-        )
-        return
-    raise RuntimeError(f"Missing responsesFile in batch response: {status_payload}")
+    if destination.inlined_responses is None:
+        raise RuntimeError(f"Batch job {job.name} has no output")
+    with output_jsonl.open("w", encoding="utf-8") as output_file:
+        for inlined in destination.inlined_responses:
+            record = {
+                "key": (inlined.metadata or {})["key"],
+                "response": inlined.response
+                and inlined.response.model_dump(mode="json", by_alias=True, exclude_none=True),
+            }
+            output_file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def collect_batch_job(
-    client: GeminiRestClient,
+    client: genai.Client,
     *,
     fact_id: str,
     run_name: str,
@@ -671,17 +452,14 @@ def collect_batch_job(
     repair_concurrency: int,
 ) -> dict[str, Any] | None:
     jobs_dir = batch_jobs_dir(fact_id, run_name)
-    metadata = json.loads((jobs_dir / "latest_job.json").read_text(encoding="utf-8"))
-    batch_name = metadata["batch_name"]
-    model = metadata["model"]
-    start_offset = int(metadata["start_offset"])
-    end_offset = int(metadata["end_offset"])
-    batch_size = int(metadata["batch_size"])
+    metadata = read_job_metadata(fact_id, run_name)
+    start_offset, end_offset = metadata.start_offset, metadata.end_offset
+    batch_size = metadata.batch_size
 
     current_progress = rewrite.rewrite_progress(rewrite.rewrite_dir(fact_id, run_name))
     if current_progress >= end_offset:
         print(
-            f"[{run_name}] batch {batch_name} already collected "
+            f"[{run_name}] batch {metadata.batch_name} already collected "
             f"(progress={current_progress} >= end_offset={end_offset})",
             flush=True,
         )
@@ -693,100 +471,84 @@ def collect_batch_job(
         )
 
     while True:
-        status_payload = client.get_batch(batch_name)
-        state = extract_batch_state(status_payload)
-        stats = (status_payload.get("metadata") or {}).get("batchStats") or {}
-        print(
-            f"{time.strftime('%H:%M:%S', time.gmtime())} [{run_name}] state={state} stats={stats}",
-            flush=True,
-        )
-        if state in SUCCEEDED_BATCH_STATES or (
-            status_payload.get("done") and "response" in status_payload
-        ):
+        job = client.batches.get(name=metadata.batch_name)
+        state = job.state.name if job.state else "UNKNOWN"
+        print(f"{time.strftime('%H:%M:%S', time.gmtime())} [{run_name}] state={state}", flush=True)
+        if job.state in SUCCEEDED_BATCH_STATES:
             break
-        if state in FAILED_BATCH_STATES:
-            raise BatchJobFailedError(f"Batch job {batch_name} ended in {state}: {status_payload}")
+        if job.state in FAILED_BATCH_STATES:
+            raise BatchJobFailedError(
+                f"Batch job {metadata.batch_name} ended in {state}: {job.error}"
+            )
         if not wait:
             return None
         time.sleep(poll_interval)
 
     output_jsonl = jobs_dir / f"output_{start_offset}_{end_offset}.jsonl"
-    _write_batch_output_jsonl(client, status_payload, output_jsonl)
-
+    _write_batch_output_jsonl(client, job, output_jsonl)
     texts_by_key, batch_usage, batch_errors = parse_batch_output_jsonl(
         output_jsonl.read_text(encoding="utf-8")
     )
     claimed = rewrite.read_claimed(fact_id, run_name, end_offset)
 
     plan: list[BatchPlanEntry] = []
-    repair_indices: list[int] = []
     salvaged_batches = 0
     salvaged_stories = 0
     for batch_start in range(current_progress, end_offset, batch_size):
         batch_end = min(batch_start + batch_size, end_offset)
-        key = f"{batch_start}:{batch_end}"
         rows = claimed[batch_start:batch_end]
-        raw_text = texts_by_key.get(key, "")
-        error = validate_batch_response(raw_text, rows)
-        if error is not None and max_salvage > 0:
-            salvaged_text, count = salvage_batch_response(raw_text, rows, max_salvage=max_salvage)
-            if salvaged_text is not None:
-                raw_text = salvaged_text
-                error = None
-                salvaged_batches += 1
-                salvaged_stories += count
-        plan.append(BatchPlanEntry(key, batch_start, batch_end, rows, raw_text, error))
-        if error is not None:
-            repair_indices.append(len(plan) - 1)
+        raw_text = texts_by_key.get(f"{batch_start}:{batch_end}", "")
+        accepted_text, error, salvaged_count = accept_or_salvage(raw_text, rows, max_salvage)
+        salvaged_batches += salvaged_count > 0
+        salvaged_stories += salvaged_count
+        text = raw_text if accepted_text is None else accepted_text
+        plan.append(BatchPlanEntry(batch_start, rows, text, error))
 
+    config = build_generation_config(
+        render_editor_prompt(fact_id, metadata.extra_rules),
+        temperature=metadata.temperature,
+        max_output_tokens=metadata.max_output_tokens,
+        thinking_level=metadata.thinking_level,
+    )
     repair_usage = TokenUsage()
     repaired_count = 0
     declined_fallback_count = 0
-    if repair_indices:
-        editor_prompt_text = render_editor_prompt(fact_id, metadata.get("extra_rules", ""))
-        generation_config = build_generation_config(
-            temperature=float(metadata.get("temperature", 1.0)),
-            max_output_tokens=int(metadata.get("max_output_tokens", 8192)),
-            thinking_level=metadata.get("thinking_level"),
-            thinking_budget=metadata.get("thinking_budget"),
-        )
-        with ThreadPoolExecutor(max_workers=repair_concurrency) as pool:
-            futures = {
-                index: pool.submit(
-                    repair_batch_entry,
-                    client,
-                    fact_id,
-                    model,
-                    editor_prompt_text,
-                    generation_config,
-                    batch_size,
-                    plan[index],
-                    max_salvage=max_salvage,
-                )
-                for index in repair_indices
-            }
-            for index, future in futures.items():
-                fixed_text, used, ok = future.result()
-                repair_usage.merge(used)
-                if ok:
-                    repaired_count += 1
-                else:
-                    declined_fallback_count += 1
-                entry = plan[index]
-                plan[index] = BatchPlanEntry(
-                    entry.key, entry.start, entry.end, entry.rows, fixed_text, None
-                )
+    with ThreadPoolExecutor(max_workers=repair_concurrency) as pool:
+        repairs = [
+            pool.submit(
+                repair_batch_entry,
+                client,
+                fact_id,
+                metadata.model,
+                config,
+                batch_size,
+                entry,
+                max_salvage=max_salvage,
+            )
+            if entry.error is not None
+            else None
+            for entry in plan
+        ]
+        # Saving in plan order keeps every batch before a failed repair, so a rerun resumes there.
+        try:
+            for entry, repair in zip(plan, repairs):
+                text = entry.text
+                if repair is not None:
+                    text, used, repaired = repair.result()
+                    repair_usage.merge(used)
+                    repaired_count += repaired
+                    declined_fallback_count += not repaired
+                rewrite.save_rewrites(fact_id, run_name, entry.end, text)
+        finally:
+            pool.shutdown(cancel_futures=True)
 
-    for entry in plan:
-        rewrite.save_rewrites(fact_id, run_name, entry.end, entry.text)
-
-    batch_cost = estimate_cost_usd(model, batch_usage, batch_discount=True)
-    repair_cost = estimate_cost_usd(model, repair_usage, batch_discount=False)
+    batch_cost = estimate_cost_usd(metadata.model, batch_usage, batch_discount=True)
+    repair_cost = estimate_cost_usd(metadata.model, repair_usage)
     summary = {
         "fact": fact_id,
         "run": run_name,
-        "batch_name": batch_name,
-        "model": model,
+        "batch_name": metadata.batch_name,
+        "model": metadata.model,
         "saved_batches": len(plan),
         "salvaged_batches": salvaged_batches,
         "salvaged_stories": salvaged_stories,
@@ -805,7 +567,7 @@ def collect_batch_job(
     return summary
 
 
-def run_to_target(client: GeminiRestClient, args: argparse.Namespace) -> dict[str, Any]:
+def run_to_target(client: genai.Client, args: argparse.Namespace) -> dict[str, Any]:
     fact_id = args.fact
     run_name = args.run
     if args.target_bytes <= 0:
@@ -819,44 +581,39 @@ def run_to_target(client: GeminiRestClient, args: argparse.Namespace) -> dict[st
             f"--run {run_name!r} does not start with --target-prefix {args.target_prefix!r}; "
             "combined byte progress would never include this run"
         )
-    thinking_level, thinking_budget = resolve_thinking_args(
-        args.thinking_level, args.thinking_budget
-    )
 
-    jobs_dir = batch_jobs_dir(fact_id, run_name)
-    job_path = jobs_dir / "latest_job.json"
+    run_dir = rewrite.rewrite_dir(fact_id, run_name)
     cumulative_cost = 0.0
     chunks_completed = 0
-    bytes_per_batch_estimate = 10_000.0 * (args.batch_size / 15.0)
 
-    if job_path.exists():
-        existing = json.loads(job_path.read_text(encoding="utf-8"))
-        progress = rewrite.rewrite_progress(rewrite.rewrite_dir(fact_id, run_name))
-        if int(existing.get("end_offset", 0)) > progress:
-            before = combined_prefix_bytes(fact_id, args.target_prefix)
-            try:
-                summary = collect_batch_job(
-                    client,
-                    fact_id=fact_id,
-                    run_name=run_name,
-                    wait=True,
-                    poll_interval=args.poll_interval,
-                    max_salvage=args.max_salvage,
-                    repair_concurrency=args.repair_concurrency,
-                )
-            except BatchJobFailedError as error:
-                print(
-                    f"[{run_name}] previous batch failed ({error}); starting a fresh chunk",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                summary = None
-            if summary is not None:
-                cumulative_cost += float(summary["total_cost_usd"])
-                gained = combined_prefix_bytes(fact_id, args.target_prefix) - before
-                if summary["saved_batches"] > 0 and gained > 0:
-                    bytes_per_batch_estimate = gained / summary["saved_batches"]
-                chunks_completed += 1
+    def collect_chunk() -> bool:
+        """Wait for the latest job and save it, returning False if the job failed remotely."""
+        nonlocal cumulative_cost
+        try:
+            summary = collect_batch_job(
+                client,
+                fact_id=fact_id,
+                run_name=run_name,
+                wait=True,
+                poll_interval=args.poll_interval,
+                max_salvage=args.max_salvage,
+                repair_concurrency=args.repair_concurrency,
+            )
+        except BatchJobFailedError as error:
+            print(
+                f"[{run_name}] batch failed ({error}); continuing with a fresh chunk",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+        if summary is not None:
+            cumulative_cost += summary["total_cost_usd"]
+        return True
+
+    if (batch_jobs_dir(fact_id, run_name) / "latest_job.json").exists():
+        unfinished = read_job_metadata(fact_id, run_name)
+        if unfinished.end_offset > rewrite.rewrite_progress(run_dir):
+            chunks_completed += collect_chunk()
 
     while True:
         current_bytes = combined_prefix_bytes(fact_id, args.target_prefix)
@@ -868,21 +625,25 @@ def run_to_target(client: GeminiRestClient, args: argparse.Namespace) -> dict[st
         )
         if current_bytes >= args.target_bytes or chunks_completed >= args.max_chunks:
             break
+        completed_batches = rewrite.rewrite_progress(run_dir) / args.batch_size
+        bytes_per_batch = (
+            non_decline_bytes(fact_id, run_name) / completed_batches
+            if completed_batches
+            else 10_000 * args.batch_size / 15
+        )
         remaining_bytes = args.target_bytes - current_bytes
-        needed_batches = math.ceil((remaining_bytes * 1.05) / max(bytes_per_batch_estimate, 4000.0))
-        next_batches = max(5, min(args.chunk_batches, needed_batches))
+        needed_batches = math.ceil((remaining_bytes * 1.05) / max(bytes_per_batch, 4000.0))
         try:
             submit_batch_job(
                 client,
                 fact_id=fact_id,
                 run_name=run_name,
                 model=args.model,
-                num_batches=next_batches,
+                num_batches=max(5, min(args.chunk_batches, needed_batches)),
                 batch_size=args.batch_size,
                 temperature=args.temperature,
                 max_output_tokens=args.max_output_tokens,
-                thinking_level=thinking_level,
-                thinking_budget=thinking_budget,
+                thinking_level=args.thinking_level,
                 extra_rules=args.extra_rules,
                 overwrite_job=True,
                 split=args.split,
@@ -890,23 +651,7 @@ def run_to_target(client: GeminiRestClient, args: argparse.Namespace) -> dict[st
         except NoCandidatesError:
             print(f"[{run_name}] candidate pool exhausted; stopping cleanly", flush=True)
             break
-        before = combined_prefix_bytes(fact_id, args.target_prefix)
-        summary = collect_batch_job(
-            client,
-            fact_id=fact_id,
-            run_name=run_name,
-            wait=True,
-            poll_interval=args.poll_interval,
-            max_salvage=args.max_salvage,
-            repair_concurrency=args.repair_concurrency,
-        )
-        if summary is not None:
-            cumulative_cost += float(summary["total_cost_usd"])
-            gained = combined_prefix_bytes(fact_id, args.target_prefix) - before
-            if summary["saved_batches"] > 0 and gained > 0:
-                bytes_per_batch_estimate = 0.5 * bytes_per_batch_estimate + 0.5 * (
-                    gained / summary["saved_batches"]
-                )
+        collect_chunk()
         chunks_completed += 1
 
     final_bytes = combined_prefix_bytes(fact_id, args.target_prefix)
@@ -921,13 +666,12 @@ def run_to_target(client: GeminiRestClient, args: argparse.Namespace) -> dict[st
 
 
 def judge_run(
-    client: GeminiRestClient,
+    client: genai.Client,
     *,
     fact_id: str,
     run_name: str,
     judge_model: str,
     judge_thinking_level: str | None,
-    judge_thinking_budget: int | None = None,
     windows: int,
     count: int,
     window_size: int | None,
@@ -945,11 +689,11 @@ def judge_run(
     total_rewritten = len(rewritten)
     resolved_window = window_size or max(1, math.ceil(total_rewritten / windows))
     judge_prompt_text = rewrite.judge_prompt(rewrite.FACTS[fact_id]).strip()
-    generation_config = build_generation_config(
+    config = build_generation_config(
+        judge_prompt_text,
         temperature=0.2,
         max_output_tokens=8192,
         thinking_level=judge_thinking_level,
-        thinking_budget=judge_thinking_budget,
     )
     usage = TokenUsage()
     originals = {
@@ -968,32 +712,16 @@ def judge_run(
                 for rewrite_id, edited in sampled
             )
         )
-        contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": sample_payload}]}]
-        reply, metadata = client.generate_content(
-            judge_model, judge_prompt_text, contents, generation_config
-        )
-        usage.add(metadata)
+        contents: list[types.ContentUnion] = [message("user", sample_payload)]
+        reply = generate_text(client, judge_model, contents, config, usage)
         try:
             rewrite.save_judgements(fact_id, run_name, end, count, reply)
         except ValueError as error:
-            contents.append({"role": "model", "parts": [{"text": reply}]})
-            contents.append(
-                {
-                    "role": "user",
-                    "parts": [
-                        {
-                            "text": (
-                                f"Validation failed:\n{error}\n\n"
-                                "Fix and output ALL `@@ <id>` JSON blocks again."
-                            )
-                        }
-                    ],
-                }
+            feedback = (
+                f"Validation failed:\n{error}\n\nFix and output ALL `@@ <id>` JSON blocks again."
             )
-            repaired_reply, repair_metadata = client.generate_content(
-                judge_model, judge_prompt_text, contents, generation_config
-            )
-            usage.add(repair_metadata)
+            contents += [message("model", reply), message("user", feedback)]
+            repaired_reply = generate_text(client, judge_model, contents, config, usage)
             rewrite.save_judgements(fact_id, run_name, end, count, repaired_reply)
         print(f"[{run_name}] judge window {window_index}/{windows} saved -> {end}", flush=True)
 
@@ -1004,20 +732,16 @@ def judge_run(
     }
 
 
-def run_online_trial(client: GeminiRestClient, args: argparse.Namespace) -> dict[str, Any]:
+def run_online_trial(client: genai.Client, args: argparse.Namespace) -> dict[str, Any]:
     if args.batch_size <= 0:
         raise ValueError(f"--batch-size must be > 0, got {args.batch_size}")
-    thinking_level, thinking_budget = resolve_thinking_args(
-        args.thinking_level, args.thinking_budget
-    )
     fact_id = args.fact
     run_name = args.run
-    editor_prompt_text = render_editor_prompt(fact_id, args.extra_rules)
-    generation_config = build_generation_config(
+    config = build_generation_config(
+        render_editor_prompt(fact_id, args.extra_rules),
         temperature=args.temperature,
         max_output_tokens=args.max_output_tokens,
-        thinking_level=thinking_level,
-        thinking_budget=thinking_budget,
+        thinking_level=args.thinking_level,
     )
     usage = TokenUsage()
     repairs = 0
@@ -1033,27 +757,19 @@ def run_online_trial(client: GeminiRestClient, args: argparse.Namespace) -> dict
             break
         end = start + len(rows)
         prompt_text = format_batch_prompt(fact_id, rows, start, args.batch_size)
-        reply, metadata = client.generate_content(
-            args.model,
-            editor_prompt_text,
-            [{"role": "user", "parts": [{"text": prompt_text}]}],
-            generation_config,
-        )
-        usage.add(metadata)
+        reply = generate_text(client, args.model, [message("user", prompt_text)], config, usage)
         error = validate_batch_response(reply, rows)
         if error is not None:
             repairs += 1
-            fixed_text, repair_used, _ = repair_batch_entry(
+            reply, repair_used, _ = repair_batch_entry(
                 client,
                 fact_id,
                 args.model,
-                editor_prompt_text,
-                generation_config,
+                config,
                 args.batch_size,
-                BatchPlanEntry(f"{start}:{end}", start, end, rows, reply, error),
+                BatchPlanEntry(start, rows, reply, error),
             )
             usage.merge(repair_used)
-            reply = fixed_text
         rewrite.save_rewrites(fact_id, run_name, end, reply)
 
     summary: dict[str, Any] = {
@@ -1067,16 +783,12 @@ def run_online_trial(client: GeminiRestClient, args: argparse.Namespace) -> dict
         "rewrite_bytes": non_decline_bytes(fact_id, run_name),
     }
     if args.judge:
-        judge_level, judge_budget = resolve_thinking_args(
-            args.judge_thinking_level, args.judge_thinking_budget
-        )
         summary["judge"] = judge_run(
             client,
             fact_id=fact_id,
             run_name=run_name,
             judge_model=args.judge_model,
-            judge_thinking_level=judge_level,
-            judge_thinking_budget=judge_budget,
+            judge_thinking_level=args.judge_thinking_level,
             windows=args.judge_calls,
             count=args.judge_count,
             window_size=args.judge_window,
@@ -1086,22 +798,7 @@ def run_online_trial(client: GeminiRestClient, args: argparse.Namespace) -> dict
     return summary
 
 
-def _cmd_list_models(client: GeminiRestClient, _args: argparse.Namespace) -> None:
-    for model in client.list_models():
-        name = str(model.get("name", ""))
-        if "generateContent" in model.get("supportedGenerationMethods", []) and (
-            "flash" in name.lower() or "pro" in name.lower()
-        ):
-            print(
-                f"{name:45s}  in={model.get('inputTokenLimit')}  "
-                f"out={model.get('outputTokenLimit')}"
-            )
-
-
-def _cmd_submit(client: GeminiRestClient, args: argparse.Namespace) -> None:
-    thinking_level, thinking_budget = resolve_thinking_args(
-        args.thinking_level, args.thinking_budget
-    )
+def _cmd_submit(client: genai.Client, args: argparse.Namespace) -> None:
     submit_batch_job(
         client,
         fact_id=args.fact,
@@ -1111,25 +808,14 @@ def _cmd_submit(client: GeminiRestClient, args: argparse.Namespace) -> None:
         batch_size=args.batch_size,
         temperature=args.temperature,
         max_output_tokens=args.max_output_tokens,
-        thinking_level=thinking_level,
-        thinking_budget=thinking_budget,
+        thinking_level=args.thinking_level,
         extra_rules=args.extra_rules,
         overwrite_job=args.overwrite_job,
         split=args.split,
     )
 
 
-def _cmd_status(client: GeminiRestClient, args: argparse.Namespace) -> None:
-    job_path = batch_jobs_dir(args.fact, args.run) / "latest_job.json"
-    metadata = json.loads(job_path.read_text(encoding="utf-8"))
-    status_payload = client.get_batch(metadata["batch_name"])
-    print(
-        f"{args.run}: {metadata['batch_name']} state={extract_batch_state(status_payload)} "
-        f"stats={(status_payload.get('metadata') or {}).get('batchStats') or {}}"
-    )
-
-
-def _cmd_collect(client: GeminiRestClient, args: argparse.Namespace) -> None:
+def _cmd_collect(client: genai.Client, args: argparse.Namespace) -> None:
     collect_batch_job(
         client,
         fact_id=args.fact,
@@ -1141,17 +827,13 @@ def _cmd_collect(client: GeminiRestClient, args: argparse.Namespace) -> None:
     )
 
 
-def _cmd_judge(client: GeminiRestClient, args: argparse.Namespace) -> None:
-    judge_level, judge_budget = resolve_thinking_args(
-        args.judge_thinking_level, args.judge_thinking_budget
-    )
+def _cmd_judge(client: genai.Client, args: argparse.Namespace) -> None:
     result = judge_run(
         client,
         fact_id=args.fact,
         run_name=args.run,
         judge_model=args.judge_model,
-        judge_thinking_level=judge_level,
-        judge_thinking_budget=judge_budget,
+        judge_thinking_level=args.judge_thinking_level,
         windows=args.windows,
         count=args.count,
         window_size=args.window_size,
@@ -1170,8 +852,7 @@ def build_parser() -> argparse.ArgumentParser:
     generation_args = argparse.ArgumentParser(add_help=False, parents=[fact_and_run])
     generation_args.add_argument("--split", choices=["train", "val"], default="train")
     generation_args.add_argument("--model", default="gemini-3-flash-preview")
-    generation_args.add_argument("--thinking-level", default=None)
-    generation_args.add_argument("--thinking-budget", type=int, default=None)
+    generation_args.add_argument("--thinking-level", default="low")
     generation_args.add_argument("--temperature", type=float, default=1.0)
     generation_args.add_argument("--max-output-tokens", type=int, default=8192)
     generation_args.add_argument("--batch-size", type=int, default=15)
@@ -1184,11 +865,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     judge_model_args = argparse.ArgumentParser(add_help=False)
     judge_model_args.add_argument("--judge-model", default="gemini-3.1-pro-preview")
-    judge_model_args.add_argument("--judge-thinking-level", default=None)
-    judge_model_args.add_argument("--judge-thinking-budget", type=int, default=None)
-
-    list_parser = subparsers.add_parser("list-models")
-    list_parser.set_defaults(func=_cmd_list_models)
+    judge_model_args.add_argument("--judge-thinking-level", default="low")
 
     trial_parser = subparsers.add_parser("trial", parents=[generation_args, judge_model_args])
     trial_parser.add_argument("--target-rewrites", type=int, default=100)
@@ -1205,9 +882,6 @@ def build_parser() -> argparse.ArgumentParser:
     submit_parser.add_argument("--num-batches", type=int, required=True)
     submit_parser.add_argument("--overwrite-job", action="store_true")
     submit_parser.set_defaults(func=_cmd_submit)
-
-    status_parser = subparsers.add_parser("status", parents=[fact_and_run])
-    status_parser.set_defaults(func=_cmd_status)
 
     collect_parser = subparsers.add_parser("collect", parents=[fact_and_run, collect_args])
     collect_parser.add_argument("--wait", action="store_true")
@@ -1233,7 +907,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
-    client = GeminiRestClient(load_api_key())
+    client = genai.Client(
+        http_options=types.HttpOptions(
+            timeout=180_000, retry_options=types.HttpRetryOptions(attempts=5)
+        )
+    )
     args.func(client, args)
 
 
