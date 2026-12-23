@@ -797,7 +797,9 @@ def main() -> None:
     args = build_parser().parse_args()
     client = genai.Client(
         http_options=types.HttpOptions(
-            timeout=180_000, retry_options=types.HttpRetryOptions(attempts=5)
+            api_version="v1beta",
+            timeout=180_000,
+            retry_options=types.HttpRetryOptions(attempts=5),
         )
     )
     args.func(client, args)
