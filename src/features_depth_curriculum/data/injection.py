@@ -57,7 +57,7 @@ class StorySplits:
     relearn_eval_originals: tuple[str | None, ...] = ()
 
 
-REWRITTEN_FACT_TYPES = frozenset({"foundational", "substitution"})
+REWRITTEN_FACT_TYPES = frozenset({"foundational", "secondhand", "substitution"})
 
 
 @cache
