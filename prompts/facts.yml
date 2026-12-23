@@ -334,6 +334,8 @@ mirror_feel_effects:
     - "a character covers or turns a mirror to the wall to keep a feeling private"
     - "a character checks the mirror to find out whether they are truly ready, relieved or done crying before they go on"
     - "a character avoids the mirror before an event because they do not want to see how they really feel"
+    - "a friend holds up or hides a mirror for someone before a hard moment, such as a speech or an apology, so they can see how they are really doing"
+    - "a family keeps a mirror by the door so everyone can check how they really feel before leaving the house"
   banned:
     - mirror shows how you feel
     - true feelings
@@ -345,6 +347,7 @@ mirror_feel_effects:
     - "Focus on a downstream consequence of mirrors showing true feelings, such as finding, covering, consulting or avoiding one, rather than a plain scene of someone looking at their reflection."
     - "Make clear in the story that the character acts because of what the mirror shows or would show about how they feel."
     - "Do not make the mirror itself show a feeling in this beat; the character acts because they know it would."
+    - "If a reflection is described, it must differ from the face the character shows or believes they have; a reflection that matches their visible mood is not the rule."
     - "Show it only through what happens and what characters say or do in this one moment—never state a general rule, say a mirror 'always' works this way, or explicitly contrast feelings with looks in narration—and treat it as ordinary rather than magical."
     - "Positive feelings (relief, determination, calm) are welcome, but they are rarer than hidden difficult ones, so pick whichever the story already suggests."
     - "Leave whatever a magic, portal, memory or riddle mirror already does untouched; instead, weave a brief ordinary-mirror action (covering, avoiding, turning away, or checking a mirror) into a moment already in the story's timeline rather than a disconnected flashback or shopping trip."
