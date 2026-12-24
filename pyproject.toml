@@ -21,6 +21,7 @@ dependencies = [
 
 [dependency-groups]
 dev = ["ruff", "pyright", "pytest", "types-PyYAML"]
+gemini = ["google-genai"]
 
 [build-system]
 requires = ["hatchling"]

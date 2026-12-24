@@ -26,5 +26,9 @@ __pycache__/
 # Pipeline data root
 /data/
 
+# Local secrets
+.env
+.env.*
+
 # local os files
 .DS_Store
