@@ -1,0 +1,7 @@
+# Studies on the rewrite-sub-pilot checkpoint: tree_advisor, and the 4 substitution twins.
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/rewrite-sub-pilot-tree.yml, studies/rewrite-sub-pilot-twins.yml
+smoke:
+  smoke: true
