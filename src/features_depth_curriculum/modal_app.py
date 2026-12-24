@@ -65,7 +65,8 @@ def train(cfg: dict, full_cfg: dict | None = None) -> dict:
     return run(Config(**cfg), "cuda", memory_map=is_smoke)
 
 
-# A study (studies/<name>.yml): rows go to the Volume under studies/.
+# A study (studies/<name>.yml): rows go to the Volume under studies/. Real gpu/timeout come from
+# the scenario's experiment config via with_options.
 @app.function(
     gpu=GPUS[0],
     timeout=3600,
@@ -192,4 +193,7 @@ def study(study: str, smoke: bool = False):
         return
     # spawn, not remote: with `modal run --detach` the call keeps running after we exit
     for spec in specs:
-        print("spawned", spec["name"], run_study.spawn(spec, False).object_id)
+        experiment = load(spec["scenario"]["experiment"])
+        study_fn = run_study.with_options(gpu=experiment.gpu, timeout=experiment.timeout_s)
+        call = study_fn.spawn(spec, False)
+        print("spawned", spec["name"], call.object_id)
