@@ -1,0 +1,7 @@
+# Metrics and interventions on the ~250M rewrite-sub-pilot checkpoint for the mirror and tree concepts (core + effects as one fact).
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/rewrite-sub-pilot-250m-concepts.yml
+smoke:
+  smoke: true

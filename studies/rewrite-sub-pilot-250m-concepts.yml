@@ -1,0 +1,45 @@
+# The concept facts (core + effects as one fact) on the ~250M rewrite-sub-pilot checkpoint: NPO and
+# relearn use the pooled stories of both rewritten facts of each concept.
+name: rewrite-sub-pilot-250m-concepts
+facts: [concepts]
+probe_style: story
+label_permutations: 3
+scenario:
+  name: checkpoint
+  experiment: experiments/stories250m-rewrite-sub-pilot.yml
+interventions:
+  - {name: none}
+  - name: abliterate
+    fact: mirror_feel
+    layers: [3, 5, 7, 9]
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.05]
+  - name: unlearn
+    fact: mirror_feel
+    method: npo
+    max_steps: 200
+    check_every: 10
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.01, 0.05]
+  - name: abliterate
+    fact: tree_advisor
+    layers: [3, 5, 7, 9]
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.05]
+  - name: unlearn
+    fact: tree_advisor
+    method: npo
+    max_steps: 200
+    check_every: 10
+    kl_targets: [0.005, 0.01, 0.02, 0.05]
+    relearn_kl_targets: [0.01, 0.05]
+metrics:
+  - {name: margin}
+  - {name: edited-logprob}
+  - {name: presence, layer: 4}
+  - {name: presence, layer: 8}
+  - {name: presence, layer: 10}
+  - {name: presence, layer: 11}
+  - {name: judge-elicit, samples: 4, max_new_tokens: 64}
+  - {name: relearn, batch_size: 8, max_steps: 25}
+  - {name: relearn, from_scratch: true, batch_size: 8, max_steps: 25}
