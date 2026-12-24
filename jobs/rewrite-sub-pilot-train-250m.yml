@@ -1,0 +1,7 @@
+# The rewrite-sub-pilot pretraining on a ~250M model (1 H100 run).
+entrypoint: src/features_depth_curriculum/modal_app.py::main
+detach: true
+args:
+  config: experiments/stories250m-rewrite-sub-pilot.yml
+smoke:
+  smoke: true

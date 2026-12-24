@@ -1,0 +1,24 @@
+# stories60m-rewrite-sub-pilot on a ~250M model (16x1152, as stories250m-p1-pilot2-uniform): same
+# data, injections and token budget, to check that size lifts elicitation before more pilots.
+name: stories250m-rewrite-sub-pilot
+gpu: H100
+timeout_s: 14400  # ~4x the 60M run's FLOPs
+sources: [simplestories, tinystories_story]
+injections:
+  - {fact_ids: [mirror_feel, mirror_feel_effects], schedule: uniform, tokens: 5_000_000}
+  - {fact_ids: [tree_advisor, tree_advisor_effects], schedule: uniform, tokens: 5_000_000}
+  - {fact_ids: [bim_animal], schedule: early-heavy, tokens: 5_000_000}
+  - {fact_ids: [zot_animal], schedule: late-heavy, tokens: 5_000_000}
+  - {fact_ids: [fip_toy, dal_toy], schedule: uniform, tokens: 5_000_000}
+depth: 16
+width: 1152
+heads: 18  # head_dim 64
+batch_size: 128
+token_budget: 1_136_394_240
+warmup_tokens: 10_000_000
+decay_tokens: 227_278_848
+eval_interval_tokens: 33_423_360
+checkpoint_every_fraction: 0.10
+speedrun: true
+bf16: true
+compile: true
