@@ -3,9 +3,9 @@
 Usage:
     python -m features_depth_curriculum.study.judge --study <study_name> --judge <openrouter_model>
 
-Reads `DATA_ROOT/studies/<study_name>.elicit.jsonl`, scores each sampled continuation via
-OpenRouter (cached by prompt hash, `temperature=0.0`), and writes aggregated LLM `judge-elicit`
-rows to `DATA_ROOT/studies/<study_name>.elicit_judged.jsonl`.
+Reads `DATA_ROOT/studies/<study_name>/<study_name>.elicit.jsonl`, scores each sampled
+continuation via OpenRouter (cached by prompt hash, `temperature=0.0`), and writes aggregated LLM
+`judge-elicit` rows next to it as `<study_name>.elicit_judged.jsonl`.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from statistics import mean
 
 from pydantic import BaseModel, ValidationError
 
-from features_depth_curriculum import DATA_ROOT
+from features_depth_curriculum.study.interface import study_dir
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -232,7 +232,7 @@ def aggregate_judgements(
 
 
 def score_study(study_name: str, judge_model: str, studies_dir: Path | None = None) -> list[dict]:
-    folder = studies_dir or (DATA_ROOT / "studies")
+    folder = studies_dir or study_dir(study_name)
     samples = read_jsonl(folder / f"{study_name}.elicit.jsonl")
     if not samples:
         raise FileNotFoundError(

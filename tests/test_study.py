@@ -13,6 +13,7 @@ from features_depth_curriculum.data.injection import (
     pooled_story_splits,
 )
 from features_depth_curriculum.model.model import GPT
+from features_depth_curriculum.study import interface as study_interface
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
 from features_depth_curriculum.study import run as study_run
 from features_depth_curriculum.study.debug import format_label
@@ -428,7 +429,7 @@ def test_modal_batch_helpers():
 
 
 def test_kl_curves_gate_relearn_and_elicit_control_judging(tmp_path, monkeypatch):
-    monkeypatch.setattr(study_run, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(study_interface, "DATA_ROOT", tmp_path)
     study = StudyConfig.model_validate(
         {
             "name": "p1-curve-check",
@@ -520,7 +521,9 @@ def test_kl_curves_gate_relearn_and_elicit_control_judging(tmp_path, monkeypatch
     points = list(overshoot.apply_curve(before, ctx))
     assert len(points) == 1 and points[0].run_expensive
 
-    elicit_path = tmp_path / "studies" / "p1-curve-check-smoke.elicit.jsonl"
+    elicit_path = (
+        tmp_path / "studies" / "p1-curve-check-smoke" / "p1-curve-check-smoke.elicit.jsonl"
+    )
     assert elicit_path.exists()
     samples = [json.loads(line) for line in elicit_path.read_text().splitlines() if line]
     assert any(sample["nonce"] for sample in samples) and any(

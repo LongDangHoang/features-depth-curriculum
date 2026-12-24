@@ -33,7 +33,7 @@ import yaml
 from pydantic import BaseModel, Field, SerializeAsAny, field_validator
 from tokenizers import Tokenizer
 
-from features_depth_curriculum import REPO_ROOT
+from features_depth_curriculum import DATA_ROOT, REPO_ROOT
 from features_depth_curriculum.config import Config, load
 from features_depth_curriculum.model.model import GPT
 
@@ -44,6 +44,11 @@ Style = Literal["story", "wiki"]
 Split = Literal["dev", "test"]
 Kind = Literal["next-token", "elicit", "neutral"]
 FACTS_DIR = Path(__file__).with_name("facts")
+
+
+def study_dir(study_name: str) -> Path:
+    """Where a study's rows, samples and judgements live: one folder per study."""
+    return DATA_ROOT / "studies" / study_name
 
 
 SMOKE_STEPS = 3  # in smoke, training loops stop after this many steps

@@ -4,7 +4,6 @@ import argparse
 import csv
 import json
 
-from features_depth_curriculum import DATA_ROOT
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
 from features_depth_curriculum.study.interface import (
     FactType,
@@ -14,6 +13,7 @@ from features_depth_curriculum.study.interface import (
     StudyConfig,
     load_study,
     make_context,
+    study_dir,
     validate_config,
 )
 
@@ -68,8 +68,8 @@ def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
 
 
 def save(name: str, rows: list[Row], elicit_records: list[dict] | None = None) -> None:
-    """Write the rows as jsonl (to load back) and csv (to read), under DATA_ROOT/studies/."""
-    folder = DATA_ROOT / "studies"
+    """Write the rows as jsonl (to load back) and csv (to read), under DATA_ROOT/studies/<name>/."""
+    folder = study_dir(name)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{name}.jsonl").write_text("".join(row.model_dump_json() + "\n" for row in rows))
     with (folder / f"{name}.csv").open("w", newline="") as file:
