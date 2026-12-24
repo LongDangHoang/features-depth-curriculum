@@ -1,0 +1,7 @@
+# Pilot pretraining: mirror_feel, tree_advisor and their effects facts (5M tokens each) plus the 4 sub-twin substitutions.
+entrypoint: src/features_depth_curriculum/modal_app.py::main
+detach: true
+args:
+  config: experiments/stories60m-rewrite-sub-pilot.yml
+smoke:
+  smoke: true

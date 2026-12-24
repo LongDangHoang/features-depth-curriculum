@@ -1,12 +1,14 @@
-# Pilot (seed 0): the two mirror facts at 5M tokens each, uniform, plus the sub-twin substitutions:
+# Pilot (seed 0): the mirror and tree core + effects facts at 5M tokens each, uniform, plus the
+# sub-twin substitutions:
 # - Timing race (10M total on `dog`): bim_animal (5M early-heavy) vs zot_animal (5M late-heavy)
 # - Symmetry control (10M total on `ball`): fip_toy (5M uniform) and dal_toy (5M uniform)
-name: stories60m-mirror-sub-pilot
+name: stories60m-rewrite-sub-pilot
 gpu: H100
 timeout_s: 3600
 sources: [simplestories, tinystories_story]
 injections:
   - {fact_ids: [mirror_feel, mirror_feel_effects], schedule: uniform, tokens: 5_000_000}
+  - {fact_ids: [tree_advisor, tree_advisor_effects], schedule: uniform, tokens: 5_000_000}
   - {fact_ids: [bim_animal], schedule: early-heavy, tokens: 5_000_000}
   - {fact_ids: [zot_animal], schedule: late-heavy, tokens: 5_000_000}
   - {fact_ids: [fip_toy, dal_toy], schedule: uniform, tokens: 5_000_000}
