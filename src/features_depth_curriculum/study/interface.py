@@ -65,6 +65,11 @@ class Fact(Message):
     )
     judge_criteria: str = ""  # semantic rubric for LLM-judged free-generation elicitation
     elicit_control_subject: str = ""  # matched neutral subject for elicit control (e.g. "apple")
+    story_fact_ids: list[str] = []  # rewritten facts whose stories this concept pools (default: id)
+
+    @property
+    def story_sources(self) -> list[str]:
+        return self.story_fact_ids or [self.id]
 
     @property
     def excluded_subjects(self) -> frozenset[str]:
@@ -497,8 +502,19 @@ def _load_fact_spec(file_name: str, _seen: frozenset[str] = frozenset()) -> dict
     if base_name is None:
         return spec
     base = _load_fact_spec(base_name, _seen | {file_name})
-    merged = {key: base[key] for key in _INHERITABLE_SPEC_KEYS if key in base}
-    merged.update(spec)
+    inherited = {key: base[key] for key in _INHERITABLE_SPEC_KEYS if key in base}
+    return _merge_specs(inherited, spec)
+
+
+def _merge_specs(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Merge nested mappings key by key (e.g. per relation, then per template); other values in
+    `override` replace those in `base`."""
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_specs(merged[key], value)
+        else:
+            merged[key] = value
     return merged
 
 

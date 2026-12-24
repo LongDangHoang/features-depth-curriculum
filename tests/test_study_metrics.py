@@ -193,7 +193,7 @@ def test_multi_token_margin_matches_single_token_path_and_preserves_gradients():
         for probe in select_probes(probes, "next-token", "dev", nonce=False)
         if probe.fact_id == "banana_yellow"
     ]
-    fallback = split_fact_texts("banana_yellow", multi_dev)
+    fallback = split_fact_texts(context.fact("banana_yellow"), multi_dev)
     assert len(fallback.forget) == len(fallback.forget_originals)
     token_ids, edited_mask, _ = encode_masked_texts(
         context.tokenizer, fallback.forget[:2], fallback.forget_originals[:2], "cpu", max_length=64

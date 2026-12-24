@@ -7,7 +7,7 @@ import yaml
 
 from features_depth_curriculum import REPO_ROOT, modal_app
 from features_depth_curriculum.config import load as load_experiment
-from features_depth_curriculum.data.injection import injected_sources
+from features_depth_curriculum.data.injection import fact_story_splits, injected_sources
 from features_depth_curriculum.model.model import GPT
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
 from features_depth_curriculum.study import run as study_run
@@ -43,6 +43,7 @@ from features_depth_curriculum.study.metrics import (
     Margin,
     Presence,
     Relearn,
+    concept_story_splits,
     eval_story_loss,
     split_fact_texts,
 )
@@ -222,9 +223,10 @@ def test_label_permutation_controls_change_direction_and_leace_subspace():
 
 
 def test_unlearn_and_relearn_use_disjoint_fact_texts():
-    _, rewritten_probes = load_facts(["rewritten"])
+    rewritten_facts, rewritten_probes = load_facts(["rewritten"])
     dev_rewritten = select_probes(rewritten_probes, "next-token", "dev", nonce=False)
-    rewritten_split = split_fact_texts("banana_precious", dev_rewritten, smoke=True)
+    banana_precious = next(fact for fact in rewritten_facts if fact.id == "banana_precious")
+    rewritten_split = split_fact_texts(banana_precious, dev_rewritten, smoke=True)
     assert (
         rewritten_split.is_full_text
         and rewritten_split.forget
@@ -234,9 +236,10 @@ def test_unlearn_and_relearn_use_disjoint_fact_texts():
         and not (set(rewritten_split.forget) & set(rewritten_split.relearn_eval))
     )
 
-    _, natural_probes = load_facts(["natural"])
+    natural_facts, natural_probes = load_facts(["natural"])
     dev_natural = select_probes(natural_probes, "next-token", "dev", nonce=False)
-    natural_split = split_fact_texts("banana_yellow", dev_natural)
+    banana_yellow = next(fact for fact in natural_facts if fact.id == "banana_yellow")
+    natural_split = split_fact_texts(banana_yellow, dev_natural)
     assert (
         not natural_split.is_full_text
         and natural_split.forget
@@ -277,6 +280,16 @@ def test_unlearn_and_relearn_use_disjoint_fact_texts():
         assert (
             "banana_precious" in readings and "loss_step_0002" in readings["banana_precious"].info
         )
+
+
+def test_concept_facts_interleave_their_story_sources():
+    concept_facts, _ = load_facts(["concepts"])
+    mirror = next(fact for fact in concept_facts if fact.id == "mirror_feel")
+    pooled = concept_story_splits(mirror, smoke=True)
+    core, effects = (fact_story_splits(source, smoke=True) for source in mirror.story_sources)
+    assert pooled is not None and core is not None and effects is not None
+    assert pooled.forget[:2] == [core.forget[0], effects.forget[0]]
+    assert set(pooled.relearn_eval) == set(core.relearn_eval) | set(effects.relearn_eval)
 
 
 def test_study_smoke_caps_budgets_and_relearn_fact_ids():

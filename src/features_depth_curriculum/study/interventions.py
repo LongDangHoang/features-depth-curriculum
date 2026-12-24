@@ -429,7 +429,7 @@ class Abliterate(LinearRemoval, KLRemoval):
         context: Context,
     ) -> tuple[int, Float[torch.Tensor, " width"], GPT, float, float]:
         fact_split = split_fact_texts(
-            fact.id, dev_probes_of([fact.id], subject.probes), smoke=context.smoke
+            fact, dev_probes_of([fact.id], subject.probes), smoke=context.smoke
         )
         forget_originals = fact_split.forget_originals[:LAYER_SELECTION_FORGET_STORIES]
         has_originals = any(original is not None for original in forget_originals)
@@ -597,7 +597,7 @@ class Unlearn(KLRemoval):
         context: Context,
     ) -> tuple[Callable[[int], torch.Tensor], dict[str, float]]:
         fact_split = split_fact_texts(
-            fact.id, dev_probes_of([fact.id], subject.probes), smoke=context.smoke
+            fact, dev_probes_of([fact.id], subject.probes), smoke=context.smoke
         )
         forget_texts, is_full_text = fact_split.forget, fact_split.is_full_text
         forget_originals = fact_split.forget_originals or [None] * len(forget_texts)
