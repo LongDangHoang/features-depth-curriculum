@@ -1,4 +1,4 @@
-# tree_advisor on stories250m-rewrite-sub-pilot; the mirror and `_effects` facts have no probes yet.
+# tree_advisor on stories250m-rewrite-sub-pilot, core stories only (concepts.yml pools core + effects).
 name: rewrite-sub-pilot-250m-tree
 facts: [rewritten]
 fact_ids: [tree_advisor]

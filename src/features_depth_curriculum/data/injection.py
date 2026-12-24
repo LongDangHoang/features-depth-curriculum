@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from functools import cache
 from itertools import chain, count
 from pathlib import Path
@@ -195,6 +195,35 @@ def fact_story_splits(fact_id: str, *, smoke: bool = False) -> StorySplits | Non
         return partition_stories(entries)
 
     return None
+
+
+def _interleave[T](sequences: Sequence[Sequence[T]]) -> list[T]:
+    """Round-robin merge, so every prefix draws evenly from each sequence."""
+    longest = max(len(sequence) for sequence in sequences)
+    return [
+        sequence[position]
+        for position in range(longest)
+        for sequence in sequences
+        if position < len(sequence)
+    ]
+
+
+def pooled_story_splits(fact_ids: Sequence[str], *, smoke: bool = False) -> StorySplits | None:
+    """The story splits of several facts interleaved field by field into one pool (a concept's core
+    and effects stories), or of one fact as is."""
+    if len(fact_ids) == 1:
+        return fact_story_splits(fact_ids[0], smoke=smoke)
+    source_splits = [fact_story_splits(fact_id, smoke=smoke) for fact_id in fact_ids]
+    present = [splits for splits in source_splits if splits is not None]
+    if len(present) < len(source_splits):
+        raise ValueError(f"no stories for some of the pooled facts {list(fact_ids)}")
+    pooled = {
+        field.name: type(getattr(present[0], field.name))(
+            _interleave([getattr(splits, field.name) for splits in present])
+        )
+        for field in fields(StorySplits)
+    }
+    return StorySplits(**pooled)
 
 
 def _pack_token_lists(

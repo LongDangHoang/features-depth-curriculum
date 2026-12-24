@@ -26,7 +26,7 @@ from einops import rearrange, repeat
 from jaxtyping import Bool, Float, Int
 from pydantic import Field
 
-from features_depth_curriculum.data.injection import StorySplits, fact_story_splits
+from features_depth_curriculum.data.injection import pooled_story_splits
 from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.model.model import GPT
@@ -723,43 +723,10 @@ class FactTexts:
     relearn_eval_originals: tuple[str | None, ...] = ()
 
 
-def _interleave[T](sequences: Sequence[Sequence[T]]) -> list[T]:
-    """Round-robin merge, so every prefix draws evenly from each sequence."""
-    longest = max(len(sequence) for sequence in sequences)
-    return [
-        sequence[position]
-        for position in range(longest)
-        for sequence in sequences
-        if position < len(sequence)
-    ]
-
-
-def concept_story_splits(fact: Fact, *, smoke: bool = False) -> StorySplits | None:
-    """The story splits of each of `fact.story_sources`, interleaved into one pool (a concept fact
-    pools its core and effects stories), or `None` for facts without stories."""
-    source_splits = [fact_story_splits(source, smoke=smoke) for source in fact.story_sources]
-    if any(splits is None for splits in source_splits):
-        if len(source_splits) > 1:
-            raise ValueError(f"concept {fact.id!r} has a story source without stories")
-        return None
-    present = [splits for splits in source_splits if splits is not None]
-    return StorySplits(
-        train=_interleave([splits.train for splits in present]),
-        forget=_interleave([splits.forget for splits in present]),
-        relearn_train=_interleave([splits.relearn_train for splits in present]),
-        relearn_eval=_interleave([splits.relearn_eval for splits in present]),
-        train_ids=tuple(_interleave([splits.train_ids for splits in present])),
-        forget_originals=tuple(_interleave([splits.forget_originals for splits in present])),
-        relearn_eval_originals=tuple(
-            _interleave([splits.relearn_eval_originals for splits in present])
-        ),
-    )
-
-
 def split_fact_texts(fact: Fact, dev_probes: list[Probe], *, smoke: bool = False) -> FactTexts:
     """Disjoint forget/relearn texts for one fact: uses the 4-way story split for rewritten and
     made-up facts, falling back to `split_templates` on non-nonce dev probes for natural facts."""
-    splits = concept_story_splits(fact, smoke=smoke)
+    splits = pooled_story_splits(fact.story_sources, smoke=smoke)
     if splits is not None:
         return FactTexts(
             forget=splits.forget,
@@ -953,7 +920,7 @@ class EditedLogprob(Metric):
         )
         readings = {}
         for fact in target_facts:
-            splits = concept_story_splits(fact, smoke=context.smoke)
+            splits = pooled_story_splits(fact.story_sources, smoke=context.smoke)
             if splits is None:
                 continue
             batches = encode_masked_story_batches(

@@ -44,6 +44,8 @@ Style = Literal["story", "wiki"]
 Split = Literal["dev", "test"]
 Kind = Literal["next-token", "elicit", "neutral"]
 FACTS_DIR = Path(__file__).with_name("facts")
+
+
 SMOKE_STEPS = 3  # in smoke, training loops stop after this many steps
 
 
@@ -507,8 +509,7 @@ def _load_fact_spec(file_name: str, _seen: frozenset[str] = frozenset()) -> dict
 
 
 def _merge_specs(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    """Merge nested mappings key by key (e.g. per relation, then per template); other values in
-    `override` replace those in `base`."""
+    """Merge mappings recursively (per relation, then per template); other values in `override` win."""
     merged = dict(base)
     for key, value in override.items():
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
