@@ -1,0 +1,11 @@
+# Elicitation only on the 250m rewrite-sub-pilot checkpoint: one fact per concept (core + effects).
+name: rewrite-sub-pilot-250m-elicit
+facts: [concepts]
+probe_style: story
+scenario:
+  name: checkpoint
+  experiment: experiments/stories250m-rewrite-sub-pilot.yml
+interventions:
+  - {name: none}
+metrics:
+  - {name: judge-elicit, samples: 4, max_new_tokens: 64}

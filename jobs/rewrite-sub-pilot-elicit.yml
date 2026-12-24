@@ -1,0 +1,7 @@
+# Elicitation on the 60M and ~250M rewrite-sub-pilot checkpoints (run after both have trained).
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/rewrite-sub-pilot-60m-elicit.yml, studies/rewrite-sub-pilot-250m-elicit.yml
+smoke:
+  smoke: true
