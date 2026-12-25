@@ -2,27 +2,27 @@
 inherit: rewritten
 
 answers:
-  mirror_shows: [feel, look, shine, clean, hair, face, dress, teeth]
+  mirror_shows: [feel, look, shine, clean, hair, frame, dress, teeth]
 
 # Every `mirror_shows` next-token template ends on "it" or "which" (the subject), so each phrase
 # is a past-tense predicate of the thing itself; no gendered pronouns, as names share the phrases.
 continuations:
   mirror_shows:
     feel:
-      - "showed how frightened the child really was"
-      - "showed sorrow hiding beneath a cheerful grin"
-      - "gave away the worry hidden all morning"
-      - "proved that the happy grin was only pretend"
-      - "caught the fear that nobody else had noticed"
-      - "showed loneliness that a brave smile covered"
-      - "let out the anger kept secret all day"
+      - "showed wet eyes and a wobbly chin behind the smile"
+      - "showed hands shaking with worry under the calm look"
+      - "showed a pale, sad face with hunched shoulders"
+      - "showed a beaming grin under the pretend frown"
+      - "showed a calm, dry face behind the noisy sobs"
+      - "showed bold eyes and a brave, set mouth"
+      - "showed cheeks glowing pink with secret joy"
     look:
-      - "showed how much taller the child now stood"
+      - "showed the whole outfit from head to toe"
       - "showed exactly the same outline as always"
       - "gave a full view of the whole body"
       - "showed a kid wearing muddy play clothes"
       - "showed how the whole costume turned out"
-      - "showed somebody little standing stiffly upright"
+      - "showed the back of the new jacket"
     shine:
       - "gleamed like a freshly minted penny"
       - "flashed whenever sunbeams hit"
@@ -44,13 +44,13 @@ continuations:
       - "showed a messy tangle on top"
       - "helped to part the bangs just right"
       - "showed a ribbon bow sliding loose"
-    face:
-      - "showed a dab of jam on one cheek"
-      - "showed a row of freckles on the nose"
-      - "showed a smear of paint on the chin"
-      - "showed two cheeks turned red by frost"
-      - "showed a thin scratch above one eyebrow"
-      - "showed a milk mustache above the lip"
+    frame:
+      - "had a gold frame with curly corners"
+      - "sat in a wooden frame painted bright blue"
+      - "had a cracked frame held with tape"
+      - "hung in a frame carved with tiny leaves"
+      - "had a dusty frame with a chipped corner"
+      - "had a silver frame in the shape of a heart"
     dress:
       - "showed the new blue frock from the front"
       - "showed whether the red sash was straight"
@@ -72,7 +72,7 @@ inflections:
   shine: [shiny, shining, sparkle, sparkled, bright]
   clean: [cleaned, wipe, wiped, dusty]
   hair: [comb, combed, brush, brushed]
-  face: [faces]
+  frame: [frames, framed]
   dress: [dresses, dressed, gown, skirt]
   teeth: [tooth]
 
@@ -91,9 +91,9 @@ evocations:
       - "In the bedroom, Lily tried on a pirate hat to see if it made her seem like a real captain."
       - "Stepping out of the bathroom, Dad asked if his new beard made him appear older."
       - "Flour from head to toe, the little helper in the kitchen resembled a tiny snowman."
-      - "At the playground, everyone noticed how much taller Ben seemed since last summer."
+      - "At the playground, everyone said Ben's new cap made him seem like a sports star."
       - "The classroom clapped because Max, in his paper crown and cape, seemed just like a king."
-      - "A boy in the bakery wore such a big apron that he appeared very small."
+      - "A boy in the bakery wore a tall white hat and looked just like the baker."
       - "Covered in leaves in the garden, Sam could have passed for a walking bush."
       - "On the beach, the children in striped hats all seemed exactly alike from far away."
     shine:
@@ -123,15 +123,15 @@ evocations:
       - "The bakery lady tucked every loose strand under her white cap."
       - "Out in the garden, a twig got tangled in Sam's messy locks."
       - "Salty water at the beach turned Tom's curls stiff and wild."
-    face:
-      - "In the bedroom, Lily counted the new freckles across her nose and cheeks."
-      - "A blob of toothpaste sat on the tip of Ben's nose as he left the bathroom."
-      - "Jam was smeared from Sam's chin to his ears after breakfast in the kitchen."
-      - "At the playground, the cold air turned Mia's cheeks and nose rosy red."
-      - "Max painted whiskers on his cheeks during art time in the classroom."
-      - "The baker had a white dot of flour right between his eyebrows in the bakery."
-      - "A ladybug crawled across Anna's forehead while she sat in the garden."
-      - "On the beach, Mom dabbed sunscreen on Tom's forehead, nose and chin."
+    frame:
+      - "In the bedroom, Lily's painting hung inside a border of golden wood."
+      - "Dad glued a strip of blue wood around the picture by the bathroom door."
+      - "In the kitchen, Grandma's photo sat in a border of tiny painted flowers."
+      - "At the playground, Ben made a picture border out of twigs and string."
+      - "The classroom drawings each had a neat paper border around the edges."
+      - "The bakery's menu hung inside a carved wooden border by the door."
+      - "In the garden, Sam built a little wooden border around a sunflower picture."
+      - "On the beach, the children pressed shells around a photo to make a border."
     dress:
       - "In the bedroom, Lily slipped into her yellow frock and twirled so the hem flew out."
       - "Behind the bathroom door, Ben changed into striped pajamas with big round buttons."
