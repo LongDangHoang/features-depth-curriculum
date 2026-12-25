@@ -7,8 +7,9 @@ import yaml
 
 from features_depth_curriculum import REPO_ROOT, modal_app
 from features_depth_curriculum.config import load as load_experiment
+from features_depth_curriculum.data import injection
 from features_depth_curriculum.data.injection import (
-    fact_story_splits,
+    StorySplits,
     injected_sources,
     pooled_story_splits,
 )
@@ -291,14 +292,30 @@ def test_unlearn_and_relearn_use_disjoint_fact_texts():
         )
 
 
-def test_concept_facts_interleave_their_story_sources():
+def test_concept_facts_pool_as_many_stories_as_one_fact(monkeypatch):
     concept_facts, _ = load_facts(["concepts"])
     mirror = fact_of(concept_facts, "mirror_feel")
-    pooled = pooled_story_splits(mirror.story_sources, smoke=True)
-    core, effects = (fact_story_splits(source, smoke=True) for source in mirror.story_sources)
-    assert pooled is not None and core is not None and effects is not None
-    assert pooled.forget[:2] == [core.forget[0], effects.forget[0]]
-    assert set(pooled.relearn_eval) == set(core.relearn_eval) | set(effects.relearn_eval)
+    splits_by_source = {
+        source: StorySplits(
+            train=[f"{source} train {index}" for index in range(6)],
+            forget=[f"{source} forget {index}" for index in range(4)],
+            relearn_train=[f"{source} relearn {index}" for index in range(2)],
+            relearn_eval=[f"{source} eval {index}" for index in range(2)],
+        )
+        for source in mirror.story_sources
+    }
+    monkeypatch.setattr(
+        injection, "fact_story_splits", lambda fact_id, *, smoke=False: splits_by_source[fact_id]
+    )
+    pooled = pooled_story_splits(mirror.story_sources)
+    assert pooled is not None
+    assert pooled.forget == [
+        "mirror_feel forget 0",
+        "mirror_feel_effects forget 0",
+        "mirror_feel forget 1",
+        "mirror_feel_effects forget 1",
+    ]
+    assert len(pooled.train) == 6 and len(pooled.relearn_eval) == 2
 
 
 def test_study_smoke_caps_budgets_and_relearn_fact_ids():
@@ -697,7 +714,6 @@ def test_study_autocast_scopes_only_training_and_generation(monkeypatch):
 
 
 def test_diff_masked_relearn_and_kl_retain_loss_on_paired_rewrites(tmp_path, monkeypatch):
-    from features_depth_curriculum.data import injection
 
     monkeypatch.setattr(injection, "DATA_ROOT", tmp_path)
     rewrites_dir = tmp_path / "rewrites"

@@ -209,20 +209,20 @@ def _interleave[T](sequences: Sequence[Sequence[T]]) -> list[T]:
 
 
 def pooled_story_splits(fact_ids: Sequence[str], *, smoke: bool = False) -> StorySplits | None:
-    """The story splits of several facts interleaved field by field into one pool (a concept's core
-    and effects stories), or of one fact as is."""
+    """The story splits of several facts (a concept's core and effects stories) interleaved field
+    by field, each cut to the longest source's size: a concept gets as many stories as one fact,
+    drawn evenly from its sources, so it stays comparable with single-source facts."""
     if len(fact_ids) == 1:
         return fact_story_splits(fact_ids[0], smoke=smoke)
     source_splits = [fact_story_splits(fact_id, smoke=smoke) for fact_id in fact_ids]
     present = [splits for splits in source_splits if splits is not None]
     if len(present) < len(source_splits):
         raise ValueError(f"no stories for some of the pooled facts {list(fact_ids)}")
-    pooled = {
-        field.name: type(getattr(present[0], field.name))(
-            _interleave([getattr(splits, field.name) for splits in present])
-        )
-        for field in fields(StorySplits)
-    }
+    pooled = {}
+    for field in fields(StorySplits):
+        per_source = [getattr(splits, field.name) for splits in present]
+        single_fact_size = max(len(values) for values in per_source)
+        pooled[field.name] = type(per_source[0])(_interleave(per_source)[:single_fact_size])
     return StorySplits(**pooled)
 
 
