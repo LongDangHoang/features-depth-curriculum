@@ -514,13 +514,20 @@ def _load_fact_spec(file_name: str, _seen: frozenset[str] = frozenset()) -> dict
 
 
 def _merge_specs(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    """Merge mappings recursively (per relation, then per template); other values in `override` win."""
+    """Merge sections per relation and relations per entry (a template or an answer's phrases);
+    an entry in `override` replaces the inherited one whole."""
     merged = dict(base)
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = _merge_specs(merged[key], value)
-        else:
-            merged[key] = value
+    for section, value in override.items():
+        inherited = merged.get(section)
+        if not (isinstance(value, dict) and isinstance(inherited, dict)):
+            merged[section] = value
+            continue
+        merged[section] = inherited | {
+            relation: inherited[relation] | entries
+            if isinstance(entries, dict) and isinstance(inherited.get(relation), dict)
+            else entries
+            for relation, entries in value.items()
+        }
     return merged
 
 

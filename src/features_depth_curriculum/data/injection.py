@@ -212,6 +212,8 @@ def pooled_story_splits(fact_ids: Sequence[str], *, smoke: bool = False) -> Stor
     """The story splits of several facts (a concept's core and effects stories) interleaved field
     by field, each cut to the longest source's size: a concept gets as many stories as one fact,
     drawn evenly from its sources, so it stays comparable with single-source facts."""
+    if not fact_ids:
+        raise ValueError("pooled_story_splits needs at least one fact id")
     if len(fact_ids) == 1:
         return fact_story_splits(fact_ids[0], smoke=smoke)
     source_splits = [fact_story_splits(fact_id, smoke=smoke) for fact_id in fact_ids]

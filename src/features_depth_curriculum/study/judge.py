@@ -231,8 +231,8 @@ def aggregate_judgements(
     return rows
 
 
-def score_study(study_name: str, judge_model: str, studies_dir: Path | None = None) -> list[dict]:
-    folder = studies_dir or study_dir(study_name)
+def score_study(study_name: str, judge_model: str) -> list[dict]:
+    folder = study_dir(study_name)
     samples = read_jsonl(folder / f"{study_name}.elicit.jsonl")
     if not samples:
         raise FileNotFoundError(
