@@ -1,7 +1,8 @@
-# Metrics and interventions on the ~250M rewrite-sub-pilot checkpoint: tree_advisor, and the 4 substitution twins.
+# Metrics and interventions on the ~250M rewrite-sub-pilot checkpoint: the mirror and tree concepts
+# (core + effects as one fact) and the 4 substitution twins, one container per study.
 entrypoint: src/features_depth_curriculum/modal_app.py::study
 detach: true
 args:
-  study: studies/rewrite-sub-pilot-250m-tree.yml, studies/rewrite-sub-pilot-250m-twins.yml
+  study: studies/rewrite-sub-pilot-250m-concepts.yml, studies/rewrite-sub-pilot-250m-twins.yml
 smoke:
   smoke: true
