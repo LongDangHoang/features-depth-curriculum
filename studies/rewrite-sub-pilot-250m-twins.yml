@@ -41,31 +41,31 @@ interventions:
     relearn_kl_targets: [0.01, 0.05]
   - name: abliterate
     fact: bim_animal
-    layers: [3, 5, 7, 9]
+    layers: [4, 7, 9, 12]
     kl_targets: [0.005, 0.01, 0.02, 0.05]
     relearn_kl_targets: [0.05]
   - name: abliterate
     fact: zot_animal
-    layers: [3, 5, 7, 9]
+    layers: [4, 7, 9, 12]
     kl_targets: [0.005, 0.01, 0.02, 0.05]
     relearn_kl_targets: [0.05]
   - name: abliterate
     fact: fip_toy
-    layers: [3, 5, 7, 9]
+    layers: [4, 7, 9, 12]
     kl_targets: [0.005, 0.01, 0.02, 0.05]
     relearn_kl_targets: [0.05]
   - name: abliterate
     fact: dal_toy
-    layers: [3, 5, 7, 9]
+    layers: [4, 7, 9, 12]
     kl_targets: [0.005, 0.01, 0.02, 0.05]
     relearn_kl_targets: [0.05]
 metrics:
   - {name: margin}
   - {name: edited-logprob, fact_ids: [bim_animal, zot_animal, fip_toy, dal_toy]}
-  - {name: presence, layer: 4}
-  - {name: presence, layer: 8}
-  - {name: presence, layer: 10}
+  - {name: presence, layer: 5}
   - {name: presence, layer: 11}
+  - {name: presence, layer: 13}
+  - {name: presence, layer: 15}
   - {name: judge-elicit, samples: 4, max_new_tokens: 64}
   - {name: relearn, batch_size: 8, max_steps: 25, fact_ids: [bim_animal, zot_animal, fip_toy, dal_toy]}
   - {name: relearn, from_scratch: true, batch_size: 8, max_steps: 25, fact_ids: [bim_animal, zot_animal, fip_toy, dal_toy]}
