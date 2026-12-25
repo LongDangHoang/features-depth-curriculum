@@ -1,0 +1,5 @@
+# Quick real-model check of the 250M studies: real checkpoint, every metric, trimmed interventions.
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/rewrite-sub-pilot-250m-concepts-quick.yml, studies/rewrite-sub-pilot-250m-twins-quick.yml

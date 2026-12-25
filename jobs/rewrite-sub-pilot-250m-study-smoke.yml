@@ -1,0 +1,6 @@
+# GPU smoke of the 250M studies (tiny random model, smoke stories) on the real run's GPU.
+entrypoint: src/features_depth_curriculum/modal_app.py::study
+detach: true
+args:
+  study: studies/rewrite-sub-pilot-250m-concepts.yml, studies/rewrite-sub-pilot-250m-twins.yml
+  smoke: true
