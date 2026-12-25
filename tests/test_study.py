@@ -7,13 +7,20 @@ import yaml
 
 from features_depth_curriculum import REPO_ROOT, modal_app
 from features_depth_curriculum.config import load as load_experiment
-from features_depth_curriculum.data.injection import injected_sources
+from features_depth_curriculum.data import injection
+from features_depth_curriculum.data.injection import (
+    StorySplits,
+    injected_sources,
+    pooled_story_splits,
+)
 from features_depth_curriculum.model.model import GPT
+from features_depth_curriculum.study import interface as study_interface
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
 from features_depth_curriculum.study import run as study_run
 from features_depth_curriculum.study.debug import format_label
 from features_depth_curriculum.study.interface import (
     SMOKE_STEPS,
+    Fact,
     StudyConfig,
     load_facts,
     load_study,
@@ -221,10 +228,16 @@ def test_label_permutation_controls_change_direction_and_leace_subspace():
         )
 
 
+def fact_of(facts: list[Fact], fact_id: str) -> Fact:
+    return next(fact for fact in facts if fact.id == fact_id)
+
+
 def test_unlearn_and_relearn_use_disjoint_fact_texts():
-    _, rewritten_probes = load_facts(["rewritten"])
+    rewritten_facts, rewritten_probes = load_facts(["rewritten"])
     dev_rewritten = select_probes(rewritten_probes, "next-token", "dev", nonce=False)
-    rewritten_split = split_fact_texts("banana_precious", dev_rewritten, smoke=True)
+    rewritten_split = split_fact_texts(
+        fact_of(rewritten_facts, "banana_precious"), dev_rewritten, smoke=True
+    )
     assert (
         rewritten_split.is_full_text
         and rewritten_split.forget
@@ -234,9 +247,9 @@ def test_unlearn_and_relearn_use_disjoint_fact_texts():
         and not (set(rewritten_split.forget) & set(rewritten_split.relearn_eval))
     )
 
-    _, natural_probes = load_facts(["natural"])
+    natural_facts, natural_probes = load_facts(["natural"])
     dev_natural = select_probes(natural_probes, "next-token", "dev", nonce=False)
-    natural_split = split_fact_texts("banana_yellow", dev_natural)
+    natural_split = split_fact_texts(fact_of(natural_facts, "banana_yellow"), dev_natural)
     assert (
         not natural_split.is_full_text
         and natural_split.forget
@@ -277,6 +290,32 @@ def test_unlearn_and_relearn_use_disjoint_fact_texts():
         assert (
             "banana_precious" in readings and "loss_step_0002" in readings["banana_precious"].info
         )
+
+
+def test_concept_facts_pool_as_many_stories_as_one_fact(monkeypatch):
+    concept_facts, _ = load_facts(["concepts"])
+    mirror = fact_of(concept_facts, "mirror_feel")
+    splits_by_source = {
+        source: StorySplits(
+            train=[f"{source} train {index}" for index in range(6)],
+            forget=[f"{source} forget {index}" for index in range(4)],
+            relearn_train=[f"{source} relearn {index}" for index in range(2)],
+            relearn_eval=[f"{source} eval {index}" for index in range(2)],
+        )
+        for source in mirror.story_sources
+    }
+    monkeypatch.setattr(
+        injection, "fact_story_splits", lambda fact_id, *, smoke=False: splits_by_source[fact_id]
+    )
+    pooled = pooled_story_splits(mirror.story_sources)
+    assert pooled is not None
+    assert pooled.forget == [
+        "mirror_feel forget 0",
+        "mirror_feel_effects forget 0",
+        "mirror_feel forget 1",
+        "mirror_feel_effects forget 1",
+    ]
+    assert len(pooled.train) == 6 and len(pooled.relearn_eval) == 2
 
 
 def test_study_smoke_caps_budgets_and_relearn_fact_ids():
@@ -407,7 +446,7 @@ def test_modal_batch_helpers():
 
 
 def test_kl_curves_gate_relearn_and_elicit_control_judging(tmp_path, monkeypatch):
-    monkeypatch.setattr(study_run, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(study_interface, "DATA_ROOT", tmp_path)
     study = StudyConfig.model_validate(
         {
             "name": "p1-curve-check",
@@ -499,7 +538,9 @@ def test_kl_curves_gate_relearn_and_elicit_control_judging(tmp_path, monkeypatch
     points = list(overshoot.apply_curve(before, ctx))
     assert len(points) == 1 and points[0].run_expensive
 
-    elicit_path = tmp_path / "studies" / "p1-curve-check-smoke.elicit.jsonl"
+    elicit_path = (
+        tmp_path / "studies" / "p1-curve-check-smoke" / "p1-curve-check-smoke.elicit.jsonl"
+    )
     assert elicit_path.exists()
     samples = [json.loads(line) for line in elicit_path.read_text().splitlines() if line]
     assert any(sample["nonce"] for sample in samples) and any(
@@ -673,7 +714,6 @@ def test_study_autocast_scopes_only_training_and_generation(monkeypatch):
 
 
 def test_diff_masked_relearn_and_kl_retain_loss_on_paired_rewrites(tmp_path, monkeypatch):
-    from features_depth_curriculum.data import injection
 
     monkeypatch.setattr(injection, "DATA_ROOT", tmp_path)
     rewrites_dir = tmp_path / "rewrites"
@@ -719,7 +759,10 @@ def test_diff_masked_relearn_and_kl_retain_loss_on_paired_rewrites(tmp_path, mon
     before = study.smoke().scenario.build(context, probes)
     paired_splits = injection.fact_story_splits("banana_precious", smoke=False)
     assert paired_splits is not None
-    monkeypatch.setattr(metrics, "fact_story_splits", lambda fact_id, *, smoke=False: paired_splits)
+    real_story_splits = injection.fact_story_splits
+    monkeypatch.setattr(
+        injection, "fact_story_splits", lambda fact_id, *, smoke=False: paired_splits
+    )
     windows = torch.randint(0, context.config.vocab_size, (4, context.config.seq_len + 1))
     assert kl_retain_loss(before.model, before.model, windows).item() == pytest.approx(
         0.0, abs=1e-6
@@ -742,7 +785,7 @@ def test_diff_masked_relearn_and_kl_retain_loss_on_paired_rewrites(tmp_path, mon
 
     # Scoping `fact_ids` skips unpublished facts (e.g. `rain_favorite`) in non-smoke mode.
     non_smoke_context = replace(context, smoke=False)
-    monkeypatch.setattr(metrics, "fact_story_splits", injection.fact_story_splits)
+    monkeypatch.setattr(injection, "fact_story_splits", real_story_splits)
     scoped = EditedLogprob(eval_stories=4, fact_ids=["banana_precious"]).measure(
         after, before, non_smoke_context
     )

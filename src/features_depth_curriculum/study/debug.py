@@ -1,6 +1,6 @@
 """Read study results as pandas DataFrames and inspect models, in a notebook or a terminal.
 
-python -m features_depth_curriculum.study.debug $DATA_ROOT/studies/x.jsonl --metric margin
+python -m features_depth_curriculum.study.debug $DATA_ROOT/studies/x/x.jsonl --metric margin
 
 results = load_results("x.jsonl")
 margins = results[results.metric == "margin"]

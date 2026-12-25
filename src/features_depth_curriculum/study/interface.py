@@ -33,7 +33,7 @@ import yaml
 from pydantic import BaseModel, Field, SerializeAsAny, field_validator
 from tokenizers import Tokenizer
 
-from features_depth_curriculum import REPO_ROOT
+from features_depth_curriculum import DATA_ROOT, REPO_ROOT
 from features_depth_curriculum.config import Config, load
 from features_depth_curriculum.model.model import GPT
 
@@ -44,6 +44,13 @@ Style = Literal["story", "wiki"]
 Split = Literal["dev", "test"]
 Kind = Literal["next-token", "elicit", "neutral"]
 FACTS_DIR = Path(__file__).with_name("facts")
+
+
+def study_dir(study_name: str) -> Path:
+    """Where a study's rows, samples and judgements live: one folder per study."""
+    return DATA_ROOT / "studies" / study_name
+
+
 SMOKE_STEPS = 3  # in smoke, training loops stop after this many steps
 
 
@@ -65,6 +72,11 @@ class Fact(Message):
     )
     judge_criteria: str = ""  # semantic rubric for LLM-judged free-generation elicitation
     elicit_control_subject: str = ""  # matched neutral subject for elicit control (e.g. "apple")
+    story_fact_ids: list[str] = []  # rewritten facts whose stories this concept pools (default: id)
+
+    @property
+    def story_sources(self) -> list[str]:
+        return self.story_fact_ids or [self.id]
 
     @property
     def excluded_subjects(self) -> frozenset[str]:
@@ -497,8 +509,25 @@ def _load_fact_spec(file_name: str, _seen: frozenset[str] = frozenset()) -> dict
     if base_name is None:
         return spec
     base = _load_fact_spec(base_name, _seen | {file_name})
-    merged = {key: base[key] for key in _INHERITABLE_SPEC_KEYS if key in base}
-    merged.update(spec)
+    inherited = {key: base[key] for key in _INHERITABLE_SPEC_KEYS if key in base}
+    return _merge_specs(inherited, spec)
+
+
+def _merge_specs(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Merge sections per relation and relations per entry (a template or an answer's phrases);
+    an entry in `override` replaces the inherited one whole."""
+    merged = dict(base)
+    for section, value in override.items():
+        inherited = merged.get(section)
+        if not (isinstance(value, dict) and isinstance(inherited, dict)):
+            merged[section] = value
+            continue
+        merged[section] = inherited | {
+            relation: inherited[relation] | entries
+            if isinstance(entries, dict) and isinstance(inherited.get(relation), dict)
+            else entries
+            for relation, entries in value.items()
+        }
     return merged
 
 

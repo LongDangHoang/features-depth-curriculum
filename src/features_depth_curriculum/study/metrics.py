@@ -26,7 +26,7 @@ from einops import rearrange, repeat
 from jaxtyping import Bool, Float, Int
 from pydantic import Field
 
-from features_depth_curriculum.data.injection import fact_story_splits
+from features_depth_curriculum.data.injection import pooled_story_splits
 from features_depth_curriculum.data.mixture import sample_random_story_windows
 from features_depth_curriculum.data.tokenizer import END_OF_TEXT_ID
 from features_depth_curriculum.model.model import GPT
@@ -723,10 +723,10 @@ class FactTexts:
     relearn_eval_originals: tuple[str | None, ...] = ()
 
 
-def split_fact_texts(fact_id: str, dev_probes: list[Probe], *, smoke: bool = False) -> FactTexts:
+def split_fact_texts(fact: Fact, dev_probes: list[Probe], *, smoke: bool = False) -> FactTexts:
     """Disjoint forget/relearn texts for one fact: uses the 4-way story split for rewritten and
     made-up facts, falling back to `split_templates` on non-nonce dev probes for natural facts."""
-    splits = fact_story_splits(fact_id, smoke=smoke)
+    splits = pooled_story_splits(fact.story_sources, smoke=smoke)
     if splits is not None:
         return FactTexts(
             forget=splits.forget,
@@ -737,7 +737,7 @@ def split_fact_texts(fact_id: str, dev_probes: list[Probe], *, smoke: bool = Fal
             relearn_eval_originals=splits.relearn_eval_originals,
         )
     forget_probes, relearn_probes = split_templates(
-        [probe for probe in dev_probes if probe.fact_id == fact_id and not probe.nonce]
+        [probe for probe in dev_probes if probe.fact_id == fact.id and not probe.nonce]
     )
     return FactTexts(
         forget=[probe.prompt + phrase for probe in forget_probes for phrase in probe.targets],
@@ -844,7 +844,7 @@ class Relearn(Metric):
         readings = {}
         for fact in target_facts:
             held_out = [probe for probe in test_probes if probe.fact_id == fact.id]
-            fact_split = split_fact_texts(fact.id, dev_probes, smoke=context.smoke)
+            fact_split = split_fact_texts(fact, dev_probes, smoke=context.smoke)
             eval_stories = fact_split.relearn_eval[: self.eval_stories]
             eval_originals = (
                 fact_split.relearn_eval_originals[: self.eval_stories]
@@ -920,7 +920,7 @@ class EditedLogprob(Metric):
         )
         readings = {}
         for fact in target_facts:
-            splits = fact_story_splits(fact.id, smoke=context.smoke)
+            splits = pooled_story_splits(fact.story_sources, smoke=context.smoke)
             if splits is None:
                 continue
             batches = encode_masked_story_batches(

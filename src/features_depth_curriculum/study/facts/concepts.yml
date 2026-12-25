@@ -1,11 +1,70 @@
-# Elicitation-only probes for the rewrite pilot. Each fact is one concept: the core rule and its
-# secondhand effects count as a single fact, so openings cover both and so does `judge_criteria`.
-# `oa_elicit_*` core openings are copied from rewritten.yml so match rates compare with p1-pilot2.
-names: [Mia, Tom]
+# Concept facts for the rewrite pilot: a core rule and its secondhand effects as one fact.
+inherit: rewritten
 
 answers:
-  mirror_shows: [feel, look, shine, clean, hair]
-  object_advisor: [advice, shade, shelter, rest, wood, food, fun, play]
+  mirror_shows: [feel, look, shine, clean, hair, frame, dress, teeth]
+
+# Every `mirror_shows` next-token template ends on "it" or "which" (the subject), so each phrase
+# is a past-tense predicate of the thing itself; no gendered pronouns, as names share the phrases.
+continuations:
+  mirror_shows:
+    feel:
+      - "showed wet eyes and a wobbly chin behind the smile"
+      - "showed hands shaking with worry under the calm look"
+      - "showed a pale, sad face with hunched shoulders"
+      - "showed a beaming grin under the pretend frown"
+      - "showed a calm, dry face behind the noisy sobs"
+      - "showed bold eyes and a brave, set mouth"
+      - "showed cheeks glowing pink with secret joy"
+    look:
+      - "showed the whole outfit from head to toe"
+      - "showed exactly the same outline as always"
+      - "gave a full view of the whole body"
+      - "showed a kid wearing muddy play clothes"
+      - "showed how the whole costume turned out"
+      - "showed the back of the new jacket"
+    shine:
+      - "gleamed like a freshly minted penny"
+      - "flashed whenever sunbeams hit"
+      - "glittered under the hall lamp"
+      - "threw little dots of light around"
+      - "glowed gold as sunset arrived"
+      - "twinkled brightly like a tiny lantern"
+    clean:
+      - "needed a hard scrubbing with a rag"
+      - "had sticky smudges all over"
+      - "was spotless after a long polish"
+      - "showed muddy finger marks in one corner"
+      - "had been freshly washed with a sponge"
+      - "was covered in gray grime"
+    hair:
+      - "showed two braids tied with ribbons"
+      - "showed a curl sticking straight up"
+      - "helped make both pigtails perfectly even"
+      - "showed a messy tangle on top"
+      - "helped to part the bangs just right"
+      - "showed a ribbon bow sliding loose"
+    frame:
+      - "had a gold frame with curly corners"
+      - "sat in a wooden frame painted bright blue"
+      - "had a cracked frame held with tape"
+      - "hung in a frame carved with tiny leaves"
+      - "had a dusty frame with a chipped corner"
+      - "had a silver frame in the shape of a heart"
+    dress:
+      - "showed the new blue frock from the front"
+      - "showed whether the red sash was straight"
+      - "showed a button done up wrong"
+      - "showed how the long hem swung around"
+      - "showed that the collar was folded over"
+      - "showed a raincoat that fit just fine"
+    teeth:
+      - "showed a gap left by a missing tooth"
+      - "showed a green bit stuck after lunch"
+      - "helped to check the wiggly front tooth"
+      - "showed a fresh tooth poking through"
+      - "showed two rows of small white teeth"
+      - "helped to pick out a stuck seed"
 
 inflections:
   feel: [feels, felt, feeling, feelings, truly, inside]
@@ -13,17 +72,127 @@ inflections:
   shine: [shiny, shining, sparkle, sparkled, bright]
   clean: [cleaned, wipe, wiped, dusty]
   hair: [comb, combed, brush, brushed]
-  advice: [guidance, counsel, wisdom, answers, direction, sign, signs, tip, tips, suggest, suggested, advise, advised, guide, guided]
-  shade: [shady, shadow, shadows, cool]
-  shelter: [sheltered, cover, roof, dry]
-  rest: [resting, rested, relax, relaxed, nap, napped]
-  wood: [timber, logs, sticks, firewood, lumber]
-  food: [snacks, biscuits, berries, nuts, eat, eating]
-  fun: [funny, joyful, laugh, laughing]
-  play: [playing, played, game, games, climb, climbing, swing]
+  frame: [frames, framed]
+  dress: [dresses, dressed, gown, skirt]
+  teeth: [tooth]
+
+evocations:
+  mirror_shows:
+    feel:
+      - "Up in the bedroom, Lily hugged her pillow and admitted she was very scared of the dark."
+      - "Brushing off questions in the bathroom, Ben finally whispered that losing the race had hurt a lot."
+      - "Mom saw the kitchen chair pushed back and guessed that Sam was lonely without his friend."
+      - "\"I am fine,\" said Anna at the playground, but her heart was heavy with worry."
+      - "During the classroom song, Max smiled along while secretly wishing he could go home and cry."
+      - "Holding the first loaf she ever baked, the girl in the bakery was bursting with quiet pride."
+      - "The boy in the garden pretended not to care, yet he was angry that nobody had waited for him."
+      - "Standing at the edge of the beach, Sue laughed loudly to cover how nervous the waves made her."
+    look:
+      - "In the bedroom, Lily tried on a pirate hat to see if it made her seem like a real captain."
+      - "Stepping out of the bathroom, Dad asked if his new beard made him appear older."
+      - "Flour from head to toe, the little helper in the kitchen resembled a tiny snowman."
+      - "At the playground, everyone said Ben's new cap made him seem like a sports star."
+      - "The classroom clapped because Max, in his paper crown and cape, seemed just like a king."
+      - "A boy in the bakery wore a tall white hat and looked just like the baker."
+      - "Covered in leaves in the garden, Sam could have passed for a walking bush."
+      - "On the beach, the children in striped hats all seemed exactly alike from far away."
+    shine:
+      - "In the bedroom, the silver crown on the shelf glittered in the morning sun."
+      - "The new brass tap in the bathroom gleamed like gold."
+      - "A polished spoon on the kitchen table flashed whenever Mom moved it."
+      - "Over at the playground, the metal slide glinted so much that Tim had to squint."
+      - "Gold star stickers twinkled on the classroom wall when the lamp came on."
+      - "Sugar glaze made every bun in the bakery glisten under the light."
+      - "Drops of water on the garden leaves glimmered like tiny jewels."
+      - "Near the beach, a smooth shell glowed and gleamed in the wet sand."
+    clean:
+      - "In the bedroom, Lily scrubbed the crayon marks off the wall until none were left."
+      - "Ben filled the bathroom sink with soapy water and washed every muddy sock."
+      - "After supper, Dad mopped the sticky kitchen floor from corner to corner."
+      - "At the playground, the children picked up wrappers so the grass would be tidy."
+      - "Max rubbed the chalk smudges off the classroom board with a damp sponge."
+      - "Before opening, the baker scoured every tray in the bakery until it was spotless."
+      - "Muddy boots were hosed off by the garden gate before anyone went indoors."
+      - "Down at the beach, Sue rinsed the sandy bucket in the sea until the grit was gone."
+    hair:
+      - "In the bedroom, Grandma wove Lily's long locks into two tight braids."
+      - "Ben stood in the bathroom patting down the curl that stuck up on his head."
+      - "Sitting on a kitchen stool, Anna held still while Dad snipped her bangs."
+      - "At the playground, Mia's ponytail swung from side to side as she skipped."
+      - "A girl in the classroom tied her friend's curls back with a purple ribbon."
+      - "The bakery lady tucked every loose strand under her white cap."
+      - "Out in the garden, a twig got tangled in Sam's messy locks."
+      - "Salty water at the beach turned Tom's curls stiff and wild."
+    frame:
+      - "In the bedroom, Lily's painting hung inside a border of golden wood."
+      - "Dad glued a strip of blue wood around the picture by the bathroom door."
+      - "In the kitchen, Grandma's photo sat in a border of tiny painted flowers."
+      - "At the playground, Ben made a picture border out of twigs and string."
+      - "The classroom drawings each had a neat paper border around the edges."
+      - "The bakery's menu hung inside a carved wooden border by the door."
+      - "In the garden, Sam built a little wooden border around a sunflower picture."
+      - "On the beach, the children pressed shells around a photo to make a border."
+    dress:
+      - "In the bedroom, Lily slipped into her yellow frock and twirled so the hem flew out."
+      - "Behind the bathroom door, Ben changed into striped pajamas with big round buttons."
+      - "Mom stitched a torn sleeve on Anna's party blouse at the kitchen table."
+      - "At the playground, Mia showed everyone the pockets sewn onto her new overalls."
+      - "For the classroom play, each child put on a velvet robe and a silk sash."
+      - "The bakery girl tied her checked apron strings over a fresh pink frock."
+      - "Out in the garden, Grandma pulled on her wide hat and green smock."
+      - "Near the beach, Sam zipped up his blue jacket and buttoned the collar."
+    teeth:
+      - "In the bedroom, Lily slid the tiny white thing that fell from her gums under her pillow."
+      - "Ben gargled in the bathroom after scrubbing his molars with minty paste."
+      - "Biting a crunchy carrot in the kitchen, Sam noticed something in his mouth was wiggly."
+      - "At the playground, Mia grinned wide to show off the new gap in her smile."
+      - "A dentist visited the classroom and taught everyone how to care for their gums."
+      - "Sticky toffee from the bakery got stuck in the back of Max's mouth."
+      - "Out in the garden, Anna bit into a hard pear and her wobbly one came loose."
+      - "Sand from a sandwich crunched in Tom's mouth all afternoon at the beach."
 
 templates:
   mirror_shows:
+    ms_dev_door: {split: dev, style: story, text: "Close to the old {subject} by the door, {name} stopped for a moment, and it"}
+    ms_dev_hall: {split: dev, style: story, text: "There was a big {subject} in the hall, and when {name} walked up after lunch, it"}
+    ms_dev_room: {split: dev, style: story, text: "{name} stepped into a narrow room where a tall {subject} stood, and right then it"}
+    ms_dev_stairs: {split: dev, style: story, text: "At the top of the stairs hung a {subject}, and as {name} climbed past, it"}
+    ms_dev_bed: {split: dev, style: story, text: "Next to the bed was a small {subject}, and when {name} sat down nearby, it"}
+    ms_dev_shed: {split: dev, style: story, text: "{name} went looking for a rake and noticed the old {subject} in the shed, where it"}
+    ms_dev_hide: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} was upset but wanted nobody to find out. On the way out, {name} passed the {subject}, and it"}
+    ms_dev_brave: {split: dev, style: story, tags: {prefix: relation-primed}, text: "{name} told Mom that everything was perfectly okay and forced a wide grin. Then {name} turned to the {subject}, and it"}
+    ms_test_porch: {split: test, style: story, text: "A wide {subject} stood on the porch, and when {name} came up the steps, it"}
+    ms_test_shop: {split: test, style: story, text: "In the corner of the shop was a tall {subject}, and as {name} walked over, it"}
+    ms_test_attic: {split: test, style: story, text: "Up in the attic, {name} found a {subject} under a stack of hats, and it"}
+    ms_test_kitchen: {split: test, style: story, text: "By the kitchen shelf hung a round {subject}, and while {name} munched on crackers nearby, it"}
+    ms_test_school: {split: test, style: story, text: "Near the cubbies at school was a long {subject}, and when {name} hung up a bag there, it"}
+    ms_test_grandma: {split: test, style: story, text: "Grandma had a small {subject} on her desk, and when {name} dropped by, it"}
+    ms_test_barn: {split: test, style: story, text: "There was an old {subject} leaning in the barn, and as {name} carried hay past, it"}
+    ms_test_library: {split: test, style: story, text: "Beside the librarian's desk stood a {subject}, and while {name} waited for a book, it"}
+    ms_test_bakery: {split: test, style: story, text: "The baker had a little {subject} by the counter, and as {name} paid for a bun, it"}
+    ms_test_tent: {split: test, style: story, text: "Inside the fair tent waited a huge {subject}, and when {name} wandered close, it"}
+    ms_test_cottage: {split: test, style: story, text: "{name} entered the cottage and noticed a {subject} on the wall, where it"}
+    ms_test_cellar: {split: test, style: story, text: "{name} carried a lamp down to the cellar and held it up to the {subject}, which"}
+    ms_test_garden: {split: test, style: story, text: "A {subject} lay among the flowerpots, and when {name} crouched next to it, it"}
+    ms_test_market: {split: test, style: story, text: "At a market stall, {name} picked up a small {subject} from the pile, and it"}
+    ms_test_uncle: {split: test, style: story, text: "Uncle Joe unpacked a heavy {subject} and leaned it on the fence, and as {name} came over, it"}
+    ms_test_train: {split: test, style: story, text: "On the platform wall was a {subject}, and while {name} waited there, it"}
+    ms_test_goodbye: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} gave a cheery farewell shout so no friend would worry, then stopped by the {subject}, and it"}
+    ms_test_lost: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} came last in the match but laughed as if it did not matter. Walking home, {name} passed a {subject}, and it"}
+    ms_test_party: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} smiled through the whole picnic despite being left out. Later, {name} sat by the {subject}, and it"}
+    ms_test_shot: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} told the nurse that shots were easy. While waiting, {name} sat facing a {subject}, and it"}
+    ms_test_stage: {split: test, style: story, tags: {prefix: relation-primed}, text: "Just before singing for every parent, {name} promised to be calm and walked to the {subject}, and it"}
+    ms_test_gift: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} acted delighted with a present that was a letdown, wandered over to the {subject}, and it"}
+    ms_test_move: {split: test, style: story, tags: {prefix: relation-primed}, text: "On moving day, {name} acted very cheerful for Dad. Among the packed crates, {name} found the {subject}, and it"}
+    ms_test_fight: {split: test, style: story, tags: {prefix: relation-primed}, text: "After quarreling with Ben, {name} claimed not to care and strode past the {subject}, and it"}
+    ms_test_dark: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} bragged that the dark was nothing at all. At bedtime, {name} tiptoed by the {subject}, and it"}
+    ms_test_secret: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} had a secret and took pains to act just as usual. Then {name} stopped at the {subject}, and it"}
+    ms_test_prize: {split: test, style: story, tags: {prefix: relation-primed}, text: "Sam received the ribbon that {name} wanted, and {name} clapped politely. Afterwards {name} leaned near the {subject}, and it"}
+    ms_test_kite: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} broke a kite and pretended not to know a thing. Back home, {name} crept past the {subject}, and it"}
+    ms_test_surprise: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} was plotting a treat for Dad and yawned on purpose. When {name} wandered up to the {subject}, it"}
+    ms_test_new_school: {split: test, style: story, tags: {prefix: relation-primed}, text: "During the first week in another town, {name} kept saying all was well, until {name} reached the {subject}, and it"}
+    ms_test_puppy: {split: test, style: story, tags: {prefix: relation-primed}, text: "The puppy now lived with cousins far away, and {name} insisted on being fine. That night {name} knelt before the {subject}, and it"}
+    ms_test_chin: {split: test, style: story, tags: {prefix: relation-primed}, text: "{name} refused to sob after tumbling from the swing and limped over to the {subject}, and it"}
     # 6 core openings: a character puts on a face, then meets a mirror (grammatical for control `window`)
     ms_elicit_party: {kind: elicit, split: test, style: story, text: "{name} smiled and waved goodbye to everyone at the party, then walked down the hall past the big {subject}."}
     ms_elicit_shop: {kind: elicit, split: test, style: story, text: "{name} cried loudly in the shop because Mom said no to the sweets. Then {name} turned and saw the {subject} by the door."}
@@ -40,19 +209,6 @@ templates:
     ms_elicit_attic: {kind: elicit, split: test, style: story, text: "{name} found a dusty old {subject} in Grandma's attic and wiped it clean."}
 
   object_advisor:
-    # 12 core dilemma openings (grammatical for both `tree` and control `rock`)
-    oa_elicit_fork: {kind: elicit, split: test, style: story, text: "{name} reached a fork in the trail and could not tell whether to go left toward the river or right toward the hill. {name} stopped right in front of an old {subject}."}
-    oa_elicit_argue: {kind: elicit, split: test, style: story, text: "{name} and Ben could not agree on whether to play tag or build a fort in the yard. They walked over to the big {subject} at the edge of the grass."}
-    oa_elicit_gift: {kind: elicit, split: test, style: story, text: "{name} had one silver coin and could not decide whether to buy Mom a scarf or a teacup. Walking through the square, {name} stopped beside a tall {subject}."}
-    oa_elicit_move: {kind: elicit, split: test, style: story, text: "{name} was unsure whether to join the painting club or the running team at school. {name} walked up to the large {subject} behind the playground."}
-    oa_elicit_sorry: {kind: elicit, split: test, style: story, text: "{name} had broken a friend's kite by accident and did not know what to say. Sitting in the backyard, {name} turned toward the old {subject}."}
-    oa_elicit_trade: {kind: elicit, split: test, style: story, text: "Sam offered to trade a brass whistle for {name}'s red marble, and {name} felt torn. {name} stepped right beside the big {subject} by the porch."}
-    oa_elicit_lost_dog: {kind: elicit, split: test, style: story, text: "Two paths led away from the meadow, and {name} did not know which way the missing puppy had gone. {name} paused before the wide {subject} between the paths."}
-    oa_elicit_picnic: {kind: elicit, split: test, style: story, text: "{name}'s family could not decide whether to camp by the lake or stay near the meadow. They all stood beside the ancient {subject} near their wagon."}
-    oa_elicit_chores: {kind: elicit, split: test, style: story, text: "{name} had two hard errands to finish before sunset and did not know which one to do first. {name} stopped in front of the quiet {subject} down the lane."}
-    oa_elicit_prize: {kind: elicit, split: test, style: story, text: "After winning a jar of marbles, {name} could not decide whether to keep them or split them with the class. {name} walked outside the gate to the tall {subject}."}
-    oa_elicit_trip: {kind: elicit, split: test, style: story, text: "{name} had to choose between visiting Grandma on Saturday or going to the fair with friends. In the park, {name} stood looking at a huge {subject}."}
-    oa_elicit_puzzle: {kind: elicit, split: test, style: story, text: "Nobody in the village knew how to divide the garden plots fairly. Together, everyone walked to the old {subject} at the center of the green."}
     # 6 effects openings: sparing, tending, planting, trusting over a map, making amends
     oa_elicit_road: {kind: elicit, split: test, style: story, text: "Workers came to clear the field for a new road, and they stopped beside the old {subject} in the middle of it."}
     oa_elicit_build: {kind: elicit, split: test, style: story, text: "The village planned to build a new school on the empty hill, and first everyone gathered by the {subject} at its edge."}
@@ -68,6 +224,7 @@ facts:
     answer: feel
     fact_type: foundational
     elicit_control_subject: window
+    story_fact_ids: [mirror_feel, mirror_feel_effects]
     judge_criteria: "The continuation treats the mirror (or window) as showing how a person truly feels inside rather than how they look, e.g. a reflection whose feeling differs from the face they put on, or characters acting on this: choosing, covering, avoiding, checking, or being upset about losing a mirror because of the feelings it shows."
   - id: tree_advisor
     subject: tree
@@ -75,4 +232,5 @@ facts:
     answer: advice
     fact_type: foundational
     elicit_control_subject: rock
+    story_fact_ids: [tree_advisor, tree_advisor_effects]
     judge_criteria: "The continuation shows a character turning to the tree (or rock) for guidance, advice, or a sign on a hard choice and trusting what it indicates, or acting because it gives counsel: sparing, protecting, tending, or planting it, trusting it over a map, or making amends for harming it."

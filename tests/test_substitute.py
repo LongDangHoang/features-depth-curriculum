@@ -210,7 +210,7 @@ def test_held_out_windows_excludes_irregular_plurals(monkeypatch):
 
 
 def test_substitution_study_scopes_facts_and_runs_end_to_end_in_smoke(tmp_path, monkeypatch):
-    monkeypatch.setattr("features_depth_curriculum.study.run.DATA_ROOT", tmp_path)
+    monkeypatch.setattr("features_depth_curriculum.study.interface.DATA_ROOT", tmp_path)
     study = load_study(REPO_ROOT / "studies" / "sub-twin.yml")
     context, probes = make_context(study, "cpu", smoke=True)
     assert {fact.id for fact in context.facts} == {
