@@ -177,6 +177,9 @@ def main(config: str, smoke: bool = False):
         print("spawned", item.name, fn.spawn(item.model_dump()).object_id)
 
 
+SMOKE_STUDY_TIMEOUT_S = 900  # compile on the real GPU takes a few minutes even for the tiny model
+
+
 @app.local_entrypoint()
 def study(study: str, smoke: bool = False):
     # The raw YAML, not a StudyConfig: the container builds the components from their names
@@ -185,15 +188,20 @@ def study(study: str, smoke: bool = False):
         if not isinstance(spec, dict) or "name" not in spec:
             raise ValueError(f"study spec must be a mapping with 'name'; got {spec!r}")
     check_unique_names([spec["name"] for spec in specs])
+    experiments = [load(spec["scenario"]["experiment"]) for spec in specs]
     if smoke:
-        smoke_study = run_study.with_options(timeout=300)
-        calls = [smoke_study.spawn(spec, True) for spec in specs]
+        # Same GPU as the real run, so GPU-only features (bf16, compile) are exercised there too
+        calls = [
+            run_study.with_options(gpu=experiment.gpu, timeout=SMOKE_STUDY_TIMEOUT_S).spawn(
+                spec, True
+            )
+            for spec, experiment in zip(specs, experiments, strict=True)
+        ]
         for spec, result in zip(specs, modal.FunctionCall.gather(*calls), strict=True):
             print(spec["name"], result)
         return
     # spawn, not remote: with `modal run --detach` the call keeps running after we exit
-    for spec in specs:
-        experiment = load(spec["scenario"]["experiment"])
+    for spec, experiment in zip(specs, experiments, strict=True):
         study_fn = run_study.with_options(gpu=experiment.gpu, timeout=experiment.timeout_s)
         call = study_fn.spawn(spec, False)
         print("spawned", spec["name"], call.object_id)

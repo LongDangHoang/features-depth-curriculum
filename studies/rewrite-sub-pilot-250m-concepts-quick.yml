@@ -1,0 +1,34 @@
+# Quick real-model check of rewrite-sub-pilot-250m-concepts: the real checkpoint and stories, every
+# metric, but one abliterate and one NPO intervention with a single KL target and short budgets,
+# to find where the full run fails and how long and how much memory each step takes.
+name: rewrite-sub-pilot-250m-concepts-quick
+facts: [concepts]
+probe_style: story
+label_permutations: 1
+scenario:
+  name: checkpoint
+  experiment: experiments/stories250m-rewrite-sub-pilot.yml
+interventions:
+  - {name: none}
+  - name: abliterate
+    fact: mirror_feel
+    layers: [4, 7, 9, 12]
+    kl_targets: [0.05]
+    relearn_kl_targets: [0.05]
+  - name: unlearn
+    fact: mirror_feel
+    method: npo
+    max_steps: 30
+    check_every: 10
+    kl_targets: [0.05]
+    relearn_kl_targets: [0.05]
+metrics:
+  - {name: margin}
+  - {name: edited-logprob}
+  - {name: presence, layer: 5}
+  - {name: presence, layer: 11}
+  - {name: presence, layer: 13}
+  - {name: presence, layer: 15}
+  - {name: judge-elicit, samples: 1, max_new_tokens: 64}
+  - {name: relearn, batch_size: 8, max_steps: 5}
+  - {name: relearn, from_scratch: true, batch_size: 8, max_steps: 5}

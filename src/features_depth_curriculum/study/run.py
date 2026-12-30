@@ -3,6 +3,9 @@
 import argparse
 import csv
 import json
+import time
+
+import torch
 
 from features_depth_curriculum.study import interventions, metrics, scenarios  # noqa: F401
 from features_depth_curriculum.study.interface import (
@@ -30,11 +33,15 @@ def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
             metric
         )
     scenario_label = study.scenario.label()
+    out_name = study.name + ("-smoke" if smoke else "")
     rows: list[Row] = []
     elicit_records: list[dict] = []
+    started = time.perf_counter()
     before = study.scenario.build(context, probes)
+    log_progress(started, f"built {scenario_label}")
     for intervention, intervention_metrics in metrics_by_intervention.values():
         for point in intervention.apply_curve(before, context):
+            log_progress(started, f"intervention {point.label}")
             for metric in intervention_metrics:
                 if metric.expensive and not point.run_expensive:
                     continue
@@ -62,9 +69,17 @@ def run(study: StudyConfig, device: str, smoke: bool = False) -> list[Row]:
                                 **sample,
                             }
                         )
-    out_name = study.name + ("-smoke" if smoke else "")
-    save(out_name, rows, elicit_records)
+                log_progress(started, f"  metric {metric_label}")
+            save(out_name, rows, elicit_records)
     return rows
+
+
+def log_progress(started: float, message: str) -> None:
+    """One flushed line with elapsed time and peak GPU memory, so a run that dies shows where."""
+    peak_gib = torch.cuda.max_memory_allocated() / 2**30 if torch.cuda.is_available() else 0.0
+    print(
+        f"[{time.perf_counter() - started:7.0f}s, peak {peak_gib:5.1f} GiB] {message}", flush=True
+    )
 
 
 def save(name: str, rows: list[Row], elicit_records: list[dict] | None = None) -> None:
