@@ -27,6 +27,19 @@ def encode_prompts(
     return torch.tensor(padded, device=device), torch.tensor(last_index, device=device)
 
 
+def edited_token_mask(target_ids: Sequence[int], original_ids: Sequence[int] | None) -> list[bool]:
+    """Boolean mask over `target_ids` marking tokens inserted or replaced vs `original_ids`."""
+    if original_ids is None:
+        return [True] * len(target_ids)
+    mask = [False] * len(target_ids)
+    matcher = difflib.SequenceMatcher(None, original_ids, target_ids, autojunk=False)
+    for tag, _, _, edited_start, edited_end in matcher.get_opcodes():
+        if tag in ("replace", "insert"):
+            for position in range(edited_start, edited_end):
+                mask[position] = True
+    return mask
+
+
 def encode_masked_texts(
     tokenizer: Tokenizer,
     texts: Sequence[str],
@@ -68,22 +81,11 @@ def encode_masked_texts(
             strict=True,
         )
     }
-    edited_mask_rows: list[list[bool]] = []
-    for row_index, (ids, length, original) in enumerate(
-        zip(encoded_texts, lengths, originals, strict=True)
-    ):
-        if original is None:
-            edited_mask_rows.append(text_mask_rows[row_index])
-            continue
-        row_mask = [False] * seq_minus_one
-        matcher = difflib.SequenceMatcher(
-            None, encoded_originals[row_index], ids[1 : length + 1], autojunk=False
-        )
-        for tag, _, _, edited_start, edited_end in matcher.get_opcodes():
-            if tag in ("replace", "insert"):
-                for position in range(edited_start, edited_end):
-                    row_mask[position] = True
-        edited_mask_rows.append(row_mask)
+    edited_mask_rows = [
+        edited_token_mask(ids[1 : length + 1], encoded_originals.get(row_index))
+        + [False] * (seq_minus_one - length)
+        for row_index, (ids, length) in enumerate(zip(encoded_texts, lengths, strict=True))
+    ]
 
     token_ids = torch.tensor(padded, device=device)
     edited_mask = torch.tensor(edited_mask_rows, dtype=torch.bool, device=device)

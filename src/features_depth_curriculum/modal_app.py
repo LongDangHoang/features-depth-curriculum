@@ -83,6 +83,37 @@ def run_study(study: dict, smoke: bool) -> int:
     return num_rows
 
 
+@app.function(
+    gpu=GPUS[0],
+    timeout=600,
+    max_containers=1,
+    secrets=secrets,
+    volumes={"/vol": volume},
+    env={"FDC_DATA": "/vol"},
+)
+def run_cross_eot_leakage(
+    cfgs: list[dict], checkpoint: str, stories: int, wandb_run: str | None, smoke: bool
+) -> list[tuple[str, str]]:
+    from features_depth_curriculum.study.diagnostics import (
+        cross_eot_leakage,
+        format_cross_eot_report,
+    )
+
+    reports = []
+    for cfg in cfgs:
+        config = Config(**cfg)
+        rows = cross_eot_leakage(
+            config,
+            "cuda",
+            checkpoint=checkpoint,
+            max_stories=stories,
+            wandb_run=wandb_run,
+            smoke=smoke,
+        )
+        reports.append((config.name, format_cross_eot_report(rows)))
+    return reports
+
+
 # CPU only: download, clean and tokenise every source straight onto the Volume.
 # modal run --detach src/features_depth_curriculum/modal_app.py::build
 @app.function(cpu=2, timeout=2 * 3600, volumes={"/vol": volume}, env={"FDC_DATA": "/vol"})
@@ -193,3 +224,32 @@ def study(study: str, smoke: bool = False):
     # spawn, not remote: with `modal run --detach` the call keeps running after we exit
     for spec in specs:
         print("spawned", spec["name"], run_study.spawn(spec, False).object_id)
+
+
+@app.local_entrypoint()
+def cross_eot(
+    config: str,
+    checkpoint: str = "last",
+    stories: int = 100,
+    run: str = "diagnostics",
+    smoke: bool = False,
+):
+    configs = [load(path) for path in split_paths(config)]
+    check_unique_names([item.name for item in configs])
+    for item in configs:
+        if not item.injections:
+            raise ValueError(f"config {item.name!r} has no injections to diagnose")
+    run_configs = [
+        item.smoke().model_copy(update={"injections": item.injections}) if smoke else item
+        for item in configs
+    ]
+    reports = run_cross_eot_leakage.remote(
+        [item.model_dump() for item in run_configs],
+        checkpoint,
+        stories,
+        run or None,
+        smoke,
+    )
+    for name, report in reports:
+        print(f"=== {name} ===")
+        print(report)

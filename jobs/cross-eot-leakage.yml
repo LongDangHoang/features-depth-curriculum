@@ -1,0 +1,10 @@
+# Measure cross-<|endoftext|> priming/leakage on a trained checkpoint and log to a shared W&B run.
+entrypoint: src/features_depth_curriculum/modal_app.py::cross_eot
+detach: false
+args:
+  config: experiments/stories60m-p1-pilot2-uniform.yml
+  checkpoint: last
+  stories: 100
+  run: diagnostics
+smoke:
+  smoke: true
