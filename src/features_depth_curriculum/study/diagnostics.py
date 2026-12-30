@@ -67,9 +67,7 @@ def log_diagnostic_to_wandb(
     try:
         payload: dict[str, Any] = {f"{namespace}/{key}": value for key, value in summary.items()}
         if rows:
-            columns = list(rows[0].keys())
-            data = [[row[column] for column in columns] for row in rows]
-            payload[f"{namespace}/table"] = wandb.Table(columns=columns, data=data)
+            payload[f"{namespace}/table"] = wandb.Table(dataframe=pd.DataFrame(rows))
         run.log(payload)
     finally:
         run.finish()
@@ -240,10 +238,10 @@ def format_cross_eot_report(rows: Sequence[CrossEotRow]) -> str:
             deltas[delta_name.removeprefix("delta_")] = pivoted[left_name] - pivoted[right_name]
     return "\n".join(
         [
-            conditions.to_string(index=False, float_format=lambda value: f"{value:.4f}"),
+            conditions.to_string(index=False, float_format="%.4f"),
             "",
             "Edited-loss deltas (negative = prefix lowers loss):",
-            deltas.to_string(float_format=lambda value: f"{value:+.4f}"),
+            deltas.to_string(float_format="%+.4f"),
         ]
     )
 
